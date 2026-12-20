@@ -542,25 +542,71 @@ def parse_facts(text):
     return facts
 
 
+def broadcast_addresses():
+    """The addresses to broadcast from: any ("") and, on Windows, each of this PC's own IPv4 addresses. Windows sends a
+    broadcast to 255.255.255.255 through one network adapter only, the one with the lowest metric, which can be a virtual
+    one or an unplugged Ethernet port while the console is on Wi-Fi."""
+    if os.name != "nt":
+        return [""]
+    try:
+        own = socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        own = []
+    return [""] + [address for address in dict.fromkeys(own) if not address.startswith("127.")]
+
+
+class BroadcastProbe:
+    """Broadcasts discovery questions to UDP 2161 from every address of broadcast_addresses and reads the answers."""
+
+    def __init__(self):
+        self.sockets = []
+        for address in broadcast_addresses():
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                probe.bind((address, 0))
+            except OSError:
+                probe.close()  # an adapter that went away
+                continue
+            self.sockets.append(probe)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for probe in self.sockets:
+            probe.close()
+
+    def ask(self, questions):
+        for probe in self.sockets:
+            for question in questions:
+                try:
+                    probe.sendto(question, ("255.255.255.255", DISCOVERY_PORT))
+                except OSError:
+                    pass
+
+    def answer(self, seconds):
+        """The next answer within seconds and its sender's (address, port), or (None, None)."""
+        for probe in select.select(self.sockets, [], [], seconds)[0]:
+            try:
+                return probe.recvfrom(1024)
+            except OSError:
+                pass
+        return None, None
+
+
 def discover_ftp_servers(seconds):
     """The launchers' FTP servers that answer on UDP 2161 within seconds: [(ip, mac)], XODK Dash's first."""
     found = []
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        probe.settimeout(0.3)
+    with BroadcastProbe() as probe:
         deadline = time.monotonic() + seconds
         next_question = 0.0
         while time.monotonic() < deadline:
             if time.monotonic() >= next_question:
-                for question in DISCOVERY_QUESTIONS:
-                    try:
-                        probe.sendto(question, ("255.255.255.255", DISCOVERY_PORT))
-                    except OSError:
-                        pass
+                probe.ask(DISCOVERY_QUESTIONS)
                 next_question = time.monotonic() + 1
-            try:
-                answer, sender = probe.recvfrom(256)
-            except socket.timeout:
+            answer, sender = probe.answer(0.3)
+            if answer is None:
                 continue
             text = answer.decode(errors="replace")
             if text.startswith("xodk_dash "):
@@ -1427,7 +1473,7 @@ def find_llvm_21():
     """LLVM 21's clang as make/toolchain.mk finds it, or None."""
     folders = [os.environ.get("XODK_LLVM", ""), "/opt/llvm-21.1.8", "/usr/lib/llvm-21", "/opt/homebrew/opt/llvm@21", "/usr/local/opt/llvm@21"]
     for folder in filter(None, folders):
-        clang = pathlib.Path(folder) / "bin" / "clang"
+        clang = pathlib.Path(folder) / "bin" / ("clang.exe" if os.name == "nt" else "clang")
         if clang.is_file():
             try:
                 version = subprocess.run([str(clang), "-dumpversion"], capture_output=True, text=True, timeout=30).stdout.strip()
@@ -1457,6 +1503,7 @@ def doctor(arguments):
     good = True
     good &= check_line(find_llvm_21() is not None, "LLVM 21 (clang, lld)",
                        "brew install llvm@21 lld@21, or set XODK_LLVM" if sys.platform == "darwin" else
+                       "unpack LLVM 21.1.8's release for Windows and set XODK_LLVM to its folder (C:/llvm-21.1.8)" if os.name == "nt" else
                        "unpack LLVM 21.1.8's release to /opt/llvm-21.1.8, install clang-21 lld-21 llvm-21, or set XODK_LLVM")
     good &= check_line(sys.version_info >= (3, 10), f"Python {sys.version.split()[0]}", "Python 3.10 or later")
     # The same default as xodk.mk's XODK_GDB.
@@ -1557,22 +1604,15 @@ def discover_consoles(seconds):
     """The launchers and debuggers on this network that answer a broadcast on UDP 2161 within seconds: XODK Dash
     ("XODK?"), OXOS's FTP server ("OXOS?") and OXOS's debugger ("OXOS-GDB?")."""
     launchers, debuggers = {}, {}
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        probe.settimeout(0.3)
+    with BroadcastProbe() as probe:
         deadline = time.monotonic() + seconds
         next_question = 0.0
         while time.monotonic() < deadline:
             if time.monotonic() >= next_question:
-                for question in DISCOVERY_QUESTIONS + (b"OXOS-GDB?",):
-                    try:
-                        probe.sendto(question, ("255.255.255.255", DISCOVERY_PORT))
-                    except OSError:
-                        pass
+                probe.ask(DISCOVERY_QUESTIONS + (b"OXOS-GDB?",))
                 next_question = time.monotonic() + 1
-            try:
-                answer, sender = probe.recvfrom(1024)
-            except socket.timeout:
+            answer, sender = probe.answer(0.3)
+            if answer is None:
                 continue
             text = answer.decode(errors="replace").strip()
             if text.startswith("xodk_dash "):

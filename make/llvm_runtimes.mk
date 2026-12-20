@@ -11,6 +11,8 @@ LLVM_RUNTIMES_SHA256 := 4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe
 LLVM_RUNTIMES_ARCHIVE := llvm-project-$(LLVM_RUNTIMES_VERSION).src.tar.xz
 LLVM_RUNTIMES_URL := https://github.com/llvm/llvm-project/releases/download/llvmorg-$(LLVM_RUNTIMES_VERSION)/$(LLVM_RUNTIMES_ARCHIVE)
 
+# Unpacked without their test/ folders, which the build does not use: libc++'s have paths of 165 characters, past
+# Windows's limit of 260 when XODK's own folder is not a short one.
 LLVM_RUNTIMES_PROJECTS := libcxx libcxxabi libunwind compiler-rt libc
 LLVM_DOWNLOADS := $(XODK)/build/downloads
 LLVM_SOURCE := $(XODK)/build/llvm/source
@@ -34,6 +36,7 @@ $(LLVM_UNPACKED): $(LLVM_DOWNLOADS)/$(LLVM_RUNTIMES_ARCHIVE) $(LIBCXX_PATCHES)
 	@echo "[ TAR  ] $(LLVM_RUNTIMES_PROJECTS)"
 	$(QUIET)rm -rf $(LLVM_SOURCE) && mkdir -p $(LLVM_SOURCE)
 	$(QUIET)tar -xJf $< -C $(LLVM_SOURCE) --strip-components=1 \
+	    $(foreach project,$(LLVM_RUNTIMES_PROJECTS),--exclude='llvm-project-$(LLVM_RUNTIMES_VERSION).src/$(project)/test') \
 	    $(addprefix llvm-project-$(LLVM_RUNTIMES_VERSION).src/,$(LLVM_RUNTIMES_PROJECTS))
 	$(QUIET)for patch in $(LIBCXX_PATCHES); do (cd $(LLVM_SOURCE)/libcxx && patch -p1 < $$patch) >/dev/null || exit 1; done
 	$(QUIET)touch $@

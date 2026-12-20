@@ -6,6 +6,8 @@
 
 VSCODE_EXTENSION := $(XODK)/tools/vscode_extension
 VSCODE_EXTENSION_BUILD := $(XODK_BUILD)/vscode_extension
+# Node's plain npm on Windows is a bash script, and the SDK's tools there have sh only.
+VSCODE_EXTENSION_NPM := $(if $(filter Windows_NT,$(OS)),npm.cmd,npm)
 VSCODE_EXTENSION_SOURCES := $(wildcard $(VSCODE_EXTENSION)/src/*.ts)
 VSCODE_EXTENSION_READY := $(VSCODE_EXTENSION_BUILD)/node_modules/.package-lock.json
 VSCODE_EXTENSION_COMPILED := $(VSCODE_EXTENSION_BUILD)/out/extension.js
@@ -15,7 +17,7 @@ $(VSCODE_EXTENSION_READY): $(VSCODE_EXTENSION)/package.json $(VSCODE_EXTENSION)/
 	@mkdir -p $(VSCODE_EXTENSION_BUILD)
 	@echo "[ NPM  ] the extension's build tools"
 	$(QUIET)cp $^ $(VSCODE_EXTENSION_BUILD)/
-	$(QUIET)cd $(VSCODE_EXTENSION_BUILD) && npm ci --no-audit --no-fund --loglevel=error
+	$(QUIET)cd $(VSCODE_EXTENSION_BUILD) && $(VSCODE_EXTENSION_NPM) ci --no-audit --no-fund --loglevel=error
 
 $(VSCODE_EXTENSION_COMPILED): $(VSCODE_EXTENSION_SOURCES) $(VSCODE_EXTENSION)/tsconfig.json $(VSCODE_EXTENSION_READY)
 	@echo "[ TSC  ] the VS Code extension"

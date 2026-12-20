@@ -6,6 +6,7 @@
 // resolution (test/session.test.js) and the xemu test runs the very same plan (test/end_to_end.js).
 
 import { Console } from './consoles';
+import { PYTHON } from './tool';
 
 export const DEFAULT_DEPLOY_FOLDER = 'E:\\XODK-DEV';
 
@@ -87,7 +88,7 @@ export function planSession(request: string, name: string, target: Console, titl
     const cwd = title?.folder ?? helpers.emptyElf.replace(/[\\/][^\\/]*$/, '');
     const wait: Step = {
         label: "waiting for the console's debugger",
-        command: 'python3',
+        command: PYTHON,
         args: [...tool, 'wait', target.debuggerAddress],
         cwd,
         env: environment,
@@ -98,7 +99,7 @@ export function planSession(request: string, name: string, target: Console, titl
     } else if (request === 'attach') {
         steps = [wait, {
             label: 'naming the title for the debugger',
-            command: 'python3',
+            command: PYTHON,
             args: [...tool, 'monitor', target.debuggerAddress, 'title', titleFilter(deployFolder || DEFAULT_DEPLOY_FOLDER, titleName(title.folder))],
             cwd,
             env: environment,

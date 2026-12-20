@@ -5,6 +5,9 @@
 
 import { spawn } from 'child_process';
 
+// Python 3's name: an installation on Windows has no python3 (there it opens the Microsoft Store).
+export const PYTHON = process.platform === 'win32' ? 'python' : 'python3';
+
 export interface RunResult {
     code: number;
     output: string;

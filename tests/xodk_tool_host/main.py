@@ -1837,5 +1837,32 @@ check(usable == [{"tag": "v0.6.11-BETA", "prerelease": True, "published": "2026-
                  {"tag": "v0.6.10", "prerelease": False, "published": "2026-12-13"}],
       f"xemu: the releases to set up from are the published ones with an xemu disk, a pre-release first when it is the newest ({usable!r})")
 
+# XODK_LLVM's clang is found under the name this system gives it (clang.exe on Windows), and its version read.
+program = pathlib.Path(tempfile.mkdtemp(prefix="xodk_tool_host_")) / "llvm-21" / "bin" / ("clang.exe" if os.name == "nt" else "clang")
+program.parent.mkdir(parents=True)
+program.write_bytes(b"")
+os.environ["XODK_LLVM"] = str(program.parent.parent)
+run = subprocess.run
+subprocess.run = lambda command, **options: subprocess.CompletedProcess(command, 0, "21.1.8\n" if command[0] == str(program) else "", "")
+found = xodk.find_llvm_21()
+subprocess.run = run
+check(found == program, f"XODK_LLVM's clang is found ({found})")
+
+# On Windows the discovery broadcast leaves from each of the PC's addresses, one socket each; elsewhere from one socket.
+name, lookup = os.name, socket.gethostbyname_ex
+socket.gethostbyname_ex = lambda host: (host, [], ["169.254.1.2", "192.168.1.5", "127.0.0.1", "192.168.1.5"])
+os.name = "nt"
+windows = xodk.broadcast_addresses()
+os.name = "posix"
+others = xodk.broadcast_addresses()
+os.name, socket.gethostbyname_ex = name, lookup
+check(windows == ["", "169.254.1.2", "192.168.1.5"] and others == [""], f"the addresses discovery broadcasts from ({windows}, {others})")
+with xodk.BroadcastProbe() as probe:
+    threading.Thread(target=lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(
+        b"oxos_ftp 00-0D-3A-00-00-01 10.1.2.4", ("127.0.0.1", probe.sockets[0].getsockname()[1]))).start()
+    answer, sender = probe.answer(5)
+    check(answer == b"oxos_ftp 00-0D-3A-00-00-01 10.1.2.4" and sender[0] == "127.0.0.1", f"discovery reads an answer ({answer})")
+    check(probe.answer(0.1) == (None, None), "discovery goes on without an answer")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

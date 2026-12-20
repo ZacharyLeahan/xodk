@@ -20,7 +20,7 @@ import { readXemuFolder, scanNetwork } from './discovery';
 import { DISPLAY_LINE, DisplayQuestion, readDisplayAnswer } from './display_answer';
 import { Helpers, planSession, SessionSettings, TitlePaths } from './session';
 import { openLiveProfile, openWhatIfProfile, PROFILE_VIEW_TYPE, ProfileEditorProvider } from './profile_view';
-import { lastJson, run } from './tool';
+import { lastJson, PYTHON, run } from './tool';
 import { OxosRelease, releaseArguments, releaseChoices } from './oxos_releases';
 import { openProfilerForm, ProfilerFormHost } from './profiler_form';
 import { commandLine, profilerCommand, ProfilerSettings } from './profiler_options';
@@ -162,7 +162,7 @@ async function tool(args: string[], quiet = false, target?: Console): Promise<{ 
     if (xemu) {
         environment.XODK_XEMU = xemu;
     }
-    return run('python3', ['-I', helpers().tool, ...args], context.globalStorageUri.fsPath, environment, quiet ? () => undefined : log);
+    return run(PYTHON, ['-I', helpers().tool, ...args], context.globalStorageUri.fsPath, environment, quiet ? () => undefined : log);
 }
 
 function ftpArguments(target: Console): string[] {
@@ -565,7 +565,7 @@ function startBridge(device: string, baud: number): void {
     if (existing && (existing.endedAt === undefined || Date.now() - existing.endedAt < BRIDGE_RETRY_MS)) {
         return;
     }
-    const child = spawn('python3', ['-I', helpers().tool, 'serial-bridge', device, '--port', '0', '--baud', String(baud), '--status']);
+    const child = spawn(PYTHON, ['-I', helpers().tool, 'serial-bridge', device, '--port', '0', '--baud', String(baud), '--status']);
     const bridge: Bridge = { process: child, facts: {} };
     bridges.set(device, bridge);
     let pending = '';

@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { buildModel, compareFlameSelf, compareModels, parseCapture, ProfileModel, spanDurationHistogram, summarizeRange } from './profile_model';
+import { PYTHON } from './tool';
 
 export const PROFILE_VIEW_TYPE = 'xodk.profile';
 
@@ -45,7 +46,7 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
             const args = ['-I', this.toolPath, 'profile', 'report', document.uri.fsPath, '--json', '--summary'];
             if (budgetMs !== undefined)
                 args.push('--budget-ms', String(budgetMs));
-            const child = spawn('python3', args);
+            const child = spawn(PYTHON, args);
             let stdout = '';
             child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
             child.on('close', (code) => {
@@ -103,7 +104,7 @@ export class ProfileEditorProvider implements vscode.CustomReadonlyEditorProvide
                     void panel.webview.postMessage({ type: 'disassembly', id, error: 'the extension has no xodk tool path' });
                     return;
                 }
-                const child = spawn('python3', ['-I', this.toolPath, 'profile', 'disassemble', document.uri.fsPath, '--function',
+                const child = spawn(PYTHON, ['-I', this.toolPath, 'profile', 'disassemble', document.uri.fsPath, '--function',
                     details.functionName, '--json']);
                 let stdout = '', stderr = '';
                 child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
@@ -154,7 +155,7 @@ export function openLiveProfile(options: LiveProfileOptions): void {
         else
             queued.push(message);
     };
-    const spawnTool = (args: string[]) => spawn('python3', ['-I', options.tool, ...args],
+    const spawnTool = (args: string[]) => spawn(PYTHON, ['-I', options.tool, ...args],
         { cwd: options.cwd, env: { ...process.env, ...options.env } });
     const live = spawnTool(['profile', 'live', options.debuggerAddress, '--symbols', options.symbols, '--json-lines',
         ...(options.extra ?? [])]);
@@ -283,7 +284,7 @@ export function openWhatIfProfile(options: WhatIfOptions): void {
             args.push('--site', message.site.trim());
         }
         args.push(...switches);
-        const child = spawn('python3', ['-I', options.tool, ...args], { cwd: options.cwd, env: { ...process.env, ...options.env } });
+        const child = spawn(PYTHON, ['-I', options.tool, ...args], { cwd: options.cwd, env: { ...process.env, ...options.env } });
         running = child;
         let stdout = '', stderr = '';
         const timer = setTimeout(() => child.kill('SIGKILL'), 600000);

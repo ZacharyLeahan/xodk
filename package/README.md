@@ -35,7 +35,8 @@ Windows:
   and `XODK_LLVM` set to that folder with forward slashes (`C:/llvm-21.1.8`)
 - **Python 3.10 or later** as `python`
 
-On macOS and Windows, building titles and disc images is tested; deploying, debugging and xemu are so far tested on Linux only.
+On macOS and Windows, building titles and disc images is tested; on Windows also `xodk discover`, `status`, `screenshot` and `profile` with a console.
+Deploying, debugging and xemu are so far tested on Linux only.
 
 ## Build Hello World
 

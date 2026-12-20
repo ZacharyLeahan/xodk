@@ -13,6 +13,7 @@ const out = process.env.XODK_EXTENSION_OUT;
 const { commandLine, defaultProfilerSettings, hitchTriggerMs, parseBudget, presetRecords, profilerCommand, withDefaults,
     WHATIF_SWITCHES } =
     require(out + '/profiler_options.js');
+const { PYTHON } = require(out + '/tool.js');
 
 const TOOL = path.join(__dirname, '..', '..', 'xodk', 'xodk.py');
 
@@ -44,7 +45,7 @@ function parsed(args) {
         'except Parsed:',
         '    pass',
     ].join('\n');
-    const result = spawnSync('python3', ['-I', '-c', script, TOOL, ...args], { encoding: 'utf8' });
+    const result = spawnSync(PYTHON, ['-I', '-c', script, TOOL, ...args], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout.trim().split('\n').pop());
 }
@@ -104,7 +105,7 @@ test('a hitch waits for one and a half budgets, as the tool\'s own preset does',
         '    return xodk.profile_apply_preset(space).trigger_frame_ms',
         'print(json.dumps([trigger(budget) for budget in json.loads(sys.argv[2])]))',
     ].join('\n');
-    const run = spawnSync('python3', ['-I', '-c', script, TOOL, JSON.stringify(budgets)], { encoding: 'utf8' });
+    const run = spawnSync(PYTHON, ['-I', '-c', script, TOOL, JSON.stringify(budgets)], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(budgets.map(hitchTriggerMs), JSON.parse(run.stdout));
     assert.deepEqual(budgets.map(hitchTriggerMs), [25, 25, 30, 50, 60, 23, 26, 50, 60, 30]);

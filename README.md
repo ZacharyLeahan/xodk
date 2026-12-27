@@ -1,10 +1,8 @@
-<p align="center">
-  <a href="https://discord.gg/8zApSbvTpZ"><img src="docs/images/discord_oxos_xodk.png" width="112" alt="OXOS and XODK"></a>
-  <br><b><a href="https://discord.gg/8zApSbvTpZ">Join the OXOS and XODK Discord server</a></b>
-</p>
-
 > [!IMPORTANT]
-> This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases), then follow [Getting started](#getting-started).
+> <a href="https://discord.gg/8zApSbvTpZ"><img align="left" width="76" hspace="14" src="docs/images/discord_oxos_xodk.png" alt="OXOS and XODK"></a>
+>
+> - **[Join the OXOS and XODK Discord server](https://discord.gg/8zApSbvTpZ)**
+> - This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases), then follow [Getting started](#getting-started).
 
 <h1 align="center">XODK</h1>
 <p align="center"><b>The Xbox Open Development Kit</b> &nbsp;·&nbsp; pronounced <i>“exotic”</i>: /ɪɡˈzɒtɪk/, <b>ig-ZOT-ik</b></p>

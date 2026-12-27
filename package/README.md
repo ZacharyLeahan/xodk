@@ -1,3 +1,8 @@
+<p align="center">
+  <a href="https://discord.gg/8zApSbvTpZ"><img src="https://raw.githubusercontent.com/kooscode/xodk/dev-main/docs/images/discord_oxos_xodk.png" width="112" alt="OXOS and XODK"></a>
+  <br><b><a href="https://discord.gg/8zApSbvTpZ">Join the OXOS and XODK Discord server</a></b>
+</p>
+
 # XODK SDK
 
 | Folder | Holds |

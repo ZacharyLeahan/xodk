@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The name and key a console asks for its machine account with (online/keys/keys.h). A retail console uses its serial
-// number and the online key in its EEPROM, which is stored under RC4 with a key made from the hard-disk key. A
-// development kit has neither: it uses twelve digits made from its Ethernet address and one key all kits share.
+// number and the online key in its EEPROM, which is stored under RC4 with a key made from the hard-disk key, whatever
+// that key is. A console the kernel reports as a development kit, or one whose serial number or online key cannot be
+// read, uses twelve digits made from its Ethernet address and one key all kits share.
 
 #include "online/keys/keys.h"
 
@@ -53,12 +54,13 @@ AccountKey UnwrapOnlineKey(std::span<const std::byte, KEY_BYTES> storedOnlineKey
     return key;
 }
 
+// A hard-disk key of zeros does not count against a console: XODK unwraps the online key under it like under any
+// other key. Development kits ship with an unlocked disk and a hard-disk key of zeros beside a serial number and an
+// online key of their own, and a kit whose kernel does not report it as one signs in with those. (The service's own
+// client library takes such a console for one without credentials.)
 bool HasRetailCredentials(const ConsoleIdentity &identity)
 {
-    bool hasHardDiskKey = std::ranges::any_of(identity.hardDiskKey, [](std::byte item) {
-        return item != std::byte{0};
-    });
-    return !identity.developmentKit && identity.hasSerialNumber && hasHardDiskKey && identity.hasOnlineKey;
+    return !identity.developmentKit && identity.hasSerialNumber && identity.hasOnlineKey;
 }
 
 MachineCredentials SelectMachineCredentials(const ConsoleIdentity &identity, std::span<const std::byte, ETHERNET_ADDRESS_BYTES> ethernetAddress)

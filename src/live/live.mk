@@ -2,7 +2,9 @@
 # the sign-in of the console's stored users, their state at the service, the connection's NAT type and the events
 # (live.cpp); the sessions between consoles: hosting, searching, a session's key, secure addresses and quality of
 # service (sessions.cpp); the users' friends, requests, invitations and mute lists (friends.cpp); and the
-# leaderboards (statistics.cpp). All run on the online area's sign-in, service clients and console sessions
+# leaderboards (statistics.cpp); and for a dashboard the profiles: creating an account, recovering one and asking
+# about a gamertag (profiles.cpp, src/live/profiles.hpp), and the console's registration with a service
+# (registration.cpp, src/live/registration.hpp). All run on the online area's sign-in, service clients and console sessions
 # (src/online) and the network area, and reach the console through src/live/services.h, whose console side is
 # console_services.cpp.
 # libxodk_live.a, merged into libxodk.a.
@@ -12,6 +14,8 @@ LIVE_SOURCES := \
     src/live/sessions.cpp \
     src/live/friends.cpp \
     src/live/statistics.cpp \
+    src/live/profiles.cpp \
+    src/live/registration.cpp \
     src/live/console_services.cpp \
     src/live/c_api.cpp
 
@@ -30,6 +34,10 @@ XODK_PUBLIC_HEADERS += \
     src/live/friends.hpp:xodk/live/friends.hpp \
     src/live/live.h:xodk/live/live.h \
     src/live/live.hpp:xodk/live/live.hpp \
+    src/live/profiles.h:xodk/live/profiles.h \
+    src/live/profiles.hpp:xodk/live/profiles.hpp \
+    src/live/registration.h:xodk/live/registration.h \
+    src/live/registration.hpp:xodk/live/registration.hpp \
     src/live/sessions.h:xodk/live/sessions.h \
     src/live/sessions.hpp:xodk/live/sessions.hpp \
     src/live/statistics.h:xodk/live/statistics.h \

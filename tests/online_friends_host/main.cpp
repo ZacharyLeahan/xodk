@@ -621,6 +621,58 @@ void TestQueues()
     Check("the sign-in is still established", run.logon.GetResult(), logon::Result::ESTABLISHED);
 }
 
+// A friend request as each side's console sees it. The item's operation alone decides the entry's state: 1 is the
+// request this user sent, 2 the request this user received, and neither state passes through the other. A service
+// that queued operation 1 for the user who received the request would show that user "sent" until an item of
+// operation 2 followed.
+void TestRequestSequences()
+{
+    // Runs until the items queued were applied, and gives every state the list showed for the user on the way.
+    auto Follow = [](FriendsRun *run, uint64_t userId, uint32_t wordsVersion) {
+        std::string states;
+        uint32_t applied = run->friends.GetAppliedItemCount();
+        run->service.notificationWords[run->console.first.userId] = MakeQueueWords(wordsVersion, 0);
+        for (int frame = 0; frame < 400 && run->friends.GetAppliedItemCount() == applied; frame++) {
+            run->Step();
+            for (const presence::FriendEntry &view : run->friends.GetFriends()) {
+                std::string state = view.userId == userId ? Hex(view.state & 0xC0000000) + " " : std::string();
+                if (!state.empty() && !states.ends_with(state))
+                    states += state;
+            }
+        }
+        run->console.world.gateway.pulseNotifications.clear();
+        return states;
+    };
+    {
+        FriendsRun run;
+        Check("the receiver's list is kept", run.Begin());
+        static_cast<void>(run.friends.TakeChanged());
+        run.Queue(0, {MakeChange(6, DELTA, 2, 0, "Delta")}, 3, 0x01);
+        Check("a request received: the first state the title reads is \"received\", and no other", Follow(&run, DELTA, 4), "0x80000000 ");
+        Check("the list counts as changed once", run.friends.TakeChanged() && !run.friends.TakeChanged());
+        run.Run(Milliseconds(12000));
+        Check("and it stays so over the next polls", ListEntries(run.friends.GetFriends()).find("Delta:80000000 ") != std::string::npos &&
+                                                         !run.friends.TakeChanged());
+    }
+    {
+        FriendsRun run;
+        Check("the sender's list is kept", run.Begin());
+        run.Queue(0, {MakeChange(6, DELTA, 1, 0, "Delta")}, 3, 0x01);
+        Check("a request sent: the first state the title reads is \"sent\", and no other", Follow(&run, DELTA, 4), "0x40000000 ");
+    }
+    // What a service must queue for the receiver to make its list show "sent" first and "received" later.
+    {
+        FriendsRun run;
+        Check("a list is kept", run.Begin());
+        run.Queue(0, {MakeChange(6, DELTA, 1, 0, "Delta")}, 3, 0x01);
+        std::string first = Follow(&run, DELTA, 4);
+        run.Queue(1, {MakeChange(7, DELTA, 2, 0, "Delta")}, 5, 0x02);
+        std::string second = Follow(&run, DELTA, 6);
+        Check("an item of operation 1 shows \"sent\"", first, "0x40000000 ");
+        Check("until a later item of operation 2 for the same user shows \"received\"", second, "0x40000000 0x80000000 ");
+    }
+}
+
 // A dequeue that fails is not repeated for 30 s.
 void TestDequeueFailures()
 {
@@ -1263,6 +1315,7 @@ int main()
     TestDequeueReply();
     TestList();
     TestQueues();
+    TestRequestSequences();
     TestDequeueFailures();
     TestChanges();
     TestInvites();

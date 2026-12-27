@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The C API of Xbox Live (<xodk/live/live.h>, <xodk/live/sessions.h>, <xodk/live/friends.h>, <xodk/live/statistics.h>)
-// called from C17, against the suite's simulated
-// console and service (main.cpp): the defaults, the stored users, a pass code, a sign-in with its user, its events and
+// The C API of Xbox Live (<xodk/live/live.h>, <xodk/live/sessions.h>, <xodk/live/friends.h>, <xodk/live/statistics.h>
+// and <xodk/live/profiles.h>) called from C17, against the suite's simulated console and service (main.cpp): the
+// defaults, the stored users, a pass code, a sign-in with its user, its events and
 // what it says about the connection, a user's state, the log level, the counters and the sign-out; then a hosted
-// session, a search, a session's key, a secure address with its connection, and a quality lookup.
+// session, a search, a session's key, a secure address with its connection, and a quality lookup; and the profile
+// requests' refusals, start and cancellation.
 
 #include "c_checks.h"
 
 #include <string.h>
 #include <xodk/live/friends.h>
 #include <xodk/live/live.h>
+#include <xodk/live/profiles.h>
 #include <xodk/live/sessions.h>
 #include <xodk/live/statistics.h>
 
@@ -38,6 +40,10 @@ void RunCChecks(live_host_check check, live_host_frame frame)
     check("C: the stored users", count == 3 && strcmp(stored[0].gamertag, "Player One") == 0 && !stored[0].requires_passcode);
     check("C: room for one stored user", xodk_live_get_stored_users(stored, 1) == 1);
     check("C: the user with a pass code", count == 3 && stored[2].requires_passcode);
+    xodk_live_stored_user_details details;
+    check("C: a stored user's details", xodk_live_get_stored_user_details(stored[2].id, &details) == XODK_LIVE_SUCCESS && details.id == stored[2].id &&
+                                            details.requires_passcode && details.slot == 5 && details.last_sign_in_time == 0);
+    check("C: a user that is not stored is not deleted", xodk_live_delete_stored_user(0x0009000000000999ULL) == XODK_LIVE_NO_ACCOUNT);
     const uint8_t passcode[XODK_LIVE_PASSCODE_INPUTS] = {XODK_LIVE_PASSCODE_DPAD_UP, XODK_LIVE_PASSCODE_X, XODK_LIVE_PASSCODE_LEFT_TRIGGER,
                                                          XODK_LIVE_PASSCODE_RIGHT_TRIGGER};
     const uint8_t wrongPasscode[XODK_LIVE_PASSCODE_INPUTS] = {XODK_LIVE_PASSCODE_X, XODK_LIVE_PASSCODE_DPAD_UP, XODK_LIVE_PASSCODE_LEFT_TRIGGER,
@@ -439,5 +445,46 @@ void RunCStatisticsChecks(live_host_check check, live_host_frame frame)
                             event.result == XODK_LIVE_SUCCESS);
     xodk_live_sign_out();
     check("C: a write after the sign-out", xodk_live_start_write_statistics(&entry, 1) == XODK_LIVE_NOT_SIGNED_IN);
+    xodk_live_shutdown();
+}
+
+void RunCProfileChecks(live_host_check check, live_host_frame frame)
+{
+    xodk_live_new_profile profile;
+    memset(&profile, 0, sizeof(profile));
+    profile.gamertag = "1234567890123456";
+    check("C: a creation with a gamertag of 16 bytes", xodk_live_start_create_profile(&profile) == XODK_LIVE_INVALID_ARGUMENT);
+    profile.gamertag = "C Player";
+    profile.has_passcode = true;
+    check("C: a creation with a pass code of no inputs", xodk_live_start_create_profile(&profile) == XODK_LIVE_INVALID_ARGUMENT);
+    xodk_live_profile_recovery recovery;
+    memset(&recovery, 0, sizeof(recovery));
+    check("C: a recovery without a gamertag", xodk_live_start_recover_profile(&recovery) == XODK_LIVE_INVALID_ARGUMENT);
+    check("C: a check of no gamertag", xodk_live_start_check_gamertag(NULL, 0) == XODK_LIVE_INVALID_ARGUMENT);
+    check("C: no refused call left a request running", xodk_live_get_profile_request_result() != XODK_LIVE_RUNNING);
+
+    profile.passcode[0] = XODK_LIVE_PASSCODE_DPAD_UP;
+    profile.passcode[1] = XODK_LIVE_PASSCODE_X;
+    profile.passcode[2] = XODK_LIVE_PASSCODE_LEFT_TRIGGER;
+    profile.passcode[3] = XODK_LIVE_PASSCODE_RIGHT_TRIGGER;
+    profile.voucher = "VOUCHER";
+    check("C: a creation starts", xodk_live_start_create_profile(&profile) == XODK_LIVE_SUCCESS &&
+                                      xodk_live_get_profile_request_result() == XODK_LIVE_RUNNING);
+    recovery.gamertag = "C Player";
+    check("C: a recovery meanwhile", xodk_live_start_recover_profile(&recovery) == XODK_LIVE_BUSY);
+    check("C: a gamertag check meanwhile", xodk_live_start_check_gamertag("C Player", 0) == XODK_LIVE_BUSY);
+    xodk_live_update();
+    frame();
+    xodk_live_cancel_profile_request();
+    check("C: a cancelled creation says so", xodk_live_get_profile_request_result() == XODK_LIVE_CANCELLED);
+    xodk_live_stored_user user;
+    memset(&user, 0xEE, sizeof(user));
+    check("C: it stored no profile", !xodk_live_get_new_profile(&user) && user.id == 0 && user.gamertag[0] == '\0');
+    char names[XODK_LIVE_MAX_GAMERTAG_NAMES][XODK_LIVE_GAMERTAG_NAME_BYTES];
+    check("C: and named no gamertag", xodk_live_get_gamertag_names(names, XODK_LIVE_MAX_GAMERTAG_NAMES) == 0);
+    check("C: a gamertag check starts after it", xodk_live_start_check_gamertag("C Player", 103) == XODK_LIVE_SUCCESS);
+    xodk_live_event event;
+    check("C: and ends with its event", WaitForEvent(frame, XODK_LIVE_EVENT_PROFILE_REQUEST_DONE, &event) &&
+                                            event.result == xodk_live_get_profile_request_result() && event.result != XODK_LIVE_RUNNING);
     xodk_live_shutdown();
 }

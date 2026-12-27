@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include <xodk/crypto/hash.hpp>
+#include "online/accounts/accounts.h"
 #include "online/byte_fields.h"
 #include "online/kerberos/der.h"
 #include "online/kerberos/kerberos.h"
@@ -362,8 +363,17 @@ void TestMachineCredentials()
     lacking.hasOnlineKey = false;
     Check("no online key", TextOf(keys::SelectMachineCredentials(lacking, ethernetAddress).name), "844220629903");
     lacking = identity;
-    lacking.hardDiskKey = keys::ConsoleKey{};
-    Check("no hard-disk key", TextOf(keys::SelectMachineCredentials(lacking, ethernetAddress).name), "844220629903");
+    // A hard-disk key of zeros, as an unlocked disk has: the console's own serial number, and its online key unwrapped
+    // under that key.
+    keys::ConsoleIdentity unlocked = identity;
+    unlocked.hardDiskKey = keys::ConsoleKey{};
+    keys::MachineCredentials unlockedCredentials = keys::SelectMachineCredentials(unlocked, ethernetAddress);
+    Check("a hard-disk key of zeros: credentials of the console's own", keys::HasRetailCredentials(unlocked) &&
+                                                                           TextOf(unlockedCredentials.name) == TextOf(identity.serialNumber));
+    Check("its key is the online key unwrapped under the zero key",
+          unlockedCredentials.key == keys::UnwrapOnlineKey(identity.storedOnlineKey, keys::ConsoleKey{}) &&
+              unlockedCredentials.key != keys::SelectMachineCredentials(identity, ethernetAddress).key);
+    Check("which wraps back to the stored key", keys::UnwrapOnlineKey(unlockedCredentials.key, keys::ConsoleKey{}) == identity.storedOnlineKey);
 }
 
 // --- Accounts on the hard disk
@@ -410,6 +420,38 @@ public:
 
     std::array<std::array<std::byte, keys::SECTOR_BYTES>, keys::CONFIGURATION_SECTOR_COUNT> sectors{};
     bool failing = false;
+};
+
+// A disk that takes a number of writes and refuses the ones after them, and notes the sectors written.
+class WriteLimitedConsole final : public keys::ConsoleAccess {
+public:
+    keys::ConsoleIdentity ReadIdentity() override
+    {
+        return disk.ReadIdentity();
+    }
+
+    keys::TitleIdentity ReadTitleIdentity() override
+    {
+        return disk.ReadTitleIdentity();
+    }
+
+    bool ReadSector(uint32_t sectorIndex, std::span<std::byte, keys::SECTOR_BYTES> sector) override
+    {
+        return disk.ReadSector(sectorIndex, sector);
+    }
+
+    bool WriteSector(uint32_t sectorIndex, std::span<const std::byte, keys::SECTOR_BYTES> sector) override
+    {
+        if (writesLeft == 0)
+            return false;
+        writesLeft--;
+        written.push_back(sectorIndex);
+        return disk.WriteSector(sectorIndex, sector);
+    }
+
+    MemoryConsole disk;
+    size_t writesLeft = 0;
+    std::vector<uint32_t> written;
 };
 
 // The machine account is saved to and loaded from its sector, and the users are those slots of the index whose
@@ -463,6 +505,52 @@ void TestAccountStore()
     Check("of two records of one user the newer", AreAccountsEqual(users[0], newer));
     Check("the second user", AreAccountsEqual(users[1], second));
     Check("room for one user", keys::LoadUserAccounts(console, "", HARD_DISK_KEY, std::span(users).first(1)) == 1);
+
+    // A user is found in the slot of its newer record.
+    keys::AccountRecord found;
+    std::optional<uint32_t> slot = keys::FindUserAccount(console, "", HARD_DISK_KEY, first.userId, &found);
+    Check("the first user is found in the slot of its newer record", slot == 3u && AreAccountsEqual(found, newer));
+    slot = keys::FindUserAccount(console, "", HARD_DISK_KEY, second.userId, &found);
+    Check("the second user in the slot the index names", slot == 2u && AreAccountsEqual(found, second));
+    slot = keys::FindUserAccount(console, "", HARD_DISK_KEY, 0x0009000000000999, &found);
+    Check("a user that is not stored is not found", !slot.has_value() && found.userId == 0);
+
+    // Deleting a user wipes each of its slots and frees them in the index; the rest of the disk stays.
+    std::array<std::array<std::byte, keys::SECTOR_BYTES>, keys::CONFIGURATION_SECTOR_COUNT> before = console.sectors;
+    Check("a user that is not stored is not deleted", keys::DeleteUserAccount(console, "", HARD_DISK_KEY, 0x0009000000000999), keys::Result::NO_ACCOUNT);
+    Check("and nothing is written", console.sectors == before);
+    console.failing = true;
+    Check("a disk that cannot be read deletes nothing", keys::DeleteUserAccount(console, "", HARD_DISK_KEY, first.userId), keys::Result::READ_FAILED);
+    console.failing = false;
+    Check("the first user is deleted", keys::DeleteUserAccount(console, "", HARD_DISK_KEY, first.userId), keys::Result::SUCCESS);
+    count = keys::LoadUserAccounts(console, "", HARD_DISK_KEY, users);
+    Check("the other user's record still verifies and is the only one", count == 1 && AreAccountsEqual(users[0], second));
+    Check("the index is a whole sector", keys::ParseSector(console.sectors[keys::USER_INDEX_SECTOR], &payload), keys::Result::SUCCESS);
+    keys::UserIndex after = keys::ParseUserIndex(payload);
+    bool freed = true;
+    for (uint32_t freedSlot : {0u, 3u})
+        freed = freed && after[freedSlot].inUse == 0 && after[freedSlot].vector == keys::CipherVector{};
+    Check("both of its slots are free in the index, their vectors zeroed", freed);
+    bool kept = true;
+    for (uint32_t keptSlot : {2u, 5u, 6u})
+        kept = kept && after[keptSlot].inUse == 1 && after[keptSlot].vector == index[keptSlot].vector;
+    Check("the other slots are as they were", kept && after[1].inUse == 0 && after[4].inUse == 0 && after[7].inUse == 0);
+    bool wiped = true;
+    for (uint32_t wipedSlot : {0u, 3u}) {
+        keys::Result parsed = keys::ParseSector(console.sectors[keys::FIRST_USER_SECTOR + wipedSlot], &payload);
+        wiped = wiped && parsed == keys::Result::SUCCESS && payload == keys::SectorPayload{};
+    }
+    Check("its sectors hold an empty payload: no record and no key", wiped);
+    bool untouched = true;
+    for (uint32_t sector = 0; sector < keys::CONFIGURATION_SECTOR_COUNT; sector++) {
+        bool written = sector == keys::USER_INDEX_SECTOR || sector == keys::FIRST_USER_SECTOR || sector == keys::FIRST_USER_SECTOR + 3;
+        untouched = untouched && (written || console.sectors[sector] == before[sector]);
+    }
+    Check("no other sector was written", untouched);
+    Check("a second delete finds no account", keys::DeleteUserAccount(console, "", HARD_DISK_KEY, first.userId), keys::Result::NO_ACCOUNT);
+    Check("the deleted user is not found", !keys::FindUserAccount(console, "", HARD_DISK_KEY, first.userId, &found).has_value());
+    Check("the GSRV environment has no index to delete from", keys::DeleteUserAccount(console, "GSRV", HARD_DISK_KEY, second.userId),
+          keys::Result::NOT_A_SECTOR);
 }
 
 // --- DER
@@ -2392,7 +2480,761 @@ void TestDamagedInput()
     Check("no cut record is taken", recordsRefused);
 }
 
+// A storage whose files cannot be written, over another's.
+class ReadOnlyStorage final : public ticket_cache::CacheStorage {
+public:
+    explicit ReadOnlyStorage(ticket_cache::CacheStorage &files) : files(files) {}
+
+    [[nodiscard]] bool ReadCacheFile(ticket_cache::CacheKind kind, std::span<std::byte> file) override
+    {
+        return files.ReadCacheFile(kind, file);
+    }
+
+    [[nodiscard]] bool WriteCacheFile(ticket_cache::CacheKind, std::span<const std::byte>) override
+    {
+        return false;
+    }
+
+    [[nodiscard]] bool DeleteCacheFile(ticket_cache::CacheKind) override
+    {
+        return false;
+    }
+
+private:
+    ticket_cache::CacheStorage &files;
+};
+
+// Removing a user's entries frees its sign-in time, its friends list and its mute list, and leaves the other users'
+// entries and the other files as they are.
+void TestDeletedUserEntries()
+{
+    using ticket_cache::CacheKind;
+    using ticket_cache::ClearResult;
+    ticket_cache::MemoryCacheStorage storage;
+    constexpr uint64_t REMOVED = 0x0009000000000001;
+    constexpr uint64_t STAYING = 0x0009000000000002;
+    Check("nothing kept: success", ticket_cache::DeleteUserEntries(storage, HARD_DISK_KEY, REMOVED) == ClearResult::SUCCESS);
+    Check("and no file is made", storage.GetFile(CacheKind::LOGON_TIMES).empty() && storage.GetFile(CacheKind::FRIENDS_LIST).empty());
+
+    std::array<uint64_t, 2> users = {REMOVED, STAYING};
+    Check("sign-in times are stored", ticket_cache::StoreLogonTimes(storage, HARD_DISK_KEY, users, 0x01D0000011223344));
+    // A friends list and a mute list with an entry for each user, and an accepted invite.
+    for (CacheKind kind : {CacheKind::FRIENDS_LIST, CacheKind::MUTED_USERS, CacheKind::ACCEPTED_INVITE}) {
+        const ticket_cache::CacheShape &shape = ticket_cache::GetCacheShape(kind);
+        std::vector<std::byte> file(shape.fileBytes);
+        std::vector<std::byte> record(shape.recordBytes, std::byte{0x3C});
+        bool made = ticket_cache::FormatCacheFile(kind, HARD_DISK_KEY, file) == ticket_cache::Result::SUCCESS;
+        for (uint64_t user : users) {
+            std::vector<std::byte> indexData(shape.indexDataBytes, std::byte{0});
+            WriteLittleEndian<uint64_t>(indexData, 0, user);
+            made = made && ticket_cache::StoreCacheEntry(kind, HARD_DISK_KEY, file, indexData, record) == ticket_cache::Result::SUCCESS;
+        }
+        Check("a file with both users' entries is made", made && storage.WriteCacheFile(kind, file));
+    }
+    std::vector<std::byte> invite = storage.GetFile(CacheKind::ACCEPTED_INVITE);
+
+    ReadOnlyStorage readOnly(storage);
+    Check("a file that cannot be written: failure", ticket_cache::DeleteUserEntries(readOnly, HARD_DISK_KEY, REMOVED) == ClearResult::WRITE_FAILED);
+    Check("the user's entries are removed", ticket_cache::DeleteUserEntries(storage, HARD_DISK_KEY, REMOVED) == ClearResult::SUCCESS);
+    std::array<uint64_t, 2> times{};
+    ticket_cache::LookUpLogonTimes(storage, HARD_DISK_KEY, users, times);
+    Check("its sign-in time is gone and the other user's stays", times[0] == 0 && times[1] == 0x01D0000011223344);
+    for (CacheKind kind : {CacheKind::FRIENDS_LIST, CacheKind::MUTED_USERS}) {
+        const ticket_cache::CacheShape &shape = ticket_cache::GetCacheShape(kind);
+        std::vector<std::byte> &file = storage.GetFile(kind);
+        std::vector<std::byte> indexData(shape.indexDataBytes);
+        std::vector<std::byte> record(shape.recordBytes);
+        std::array<std::byte, 8> entryKey;
+        WriteLittleEndian<uint64_t>(entryKey, 0, REMOVED);
+        Check("the file is still a cache of its kind", ticket_cache::CheckCacheFile(kind, HARD_DISK_KEY, file), ticket_cache::Result::SUCCESS);
+        Check("the user's list is gone", ticket_cache::FindCacheEntry(kind, HARD_DISK_KEY, file, entryKey, indexData, record), ticket_cache::Result::MISSING);
+        WriteLittleEndian<uint64_t>(entryKey, 0, STAYING);
+        Check("the other user's list stays", ticket_cache::FindCacheEntry(kind, HARD_DISK_KEY, file, entryKey, indexData, record),
+              ticket_cache::Result::SUCCESS);
+    }
+    Check("the accepted invite is not touched", storage.GetFile(CacheKind::ACCEPTED_INVITE) == invite);
+    std::vector<std::byte> friendsBefore = storage.GetFile(CacheKind::FRIENDS_LIST);
+    Check("a second removal succeeds", ticket_cache::DeleteUserEntries(storage, HARD_DISK_KEY, REMOVED) == ClearResult::SUCCESS);
+    Check("and writes nothing", storage.GetFile(CacheKind::FRIENDS_LIST) == friendsBefore);
+    storage.GetFile(CacheKind::MUTED_USERS)[60] ^= std::byte{1};
+    Check("a damaged file is named", ticket_cache::DeleteUserEntries(storage, HARD_DISK_KEY, STAYING) == ClearResult::NOT_A_CACHE);
+    ticket_cache::LookUpLogonTimes(storage, HARD_DISK_KEY, users, times);
+    Check("and the other files are cleared all the same", times[1] == 0);
+}
+
+// Clearing the kept tickets frees the entries of the two ticket files and nothing else: the files stay valid caches
+// with their header and records, the other kinds' files are not touched, a damaged file is left as it is.
+void TestClearedTickets()
+{
+    using ticket_cache::CacheKind;
+    using ticket_cache::ClearResult;
+    using ticket_cache::Lookup;
+    ticket_cache::MemoryCacheStorage storage;
+    Check("nothing kept: success", ticket_cache::ClearTickets(storage, HARD_DISK_KEY) == ClearResult::SUCCESS);
+    Check("and no file is made", storage.GetFile(CacheKind::COMBINED_TICKET).empty() && storage.GetFile(CacheKind::SERVICE_TICKET).empty());
+
+    ticket_cache::CombinedTicket combined = MakeCachedCombinedTicket();
+    std::array<uint32_t, 4> few = {1, 2, 15, 18};
+    ticket_cache::ServiceTicket service = MakeCachedServiceTicket(few);
+    ticket_cache::ServiceTicket otherVersion = service;
+    otherVersion.titleVersion = TITLE_VERSION + 1;
+    std::array<uint64_t, 2> users = {0x0009000000000001, 0x0009000000000002};
+    Check("tickets and sign-in times are stored",
+          ticket_cache::StoreCombinedTicket(storage, HARD_DISK_KEY, OWNER_KEYS, combined) &&
+              ticket_cache::StoreServiceTicket(storage, HARD_DISK_KEY, OWNER_KEYS, service) &&
+              ticket_cache::StoreServiceTicket(storage, HARD_DISK_KEY, OWNER_KEYS, otherVersion) &&
+              ticket_cache::StoreLogonTimes(storage, HARD_DISK_KEY, users, 0x01D0000011223344));
+    // The other kinds' files: a friends list and a mute list with an entry each, and an accepted invite.
+    for (CacheKind kind : {CacheKind::FRIENDS_LIST, CacheKind::MUTED_USERS, CacheKind::ACCEPTED_INVITE}) {
+        const ticket_cache::CacheShape &shape = ticket_cache::GetCacheShape(kind);
+        std::vector<std::byte> file(shape.fileBytes);
+        std::vector<std::byte> indexData(shape.indexDataBytes, std::byte{0x5A});
+        std::vector<std::byte> record(shape.recordBytes, std::byte{0x3C});
+        Check("another kind's file is made", ticket_cache::FormatCacheFile(kind, HARD_DISK_KEY, file) == ticket_cache::Result::SUCCESS &&
+                                                 ticket_cache::StoreCacheEntry(kind, HARD_DISK_KEY, file, indexData, record) == ticket_cache::Result::SUCCESS &&
+                                                 storage.WriteCacheFile(kind, file));
+    }
+    std::array<std::vector<std::byte>, ticket_cache::CACHE_KIND_NUMBERS> before;
+    for (size_t kind = 0; kind < before.size(); kind++)
+        before[kind] = storage.GetFile(static_cast<CacheKind>(kind));
+
+    ReadOnlyStorage readOnly(storage);
+    Check("a file that cannot be written: failure", ticket_cache::ClearTickets(readOnly, HARD_DISK_KEY) == ClearResult::WRITE_FAILED);
+    Check("tickets are cleared", ticket_cache::ClearTickets(storage, HARD_DISK_KEY) == ClearResult::SUCCESS);
+    ticket_cache::CombinedTicket found;
+    ticket_cache::ServiceTicket foundService;
+    Check("the combined ticket is gone", ticket_cache::LookUpCombinedTicket(storage, HARD_DISK_KEY, OWNER_KEYS, OWNERS, 1500, &found) == Lookup::MISSING);
+    Check("every title version's service ticket is gone",
+          ticket_cache::LookUpServiceTicket(storage, HARD_DISK_KEY, OWNER_KEYS, service, 1500, &foundService) == Lookup::MISSING &&
+              ticket_cache::LookUpServiceTicket(storage, HARD_DISK_KEY, OWNER_KEYS, otherVersion, 1500, &foundService) == Lookup::MISSING);
+    for (CacheKind kind : {CacheKind::COMBINED_TICKET, CacheKind::SERVICE_TICKET}) {
+        const ticket_cache::CacheShape &shape = ticket_cache::GetCacheShape(kind);
+        const std::vector<std::byte> &was = before[static_cast<size_t>(kind)];
+        const std::vector<std::byte> &now = storage.GetFile(kind);
+        size_t recordsStart = shape.recordsOffset / ticket_cache::CACHE_PAYLOAD_BYTES * ticket_cache::CACHE_SECTOR_BYTES;
+        Check("a ticket file keeps its size and is a valid cache, every sector signed",
+              now.size() == shape.fileBytes && ticket_cache::CheckCacheFile(kind, HARD_DISK_KEY, now) == ticket_cache::Result::SUCCESS);
+        Check("its header stays, the next stamp too", std::equal(now.begin(), now.begin() + 24, was.begin()));
+        Check("its index changed", !std::equal(now.begin(), now.begin() + static_cast<ptrdiff_t>(recordsStart), was.begin()));
+        Check("its records' sectors stay as they were", std::equal(now.begin() + static_cast<ptrdiff_t>(recordsStart), now.end(),
+                                                                was.begin() + static_cast<ptrdiff_t>(recordsStart)));
+    }
+    for (CacheKind kind : {CacheKind::LOGON_TIMES, CacheKind::FRIENDS_LIST, CacheKind::MUTED_USERS, CacheKind::ACCEPTED_INVITE}) {
+        Check("another kind's file is byte for byte as it was", storage.GetFile(kind) == before[static_cast<size_t>(kind)] &&
+              ticket_cache::CheckCacheFile(kind, HARD_DISK_KEY, storage.GetFile(kind)) == ticket_cache::Result::SUCCESS);
+    }
+    std::array<uint64_t, 2> times{};
+    ticket_cache::LookUpLogonTimes(storage, HARD_DISK_KEY, users, times);
+    Check("the sign-in times still read", times[0] == 0x01D0000011223344 && times[1] == 0x01D0000011223344);
+
+    std::vector<std::byte> cleared = storage.GetFile(CacheKind::COMBINED_TICKET);
+    Check("cleared again: success", ticket_cache::ClearTickets(storage, HARD_DISK_KEY) == ClearResult::SUCCESS);
+    Check("a file without entries is not written", ticket_cache::ClearTickets(readOnly, HARD_DISK_KEY) == ClearResult::SUCCESS &&
+                                                    storage.GetFile(CacheKind::COMBINED_TICKET) == cleared);
+    Check("a ticket is stored and found after the clearing",
+          ticket_cache::StoreCombinedTicket(storage, HARD_DISK_KEY, OWNER_KEYS, combined) &&
+              ticket_cache::LookUpCombinedTicket(storage, HARD_DISK_KEY, OWNER_KEYS, OWNERS, 1500, &found) == Lookup::FRESH &&
+              AreGrantsEqual(found.grant, combined.grant));
+
+    // A damaged file is left as it is; the other file is cleared all the same.
+    Check("a service ticket is stored again", ticket_cache::StoreServiceTicket(storage, HARD_DISK_KEY, OWNER_KEYS, service));
+    storage.GetFile(CacheKind::COMBINED_TICKET)[100] ^= std::byte{1};
+    std::vector<std::byte> damaged = storage.GetFile(CacheKind::COMBINED_TICKET);
+    Check("a damaged ticket file: failure", ticket_cache::ClearTickets(storage, HARD_DISK_KEY) == ClearResult::NOT_A_CACHE);
+    Check("it is left untouched", storage.GetFile(CacheKind::COMBINED_TICKET) == damaged);
+    Check("the other ticket file is cleared",
+          ticket_cache::LookUpServiceTicket(storage, HARD_DISK_KEY, OWNER_KEYS, service, 1500, &foundService) == Lookup::MISSING);
+    storage.GetFile(CacheKind::COMBINED_TICKET).resize(1000);
+    Check("a file of another size holds nothing to clear and stays", ticket_cache::ClearTickets(storage, HARD_DISK_KEY) == ClearResult::SUCCESS &&
+                                                                         storage.GetFile(CacheKind::COMBINED_TICKET).size() == 1000);
+}
+
 }  // namespace
+
+// --- Storing a user's account
+
+// A record goes to the slot that holds the user, else to the first slot that is unused or holds no whole record; the
+// slot's sector is written before the index, and a disk whose slots all hold other users takes no record.
+void TestUserStore()
+{
+    MemoryConsole console;
+    uint32_t slot = 99;
+    Check("a disk without an index has slot 0 free", keys::FindUserStoreSlot(console, "", HARD_DISK_KEY, std::nullopt, &slot), keys::Result::SUCCESS);
+    Check("the free slot of a blank disk", slot == 0);
+    keys::AccountRecord first = MakeAccount();
+    Check("the first account is stored", keys::StoreUserAccount(console, "", HARD_DISK_KEY, first, MakeRun<8>(0x21), &slot), keys::Result::SUCCESS);
+    Check("the first account's slot", slot == 0);
+    keys::SectorPayload payload;
+    Check("the index is a sector", keys::ParseSector(console.sectors[keys::USER_INDEX_SECTOR], &payload), keys::Result::SUCCESS);
+    Check("the index entry: in use, then the vector", Hex(std::span(payload).first(12)), "010000002122232425262728");
+    Check("the other index entries are unused", std::all_of(payload.begin() + 12, payload.begin() + 96, [](std::byte value) {
+        return value == std::byte{0};
+    }));
+    std::array<keys::AccountRecord, keys::USER_SLOT_COUNT> users;
+    Check("the stored account is listed", keys::LoadUserAccounts(console, "", HARD_DISK_KEY, users) == 1 && AreAccountsEqual(users[0], first));
+
+    // User flags and the memory-unit marks are not stored.
+    keys::AccountRecord marked = MakeAccount();
+    marked.userId = 0x0009000000000002;
+    marked.userFlags = 0x00030001;
+    marked.userOptions |= 0xA0000000;
+    Check("a marked account is stored", keys::StoreUserAccount(console, "", HARD_DISK_KEY, marked, MakeRun<8>(0x31), &slot), keys::Result::SUCCESS);
+    Check("the second account's slot", slot == 1);
+    keys::AccountRecord read;
+    Check("the second account is found", keys::FindUserAccount(console, "", HARD_DISK_KEY, marked.userId, &read) == 1u);
+    Check("flags and memory-unit marks are stored as 0", read.userFlags == 0 && read.userOptions == keys::OPTION_PASSCODE_REQUIRED);
+
+    // An account the disk holds is replaced in its slot, under the new vector, and what follows its record stays.
+    Check("slot 0's sector is a sector", keys::ParseSector(console.sectors[keys::FIRST_USER_SECTOR], &payload), keys::Result::SUCCESS);
+    payload[200] = std::byte{0x5A};
+    keys::BuildSector(payload, console.sectors[keys::FIRST_USER_SECTOR]);
+    keys::AccountRecord renewed = first;
+    renewed.key = MakeRun<16>(0x40);
+    renewed.stamp = 500;
+    Check("the slot a held user goes to", keys::FindUserStoreSlot(console, "", HARD_DISK_KEY, first.userId, &slot), keys::Result::SUCCESS);
+    Check("is its own", slot == 0);
+    Check("the account is replaced", keys::StoreUserAccount(console, "", HARD_DISK_KEY, renewed, MakeRun<8>(0x41), &slot), keys::Result::SUCCESS);
+    Check("in its slot", slot == 0);
+    Check("the replaced account reads back", keys::FindUserAccount(console, "", HARD_DISK_KEY, first.userId, &read) == 0u && AreAccountsEqual(read, renewed));
+    Check("slot 0's sector is still a sector", keys::ParseSector(console.sectors[keys::FIRST_USER_SECTOR], &payload), keys::Result::SUCCESS);
+    Check("what follows the record stays", payload[200] == std::byte{0x5A});
+    Check("the index is still a sector", keys::ParseSector(console.sectors[keys::USER_INDEX_SECTOR], &payload), keys::Result::SUCCESS);
+    Check("the index names the new vector", Hex(std::span(payload).subspan(4, 8)), "4142434445464748");
+
+    // A slot the index names in use whose record is not whole is taken before a later unused one, and what its sector
+    // held is not kept.
+    keys::UserIndex index = keys::ParseUserIndex(payload);
+    index[2] = keys::UserSlot{.inUse = 1, .vector = MakeRun<8>(0x51)};
+    index[3] = keys::UserSlot{.inUse = 1, .vector = MakeRun<8>(0x61)};
+    keys::WriteUserIndex(index, &payload);
+    keys::BuildSector(payload, console.sectors[keys::USER_INDEX_SECTOR]);
+    keys::AccountRecord third = MakeAccount();
+    third.userId = 0x0009000000000003;
+    console.StoreUser(2, third, MakeRun<8>(0xEE));  // under another vector than the index names
+    console.StoreUser(3, third, index[3].vector);
+    keys::AccountRecord fourth = MakeAccount();
+    fourth.userId = 0x0009000000000004;
+    Check("a damaged slot is free", keys::FindUserStoreSlot(console, "", HARD_DISK_KEY, std::nullopt, &slot), keys::Result::SUCCESS);
+    Check("before a later unused one", slot == 2);
+    Check("a new account is stored", keys::StoreUserAccount(console, "", HARD_DISK_KEY, fourth, MakeRun<8>(0x71), &slot), keys::Result::SUCCESS);
+    Check("in the damaged slot", slot == 2 && keys::FindUserAccount(console, "", HARD_DISK_KEY, fourth.userId, &read) == 2u);
+    Check("a held user behind a damaged slot keeps its slot", keys::FindUserStoreSlot(console, "", HARD_DISK_KEY, third.userId, &slot) ==
+                                                                  keys::Result::SUCCESS && slot == 3);
+
+    // A full disk.
+    for (uint32_t filled = 4; filled < keys::USER_SLOT_COUNT; filled++) {
+        keys::AccountRecord more = MakeAccount();
+        more.userId = 0x0009000000000010 + filled;
+        Check("slot " + std::to_string(filled) + " is filled",
+              keys::StoreUserAccount(console, "", HARD_DISK_KEY, more, MakeRun<8>(static_cast<uint8_t>(0x80 + filled)), &slot) == keys::Result::SUCCESS &&
+                  slot == filled);
+    }
+    Check("eight accounts are listed", keys::LoadUserAccounts(console, "", HARD_DISK_KEY, users) == 8);
+    Check("a full disk has no free slot", keys::FindUserStoreSlot(console, "", HARD_DISK_KEY, std::nullopt, &slot), keys::Result::NO_FREE_SLOT);
+    keys::AccountRecord ninth = MakeAccount();
+    ninth.userId = 0x0009000000000099;
+    std::array<std::array<std::byte, keys::SECTOR_BYTES>, keys::CONFIGURATION_SECTOR_COUNT> sectorsBefore = console.sectors;
+    Check("a full disk takes no ninth account", keys::StoreUserAccount(console, "", HARD_DISK_KEY, ninth, MakeRun<8>(0x91), &slot),
+          keys::Result::NO_FREE_SLOT);
+    Check("and nothing was written", console.sectors == sectorsBefore);
+    Check("a full disk still replaces a held account", keys::StoreUserAccount(console, "", HARD_DISK_KEY, renewed, MakeRun<8>(0x92), &slot) ==
+                                                           keys::Result::SUCCESS && slot == 0);
+
+    // What cannot be stored, and a disk that refuses.
+    keys::AccountRecord unterminated = ninth;
+    unterminated.realm.fill('R');
+    MemoryConsole blank;
+    Check("an unterminated realm on a blank disk", keys::StoreUserAccount(blank, "", HARD_DISK_KEY, unterminated, MakeRun<8>(0x93), &slot),
+          keys::Result::INVALID_FIELD);
+    Check("and the blank disk stays blank", blank.sectors == MemoryConsole().sectors);
+    blank.failing = true;
+    Check("a disk that refuses the index", keys::StoreUserAccount(blank, "", HARD_DISK_KEY, ninth, MakeRun<8>(0x94), &slot), keys::Result::READ_FAILED);
+    Check("has no slot to name", keys::FindUserStoreSlot(blank, "", HARD_DISK_KEY, std::nullopt, &slot), keys::Result::READ_FAILED);
+
+    // The slot's sector is written before the index: with the index's write refused the slot stays unused.
+    WriteLimitedConsole limited;
+    limited.writesLeft = 1;
+    Check("a refused index write", keys::StoreUserAccount(limited, "", HARD_DISK_KEY, ninth, MakeRun<8>(0x95), &slot), keys::Result::WRITE_FAILED);
+    Check("came after the slot's sector", limited.written == std::vector<uint32_t>{keys::FIRST_USER_SECTOR});
+    Check("and leaves no account", keys::LoadUserAccounts(limited, "", HARD_DISK_KEY, users) == 0);
+    limited.writesLeft = 2;
+    limited.written.clear();
+    Check("the GSRV environment's account is stored", keys::StoreUserAccount(limited, "GSRV", HARD_DISK_KEY, ninth, MakeRun<8>(0x96), &slot),
+          keys::Result::SUCCESS);
+    Check("in its own sectors, the slot's first",
+          limited.written == std::vector<uint32_t>{keys::FIRST_USER_SECTOR + 12, keys::USER_INDEX_SECTOR + 12});
+}
+
+// --- The accounts service's messages
+
+// A counted string as a request carries it: its count of bytes in 16 bits, then its bytes.
+std::vector<std::byte> MakeCounted(std::string_view text)
+{
+    std::vector<std::byte> bytes = {static_cast<std::byte>(text.size() & 0xFF), static_cast<std::byte>(text.size() >> 8)};
+    for (char character : text)
+        bytes.push_back(static_cast<std::byte>(character));
+    return bytes;
+}
+
+void Append(std::vector<std::byte> *bytes, const std::vector<std::byte> &more)
+{
+    bytes->insert(bytes->end(), more.begin(), more.end());
+}
+
+void Check(const std::string &name, accounts::BuildResult got, accounts::BuildResult wanted)
+{
+    Check(name, accounts::DescribeBuildResult(got), accounts::DescribeBuildResult(wanted));
+}
+
+void Check(const std::string &name, accounts::ReplyResult got, accounts::ReplyResult wanted)
+{
+    Check(name, accounts::DescribeReplyResult(got), accounts::DescribeReplyResult(wanted));
+}
+
+// The requests are their layouts byte for byte: the fixed part's fields at their offsets in little-endian order, then
+// each string as its count and its bytes, an empty one as the count alone.
+void TestAccountRequests()
+{
+    // A creation with every string empty: the fixed part and 19 zero counts.
+    std::array<std::byte, accounts::MAXIMUM_CREATION_REQUEST_BYTES> body;
+    body.fill(std::byte{0xCC});
+    size_t size = 0;
+    accounts::CreationRequest empty;
+    Check("an empty creation is built", accounts::BuildCreationRequest(empty, body, &size), accounts::BuildResult::SUCCESS);
+    Check("an empty creation is 0x22 bytes and 19 counts", size == 0x22 + 2 * 19);
+    Check("an empty creation is all zeros", std::all_of(body.begin(), body.begin() + size, [](std::byte value) {
+        return value == std::byte{0};
+    }));
+    Check("nothing is written behind the body", body[size] == std::byte{0xCC});
+
+    // Every field of the fixed part at its offset, and every string in its place.
+    accounts::CreationRequest full;
+    full.machineId = 0xFA00000000001234;
+    full.birthDate = 0x01A2B3C4D5E6F708;
+    full.operatorOffers = true;
+    full.partnerOffers = true;
+    full.countryId = 0x67;
+    full.languageId = 0x0102;
+    full.cardTypeId = 0x05;
+    full.cardExpiry = 0x1122334455667788;
+    full.gamertag = "Somebody";
+    full.firstName = "first";
+    full.lastName = "last";
+    full.street1 = "street 1";
+    full.street2 = "street 2";
+    full.district = "district";
+    full.city = "city";
+    full.state = "state";
+    full.postalCode = "postal";
+    full.telephonePrefix = "pre";
+    full.telephoneNumber = "number";
+    full.telephoneExtension = "ext";
+    full.cardHolder = "holder";
+    full.cardNumber = "card";
+    full.email = "mail@example.com";
+    full.bankCode = "bank";
+    full.branchCode = "branch";
+    full.checkDigits = "check";
+    full.voucher = "VOUCHER";
+    std::vector<std::byte> wanted = FromHex("34120000000000FA" "00000000" "08F7E6D5C4B3A201" "01" "01" "67" "0201" "05" "8877665544332211");
+    Check("the fixed part is 0x22 bytes", wanted.size() == accounts::CREATION_FIXED_BYTES);
+    for (std::string_view text : {"Somebody", "first", "last", "street 1", "street 2", "district", "city", "state", "postal", "pre", "number", "ext",
+                                  "holder", "card", "mail@example.com", "bank", "branch", "check", "VOUCHER"})
+        Append(&wanted, MakeCounted(text));
+    Check("a full creation is built", accounts::BuildCreationRequest(full, body, &size), accounts::BuildResult::SUCCESS);
+    Check("a full creation's bytes", Hex(std::span(body).first(size)), Hex(wanted));
+    Check("the flags are written apart", [&full, &body, &size] {
+        full.operatorOffers = false;
+        return accounts::BuildCreationRequest(full, body, &size) == accounts::BuildResult::SUCCESS && body[0x14] == std::byte{0} &&
+               body[0x15] == std::byte{1};
+    }());
+
+    // The longest strings: each field's count of characters, three bytes a character.
+    const std::string euro = "\xE2\x82\xAC";
+    auto repeat = [&euro](size_t count) {
+        std::string text;
+        for (size_t index = 0; index < count; index++)
+            text += euro;
+        return text;
+    };
+    const std::string text15 = repeat(15);
+    const std::string text63 = repeat(63);
+    const std::string text127 = repeat(127);
+    const std::string text11 = repeat(11);
+    const std::string text23 = repeat(23);
+    const std::string text128 = repeat(128);
+    const std::string text25 = repeat(25);
+    accounts::CreationRequest longest;
+    longest.gamertag = text15;
+    longest.firstName = text63;
+    longest.lastName = text63;
+    longest.street1 = text127;
+    longest.street2 = text127;
+    longest.district = text127;
+    longest.city = text63;
+    longest.state = text63;
+    longest.postalCode = text15;
+    longest.telephonePrefix = text11;
+    longest.telephoneNumber = text11;
+    longest.telephoneExtension = text11;
+    longest.cardHolder = text63;
+    longest.cardNumber = text23;
+    longest.email = text128;
+    longest.bankCode = text63;
+    longest.branchCode = text63;
+    longest.checkDigits = text63;
+    longest.voucher = text25;
+    Check("the longest creation is built", accounts::BuildCreationRequest(longest, body, &size), accounts::BuildResult::SUCCESS);
+    Check("the longest creation's size", size == 0x22 + 2 * 19 + 3 * 1124);
+    Check("its first count is 45", Hex(std::span(body).subspan(0x22, 2)), "2d00");
+    Check("its last string ends the body", Hex(std::span(body).subspan(size - 75 - 2, 5)), "4b00e282ac");
+    std::array<std::byte, 0x22 + 2 * 19 + 3 * 1124 - 1> small;
+    Check("a buffer one byte short", accounts::BuildCreationRequest(longest, small, &size), accounts::BuildResult::BUFFER_TOO_SMALL);
+    Check("a buffer without room for the fixed part", accounts::BuildCreationRequest(empty, std::span(small).first(0x21), &size),
+          accounts::BuildResult::BUFFER_TOO_SMALL);
+    const std::string text16 = repeat(16);
+    const std::string text26 = repeat(26);
+    const std::string text129 = repeat(129);
+    accounts::CreationRequest tooLong = longest;
+    tooLong.gamertag = text16;
+    Check("a gamertag of 16 characters", accounts::BuildCreationRequest(tooLong, body, &size), accounts::BuildResult::STRING_TOO_LONG);
+    Check("a refused request has no size", size == 0);
+    tooLong = longest;
+    tooLong.voucher = text26;
+    Check("a voucher of 26 characters", accounts::BuildCreationRequest(tooLong, body, &size), accounts::BuildResult::STRING_TOO_LONG);
+    tooLong = longest;
+    tooLong.email = text129;
+    Check("an e-mail address of 129 characters", accounts::BuildCreationRequest(tooLong, body, &size), accounts::BuildResult::STRING_TOO_LONG);
+    // A character outside the basic plane is two UTF-16 code units.
+    std::string pairs;
+    for (size_t index = 0; index < 8; index++)
+        pairs += "\xF0\x9F\x98\x80";
+    tooLong = empty;
+    tooLong.gamertag = pairs;
+    Check("eight characters outside the basic plane are 16", accounts::BuildCreationRequest(tooLong, body, &size), accounts::BuildResult::STRING_TOO_LONG);
+    tooLong.gamertag = std::string_view(pairs).substr(0, 28);
+    Check("seven are 14", accounts::BuildCreationRequest(tooLong, body, &size) == accounts::BuildResult::SUCCESS && size == 0x22 + 2 * 19 + 28);
+
+    // A recovery: the machine's id, then gamertag, telephone prefix, number and extension, postal code, card holder
+    // and card number.
+    accounts::RecoveryRequest recovery;
+    recovery.machineId = 0xFA00000000001234;
+    Check("an empty recovery is built", accounts::BuildRecoveryRequest(recovery, body, &size), accounts::BuildResult::SUCCESS);
+    Check("an empty recovery's bytes", Hex(std::span(body).first(size)), "34120000000000fa" "0000" "0000" "0000" "0000" "0000" "0000" "0000");
+    recovery.gamertag = "Somebody";
+    recovery.telephonePrefix = "pre";
+    recovery.telephoneNumber = "number";
+    recovery.telephoneExtension = "ext";
+    recovery.postalCode = "postal";
+    recovery.cardHolder = "holder";
+    recovery.cardNumber = "card";
+    wanted = FromHex("34120000000000FA");
+    for (std::string_view text : {"Somebody", "pre", "number", "ext", "postal", "holder", "card"})
+        Append(&wanted, MakeCounted(text));
+    Check("a full recovery is built", accounts::BuildRecoveryRequest(recovery, body, &size), accounts::BuildResult::SUCCESS);
+    Check("a full recovery's bytes", Hex(std::span(body).first(size)), Hex(wanted));
+    recovery.gamertag = text15;
+    recovery.telephonePrefix = text11;
+    recovery.telephoneNumber = text11;
+    recovery.telephoneExtension = text11;
+    recovery.postalCode = text15;
+    recovery.cardHolder = text63;
+    recovery.cardNumber = text23;
+    Check("the longest recovery fits its limit", accounts::BuildRecoveryRequest(recovery, body, &size) == accounts::BuildResult::SUCCESS &&
+                                                     size == 8 + 2 * 7 + 3 * 149 && size <= accounts::MAXIMUM_RECOVERY_REQUEST_BYTES);
+    const std::string text12 = repeat(12);
+    recovery.telephoneExtension = text12;
+    Check("a telephone extension of 12 characters", accounts::BuildRecoveryRequest(recovery, body, &size), accounts::BuildResult::STRING_TOO_LONG);
+    Check("a recovery buffer of 7 bytes", accounts::BuildRecoveryRequest(accounts::RecoveryRequest{}, std::span(body).first(7), &size),
+          accounts::BuildResult::BUFFER_TOO_SMALL);
+
+    // A reservation: the machine's id, the country, the number of names wanted, the gamertag.
+    accounts::ReservationRequest reservation;
+    reservation.machineId = 0xFA00000000001234;
+    reservation.countryId = 0x67;
+    reservation.maximumNames = 0x0108;
+    reservation.gamertag = "Somebody";
+    Check("a reservation is built", accounts::BuildReservationRequest(reservation, body, &size), accounts::BuildResult::SUCCESS);
+    Check("a reservation's bytes", Hex(std::span(body).first(size)), "34120000000000fa" "67" "0801" "0800" "536f6d65626f6479");
+    reservation.gamertag = "";
+    Check("a reservation without a name is 13 bytes", accounts::BuildReservationRequest(reservation, body, &size) == accounts::BuildResult::SUCCESS &&
+                                                          size == 13 && Hex(std::span(body).subspan(11, 2)) == "0000");
+    reservation.gamertag = text15;
+    Check("the longest reservation fits its limit", accounts::BuildReservationRequest(reservation, body, &size) == accounts::BuildResult::SUCCESS &&
+                                                        size == accounts::MAXIMUM_RESERVATION_REQUEST_BYTES);
+    reservation.gamertag = text16;
+    Check("a reservation of 16 characters", accounts::BuildReservationRequest(reservation, body, &size), accounts::BuildResult::STRING_TOO_LONG);
+
+    // A voucher check is always 78 bytes: the country, the count, the voucher, zeros.
+    body.fill(std::byte{0xCC});
+    Check("a voucher check is built", accounts::BuildVoucherCheckRequest(0x67, "VOUCHER", body, &size), accounts::BuildResult::SUCCESS);
+    Check("a voucher check is 0x4E bytes", size == 0x4E);
+    Check("a voucher check's bytes", Hex(std::span(body).first(size)), "67" "0700" "564f5543484552" + std::string(2 * 68, '0'));
+    Check("nothing is written behind a voucher check", body[0x4E] == std::byte{0xCC});
+    Check("an empty voucher check", accounts::BuildVoucherCheckRequest(0, "", body, &size) == accounts::BuildResult::SUCCESS && size == 0x4E &&
+                                        std::all_of(body.begin(), body.begin() + 0x4E, [](std::byte value) {
+                                            return value == std::byte{0};
+                                        }));
+    Check("a voucher of 75 bytes", accounts::BuildVoucherCheckRequest(1, text25, body, &size) == accounts::BuildResult::SUCCESS &&
+                                       Hex(std::span(body).first(3)) == "014b00" && body[0x4D] == std::byte{0xAC});
+    Check("a voucher of 76 bytes", accounts::BuildVoucherCheckRequest(1, text25 + "x", body, &size), accounts::BuildResult::STRING_TOO_LONG);
+    Check("a voucher check buffer of 77 bytes", accounts::BuildVoucherCheckRequest(1, "V", std::span(body).first(0x4D), &size),
+          accounts::BuildResult::BUFFER_TOO_SMALL);
+}
+
+// The reply to a creation and a recovery is 68 bytes: the user id, the key, the domain and the realm. A failure code
+// stands whatever the body holds, a code of zero or above is success, and a body that ends before the record does is
+// a failure.
+void TestAccountReplies()
+{
+    std::vector<std::byte> body = FromHex("7856341200000900" "808182838485868788898A8B8C8D8E8F");
+    std::array<char, keys::DOMAIN_BYTES> domain = MakeText<keys::DOMAIN_BYTES>("xbox.com");
+    std::array<char, keys::REALM_BYTES> realm = MakeText<keys::REALM_BYTES>("USERS.EXAMPLE");
+    for (char character : domain)
+        body.push_back(static_cast<std::byte>(character));
+    for (char character : realm)
+        body.push_back(static_cast<std::byte>(character));
+    Check("the reply is 68 bytes", body.size() == accounts::ACCOUNT_REPLY_BYTES && body.size() == 68);
+    accounts::AccountReply reply;
+    Check("a reply without a code", accounts::ReadAccountReply(0, body, &reply), accounts::ReplyResult::SUCCESS);
+    Check("the reply's fields", reply.userId == 0x0009000012345678 && reply.key == ACCOUNT_KEY && reply.domain == domain && reply.realm == realm);
+    Check("a reply with a code above zero is a success", accounts::ReadAccountReply(0x001500F0, body, &reply) == accounts::ReplyResult::SUCCESS &&
+                                                             reply.userId == 0x0009000012345678);
+    Check("a reply with a failure code", accounts::ReadAccountReply(0x80154001, body, &reply), accounts::ReplyResult::SERVICE_FAILED);
+    Check("a refused reply reads as zeros", reply.userId == 0 && reply.key == keys::AccountKey{});
+    Check("a failure code without a body", accounts::ReadAccountReply(0x80154001, {}, &reply), accounts::ReplyResult::SERVICE_FAILED);
+    Check("the failure codes", accounts::IsFailureCode(0x80000000) && accounts::IsFailureCode(0xFFFFFFFF) && !accounts::IsFailureCode(0) &&
+                                   !accounts::IsFailureCode(0x7FFFFFFF));
+    std::vector<std::byte> longer = body;
+    longer.resize(100, std::byte{0xEE});
+    Check("a longer reply is read to its 68th byte", accounts::ReadAccountReply(0, longer, &reply) == accounts::ReplyResult::SUCCESS &&
+                                                         reply.realm == realm);
+    // Each cut reply sits in a buffer of exactly its size.
+    bool allShort = true;
+    for (size_t length = 0; length < accounts::ACCOUNT_REPLY_BYTES; length++) {
+        std::vector<std::byte> cut(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(length));
+        allShort = allShort && accounts::ReadAccountReply(0, cut, &reply) == accounts::ReplyResult::TOO_SHORT && reply.userId == 0;
+    }
+    Check("every shorter reply is a failure", allShort);
+    std::vector<std::byte> unterminated = body;
+    std::fill(unterminated.begin() + 0x18, unterminated.begin() + 0x2C, std::byte{'d'});
+    Check("a domain without its terminator", accounts::ReadAccountReply(0, unterminated, &reply), accounts::ReplyResult::MALFORMED);
+    unterminated = body;
+    std::fill(unterminated.begin() + 0x2C, unterminated.end(), std::byte{'R'});
+    Check("a realm without its terminator", accounts::ReadAccountReply(0, unterminated, &reply), accounts::ReplyResult::MALFORMED);
+    // A record that is no account: the user id 0, or a key of zeros.
+    std::vector<std::byte> noUser = body;
+    std::fill(noUser.begin(), noUser.begin() + 8, std::byte{0});
+    Check("a record with the user id 0", accounts::ReadAccountReply(0, noUser, &reply) == accounts::ReplyResult::MALFORMED && reply.key == keys::AccountKey{});
+    std::vector<std::byte> noKey = body;
+    std::fill(noKey.begin() + 8, noKey.begin() + 0x18, std::byte{0});
+    Check("a record with a key of zeros", accounts::ReadAccountReply(0, noKey, &reply) == accounts::ReplyResult::MALFORMED && reply.userId == 0);
+    noKey[0x17] = std::byte{1};
+    Check("a key with one bit set is a key", accounts::ReadAccountReply(0, noKey, &reply), accounts::ReplyResult::SUCCESS);
+    Check("a record of 68 zeros", accounts::ReadAccountReply(0, std::vector<std::byte>(68), &reply), accounts::ReplyResult::MALFORMED);
+    Check("a record of zeros under a code above zero", accounts::ReadAccountReply(0x1F4, std::vector<std::byte>(68), &reply),
+          accounts::ReplyResult::MALFORMED);
+
+    // A reservation's reply: the count, then each name as a byte of length and its bytes.
+    std::array<accounts::ReservedName, 3> names;
+    size_t count = 99;
+    std::vector<std::byte> none = FromHex("0000");
+    Check("a reply without names", accounts::ReadReservationReply(0, none, names, &count) == accounts::ReplyResult::SUCCESS && count == 0);
+    std::vector<std::byte> two = FromHex("0200" "03" "416263" "10" "30313233343536373839414243444546");
+    Check("a reply with two names", accounts::ReadReservationReply(0, two, names, &count) == accounts::ReplyResult::SUCCESS && count == 2);
+    Check("the first name", std::string(names[0].data()), "Abc");
+    Check("a name of 16 bytes is terminated", std::string(names[1].data()), "0123456789ABCDEF");
+    Check("the names not given are empty", names[2][0] == '\0');
+    Check("a code above zero comes with the names", accounts::ReadReservationReply(0x00150001, two, names, &count) == accounts::ReplyResult::SUCCESS &&
+                                                        count == 2);
+    Check("a failure code", accounts::ReadReservationReply(0x80154002, two, names, &count) == accounts::ReplyResult::SERVICE_FAILED && count == 0 &&
+                                names[0][0] == '\0');
+    Check("more names than the caller takes", accounts::ReadReservationReply(0, two, std::span(names).first(1), &count) == accounts::ReplyResult::SUCCESS &&
+                                                  count == 2 && std::string(names[0].data()) == "Abc");
+    bool allCut = true;
+    for (size_t length = 0; length < two.size(); length++) {
+        std::vector<std::byte> cut(two.begin(), two.begin() + static_cast<std::ptrdiff_t>(length));
+        allCut = allCut && accounts::ReadReservationReply(0, cut, names, &count) == accounts::ReplyResult::TOO_SHORT && count == 0 &&
+                 names[0][0] == '\0';
+    }
+    Check("every cut reply is a failure and gives no name", allCut);
+    Check("a name of no bytes", accounts::ReadReservationReply(0, FromHex("0100" "00"), names, &count), accounts::ReplyResult::MALFORMED);
+    Check("a name of 17 bytes", accounts::ReadReservationReply(0, FromHex("0100" "11" "3031323334353637383941424344454647"), names, &count),
+          accounts::ReplyResult::MALFORMED);
+    Check("a malformed name after a good one gives none",
+          accounts::ReadReservationReply(0, FromHex("0200" "03" "416263" "00"), names, &count) == accounts::ReplyResult::MALFORMED && names[0][0] == '\0');
+    Check("the room for eight names", accounts::GetReservationReplyBytes(8) == 2 + 20 * 8);
+}
+
+// A stored account's stamp counts 2-second steps from the FILETIME 0x01BF5C72FEFB6A60, and the record is the reply's
+// fields with the gamertag as typed, the pass code and its option, and the stamp.
+void TestAccountStamp()
+{
+    Check("the stamp's first moment", accounts::ComputeStamp(0x01BF5C72FEFB6A60) == 0);
+    Check("one tick before the first step ends", accounts::ComputeStamp(0x01BF5C72FEFB6A60 + 19'999'999) == 0);
+    Check("the first step", accounts::ComputeStamp(0x01BF5C72FEFB6A60 + 20'000'000) == 1);
+    // 2026-12-26 00:00:00 UTC, counted apart with Python's datetime.
+    Check("a day in 2026", accounts::ComputeStamp(0x01DD94CC0CCD4000) == 425310221);
+    Check("two seconds later", accounts::ComputeStamp(0x01DD94CC0CCD4000 + 20'000'000) == 425310222);
+    Check("the stamp keeps its low 32 bits", accounts::ComputeStamp(0x01BF5C72FEFB6A60 + (uint64_t{1} << 32) * 20'000'000 + 40'000'000) == 2);
+
+    accounts::AccountReply reply;
+    reply.userId = 0x0009000012345678;
+    reply.key = ACCOUNT_KEY;
+    reply.domain = MakeText<keys::DOMAIN_BYTES>("xbox.com");
+    reply.realm = MakeText<keys::REALM_BYTES>("USERS.EXAMPLE");
+    std::optional<keys::AccountRecord> account = accounts::MakeAccountRecord(reply, "Player One", 0x04030201, 77);
+    Check("a reply with a pass code makes the account of the other tests", account.has_value() && AreAccountsEqual(*account, MakeAccount()));
+    account = accounts::MakeAccountRecord(reply, "sOmEbOdY", std::nullopt, 78);
+    Check("a record without a pass code", account.has_value() && account->userOptions == 0 && account->passcode == 0 && account->stamp == 78 &&
+                                              account->userFlags == 0);
+    Check("the gamertag is stored as typed", account.has_value() && std::string(account->gamertag.data()) == "sOmEbOdY");
+    account = accounts::MakeAccountRecord(reply, "Somebody", 0x04030200, 78);
+    Check("a pass code whose first input is none is no pass code", account.has_value() && account->userOptions == 0 && account->passcode == 0);
+    account = accounts::MakeAccountRecord(reply, "123456789012345", std::nullopt, 1);
+    Check("a gamertag of 15 bytes fits", account.has_value() && account->gamertag[14] == '5' && account->gamertag[15] == '\0');
+    Check("a gamertag of 16 bytes does not", !accounts::MakeAccountRecord(reply, "1234567890123456", std::nullopt, 1).has_value());
+    Check("an empty gamertag makes no record", !accounts::MakeAccountRecord(reply, "", std::nullopt, 1).has_value());
+
+    // The record a reply makes is stored and read back like any account.
+    MemoryConsole console;
+    uint32_t slot = 99;
+    account = accounts::MakeAccountRecord(reply, "Player One", 0x04030201, 77);
+    Check("the reply's record is stored", account.has_value() &&
+                                              keys::StoreUserAccount(console, "", HARD_DISK_KEY, *account, MakeRun<8>(0x21), &slot) == keys::Result::SUCCESS);
+    std::array<keys::AccountRecord, keys::USER_SLOT_COUNT> users;
+    Check("and listed with its key", keys::LoadUserAccounts(console, "", HARD_DISK_KEY, users) == 1 && AreAccountsEqual(users[0], MakeAccount()));
+}
+
+// --- A ticket server's error as a service sends it
+
+// One DER element: its tag, its length (short, or long with one byte) and its content.
+std::vector<std::byte> MakeElement(uint8_t tag, const std::vector<std::byte> &content)
+{
+    std::vector<std::byte> element = {static_cast<std::byte>(tag)};
+    if (content.size() >= 0x80)
+        element.push_back(std::byte{0x81});
+    element.push_back(static_cast<std::byte>(content.size()));
+    element.insert(element.end(), content.begin(), content.end());
+    return element;
+}
+
+std::vector<std::byte> MakeTextElement(uint8_t tag, std::string_view text)
+{
+    std::vector<std::byte> content;
+    for (char character : text)
+        content.push_back(static_cast<std::byte>(character));
+    return MakeElement(tag, content);
+}
+
+// A principal name: its type and its parts.
+std::vector<std::byte> MakeNameElement(uint8_t type, std::initializer_list<std::string_view> parts)
+{
+    std::vector<std::byte> strings;
+    for (std::string_view part : parts)
+        Append(&strings, MakeTextElement(0x1B, part));
+    std::vector<std::byte> name = MakeElement(0xA0, MakeElement(0x02, {static_cast<std::byte>(type)}));
+    Append(&name, MakeElement(0xA1, MakeElement(0x30, strings)));
+    return MakeElement(0x30, name);
+}
+
+// What a KRB-ERROR is built from in this test, field by field (RFC 4120 section 5.9.1).
+struct ErrorFields {
+    bool hasClientTime = false;
+    bool hasClientName = false;
+    uint8_t code = 0;
+    std::string_view realm;
+    std::string_view serviceRealm;
+    std::vector<std::byte> text;  // e-text's bytes: the request's nonce, lowest byte first
+};
+
+std::vector<std::byte> MakeServiceError(const ErrorFields &fields)
+{
+    std::vector<std::byte> body = MakeElement(0xA0, MakeElement(0x02, {std::byte{5}}));
+    Append(&body, MakeElement(0xA1, MakeElement(0x02, {std::byte{30}})));
+    if (fields.hasClientTime) {
+        Append(&body, MakeElement(0xA2, MakeTextElement(0x18, "20261226120000Z")));
+        Append(&body, MakeElement(0xA3, MakeElement(0x02, {std::byte{0x01}, std::byte{0xE2}, std::byte{0x40}})));
+    }
+    Append(&body, MakeElement(0xA4, MakeTextElement(0x18, "20261226120001Z")));
+    Append(&body, MakeElement(0xA5, MakeElement(0x02, {std::byte{0x07}, std::byte{0xA1}, std::byte{0x20}})));
+    Append(&body, MakeElement(0xA6, MakeElement(0x02, {static_cast<std::byte>(fields.code)})));
+    if (fields.hasClientName) {
+        Append(&body, MakeElement(0xA7, MakeTextElement(0x1B, fields.realm)));
+        Append(&body, MakeElement(0xA8, MakeNameElement(1, {"123456789012"})));
+    }
+    Append(&body, MakeElement(0xA9, MakeTextElement(0x1B, fields.realm)));
+    Append(&body, MakeElement(0xAA, MakeNameElement(2, {"krbtgt", fields.serviceRealm})));
+    Append(&body, MakeElement(0xAB, MakeElement(0x1B, fields.text)));
+    return MakeElement(0x7E, MakeElement(0x30, body));
+}
+
+// A KRB-ERROR written here byte by byte, as a service sends it (version 5, type 30, the client's time when the
+// request had one, the server's time, the code, the client's realm and name when known, the realm, the service's
+// name, and as its text the request's nonce in four bytes, lowest first; no data), is read and trusted for the
+// request whose nonce it names: for the machine account exchange and for the ticket request, for a nonce whose
+// INTEGER has four bytes, five with a sign byte, or one.
+void TestServiceErrors()
+{
+    struct NonceCase {
+        const char *name;
+        uint32_t nonce;
+        const char *text;  // the error's text for it, in hex
+    };
+    const NonceCase nonceCases[] = {
+        {"a nonce of four bytes", 0x12345678, "78563412"},
+        {"a nonce with its top bit set", 0x9ABCDEF0, "f0debc9a"},
+        {"a nonce of one byte", 0x00000007, "07000000"},
+    };
+    struct ExchangeCase {
+        const char *name;
+        const char *realm;
+        uint8_t code;
+    };
+    const ExchangeCase exchangeCases[] = {
+        {"the machine account exchange, client unknown", "MACS.XBOX.COM", 6},
+        {"the ticket request, client unknown", "XBOX.COM", 6},
+        {"the ticket request, pre-authentication failed", "XBOX.COM", 24},
+    };
+    for (const ExchangeCase &exchange : exchangeCases) {
+        for (const NonceCase &nonceCase : nonceCases) {
+            for (bool full : {false, true}) {
+                ErrorFields fields;
+                fields.hasClientTime = full;
+                fields.hasClientName = full;
+                fields.code = exchange.code;
+                fields.realm = exchange.realm;
+                fields.serviceRealm = exchange.realm;
+                fields.text = FromHex(nonceCase.text);
+                std::vector<std::byte> datagram = MakeServiceError(fields);
+                std::string name = std::string(exchange.name) + ", " + nonceCase.name + (full ? ", with the client's time and name" : "");
+                kerberos::KDCError error;
+                Check(name + ": it is an error message", kerberos::IdentifyMessage(datagram) == kerberos::MessageType::SERVER_ERROR);
+                Check(name + ": it is read", kerberos::ParseKDCError(datagram, &error), kerberos::Result::SUCCESS);
+                Check(name + ": its code and text", error.code == exchange.code && Hex(error.text) == nonceCase.text && error.data.empty());
+                const std::array<uint32_t, 3> nonces = {0x01020304, nonceCase.nonce, 0x0A0B0C0D};
+                Check(name + ": it is trusted for the request with that nonce", kerberos::IsErrorTrusted(error, nonces));
+                const std::array<uint32_t, 2> others = {0x01020304, nonceCase.nonce ^ 0x01000000};
+                Check(name + ": and for no other", !kerberos::IsErrorTrusted(error, others));
+            }
+        }
+    }
+    // The text is the nonce's value, not its bytes as the request's INTEGER has them.
+    ErrorFields reversed;
+    reversed.code = 6;
+    reversed.realm = "XBOX.COM";
+    reversed.serviceRealm = "XBOX.COM";
+    reversed.text = FromHex("12345678");
+    kerberos::KDCError error;
+    const std::array<uint32_t, 1> nonce = {0x12345678};
+    std::vector<std::byte> reversedDatagram = MakeServiceError(reversed);
+    Check("a text with the highest byte first is read", kerberos::ParseKDCError(reversedDatagram, &error), kerberos::Result::SUCCESS);
+    Check("and not trusted", !kerberos::IsErrorTrusted(error, nonce));
+    reversed.text = FromHex("7856341200");
+    std::vector<std::byte> longDatagram = MakeServiceError(reversed);
+    Check("a text of five bytes is not trusted", kerberos::ParseKDCError(longDatagram, &error) == kerberos::Result::SUCCESS &&
+                                                     !kerberos::IsErrorTrusted(error, nonce));
+}
 
 int main()
 {
@@ -2403,6 +3245,10 @@ int main()
     TestAccountRecords();
     TestMachineCredentials();
     TestAccountStore();
+    TestUserStore();
+    TestAccountRequests();
+    TestAccountReplies();
+    TestAccountStamp();
     TestDEREncoding();
     TestDERRefusals();
     TestEncryption();
@@ -2413,12 +3259,15 @@ int main()
     TestTGSRequest();
     TestTGSReply();
     TestServerError();
+    TestServiceErrors();
     TestGatewayExchange();
     TestTicketCache();
     TestCacheFile();
     TestCacheRecords();
     TestCachedTickets();
     TestLogonTimes();
+    TestDeletedUserEntries();
+    TestClearedTickets();
     TestLogonTimeSlots();
     TestDamagedInput();
     std::printf("online_host: done, %d passed, %d failed\n", checks - failures, failures);

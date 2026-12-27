@@ -97,38 +97,84 @@ std::optional<uint32_t> ParseStatusLine(std::string_view line)
     return static_cast<uint32_t>(*status);
 }
 
-// Takes one header line into head. False for a Content-Length that is no number: the body's end would be unknown.
+// A line without the spaces and tabs it starts with.
+std::string_view SkipBlanks(std::string_view text)
+{
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+        text.remove_prefix(1);
+    return text;
+}
+
+// True when line starts with the header's name and its colon, the colon directly after the name; wanted is the name
+// with the colon, in lower case.
+bool StartsWithHeader(std::string_view line, std::string_view wanted)
+{
+    return line.size() >= wanted.size() && IsHeaderName(line.substr(0, wanted.size()), wanted);
+}
+
+// The value of a line that is all hexadecimal digits, 1 to 16 of them, its low 32 bits; 0 for an empty line; none
+// for any other: a prefix, a sign, a blank or any text among or after the digits, or more than 16 digits.
+std::optional<uint32_t> ParseServiceNumber(std::string_view text)
+{
+    if (text.empty())
+        return 0;
+    std::optional<uint64_t> value = ParseNumber(text, 16);
+    if (!value.has_value())
+        return std::nullopt;
+    return static_cast<uint32_t>(*value);
+}
+
+// The X-Err line as the service's own client library reads it: the value starts after the first space of the line
+// and the blanks that follow it, runs to the line's end, and is hexadecimal digits alone. A line without a space has
+// an empty value, which reads as 0 like a value of zeros. Each X-Err line replaces the one before it. Where the value
+// cannot be read, that library goes on with a number the service never sent; here the reply counts as a failure
+// with CODE_REPLY_NOT_UNDERSTOOD, so that a refusal a service spells in its own way never passes for success.
+void TakeServiceCode(std::string_view line, ReplyHead *head)
+{
+    size_t space = line.find(' ');
+    std::string_view value = space == std::string_view::npos ? std::string_view() : SkipBlanks(line.substr(space));
+    std::optional<uint32_t> code = ParseServiceNumber(value);
+    head->hasServiceCode = true;
+    head->isServiceCodeUnreadable = !code.has_value();
+    head->serviceCode = code.value_or(CODE_REPLY_NOT_UNDERSTOOD);
+}
+
+// Takes one header line into head. The service's three headers count only with the colon directly after the name.
+// False for a Content-Length that is no number: the body's end would be unknown.
 bool TakeHeader(std::string_view line, ReplyHead *head)
 {
-    size_t colon = line.find(':');
-    if (colon == std::string_view::npos)
+    line = SkipBlanks(line);
+    if (StartsWithHeader(line, "x-err:")) {
+        TakeServiceCode(line, head);
         return true;
-    std::string_view name = TrimSpaces(line.substr(0, colon));
-    std::string_view value = TrimSpaces(line.substr(colon + 1));
-    if (IsHeaderName(name, "content-length")) {
-        std::optional<uint64_t> length = ParseNumber(value, 10);
-        if (!length.has_value() || *length > SIZE_MAX)
-            return false;
-        head->hasContentLength = true;
-        head->contentLength = static_cast<size_t>(*length);
-    } else if (IsHeaderName(name, "x-err")) {
-        std::optional<uint64_t> code = ParseNumber(value, 16);
-        if (code.has_value() && *code <= UINT32_MAX) {
-            head->hasServiceCode = true;
-            head->serviceCode = static_cast<uint32_t>(*code);
-        }
-    } else if (IsHeaderName(name, "x-delay")) {
-        std::optional<uint32_t> delay = ParseLeadingDecimal(value);
+    }
+    if (StartsWithHeader(line, "x-delay:")) {
+        // A signed decimal number after any blanks; what follows its digits is not looked at.
+        std::optional<uint32_t> delay = ParseLeadingDecimal(SkipBlanks(line.substr(std::string_view("x-delay:").size())));
         if (delay.has_value() && *delay <= MAXIMUM_DELAY_MILLISECONDS) {
             head->hasDelay = true;
             head->delayMilliseconds = *delay;
         }
-    } else if (IsHeaderName(name, "x-delayflags")) {
-        std::optional<uint64_t> flags = ParseNumber(value, 16);
-        if (flags.has_value() && *flags <= UINT32_MAX && (*flags & ~uint64_t{THROTTLE_FLAGS_MASK}) != 0) {
+        return true;
+    }
+    if (StartsWithHeader(line, "x-delayflags:")) {
+        // Read as an X-Err value is, from behind the colon and its blanks; a value that cannot be read sets nothing.
+        std::optional<uint32_t> flags = ParseServiceNumber(SkipBlanks(line.substr(std::string_view("x-delayflags:").size())));
+        if (flags.has_value() && (*flags & ~THROTTLE_FLAGS_MASK) != 0) {
             head->hasDelayFlags = true;
-            head->delayFlags = static_cast<uint32_t>(*flags);
+            head->delayFlags = *flags;
         }
+        return true;
+    }
+    size_t colon = line.find(':');
+    if (colon == std::string_view::npos)
+        return true;
+    if (IsHeaderName(TrimSpaces(line.substr(0, colon)), "content-length")) {
+        std::optional<uint64_t> length = ParseNumber(TrimSpaces(line.substr(colon + 1)), 10);
+        if (!length.has_value() || *length > SIZE_MAX)
+            return false;
+        head->hasContentLength = true;
+        head->contentLength = static_cast<size_t>(*length);
     }
     return true;
 }

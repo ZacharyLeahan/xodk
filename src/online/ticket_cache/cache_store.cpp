@@ -159,6 +159,14 @@ Lookup LookUpServiceTicket(CacheStorage &storage, const keys::ConsoleKey &hardDi
     return lookup;
 }
 
+void DeleteTicket(CacheStorage &storage, CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<const std::byte> entryKey)
+{
+    LoadedFile file = LoadFile(storage, kind, hardDiskKey, false);
+    if (file.bytes == nullptr)
+        return;
+    DropEntry(storage, kind, hardDiskKey, file, entryKey);
+}
+
 bool StoreCombinedTicket(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<const keys::AccountKey> userKeys,
                          const CombinedTicket &ticket)
 {
@@ -183,6 +191,55 @@ bool StoreServiceTicket(CacheStorage &storage, const keys::ConsoleKey &hardDiskK
     if (file.bytes == nullptr || StoreCacheEntry(CacheKind::SERVICE_TICKET, hardDiskKey, file.Get(), indexData, record) != Result::SUCCESS)
         return false;
     return storage.WriteCacheFile(CacheKind::SERVICE_TICKET, file.Get());
+}
+
+// --- Clearing the tickets
+
+const char *DescribeClearResult(ClearResult result)
+{
+    switch (result) {
+    case ClearResult::SUCCESS:
+        return "success";
+    case ClearResult::NOT_A_CACHE:
+        return "a ticket file is damaged";
+    case ClearResult::OUT_OF_MEMORY:
+        return "out of memory";
+    case ClearResult::WRITE_FAILED:
+        return "a ticket file could not be written";
+    }
+    return "unknown";
+}
+
+namespace {
+
+// Frees the entries of one kind's file and writes it back when it held any.
+ClearResult ClearFile(CacheStorage &storage, CacheKind kind, const keys::ConsoleKey &hardDiskKey)
+{
+    size_t size = GetCacheShape(kind).fileBytes;
+    std::unique_ptr<std::byte[]> bytes(new (std::nothrow) std::byte[size]);
+    if (bytes == nullptr)
+        return ClearResult::OUT_OF_MEMORY;
+    std::span<std::byte> file(bytes.get(), size);
+    if (!storage.ReadCacheFile(kind, file))
+        return ClearResult::SUCCESS;
+    if (CheckCacheFile(kind, hardDiskKey, file) != Result::SUCCESS)
+        return ClearResult::NOT_A_CACHE;
+    bool changed = false;
+    if (DeleteCacheEntries(kind, hardDiskKey, file, &changed) != Result::SUCCESS)
+        return ClearResult::NOT_A_CACHE;
+    if (changed && !storage.WriteCacheFile(kind, file))
+        return ClearResult::WRITE_FAILED;
+    return ClearResult::SUCCESS;
+}
+
+}  // namespace
+
+ClearResult ClearTickets(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey)
+{
+    // The service tickets first: they are what names a service's gateway.
+    ClearResult service = ClearFile(storage, CacheKind::SERVICE_TICKET, hardDiskKey);
+    ClearResult combined = ClearFile(storage, CacheKind::COMBINED_TICKET, hardDiskKey);
+    return service != ClearResult::SUCCESS ? service : combined;
 }
 
 // --- When users last signed in
@@ -225,6 +282,47 @@ void LookUpLogonTimes(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey
         if (FindCacheEntry(CacheKind::LOGON_TIMES, hardDiskKey, file, entryKey, indexData, {}) == Result::SUCCESS)
             times[index] = ReadLittleEndian<uint64_t>(indexData, LOGON_TIME_OFFSET);
     }
+}
+
+// --- A user removed from the console
+
+namespace {
+
+// Frees the user's entry of one kind's file, whose entries are found by a user's id, and writes the file back when it
+// held one.
+ClearResult DeleteUserEntry(CacheStorage &storage, CacheKind kind, const keys::ConsoleKey &hardDiskKey, uint64_t userId)
+{
+    size_t size = GetCacheShape(kind).fileBytes;
+    std::unique_ptr<std::byte[]> bytes(new (std::nothrow) std::byte[size]);
+    if (bytes == nullptr)
+        return ClearResult::OUT_OF_MEMORY;
+    std::span<std::byte> file(bytes.get(), size);
+    if (!storage.ReadCacheFile(kind, file))
+        return ClearResult::SUCCESS;
+    if (CheckCacheFile(kind, hardDiskKey, file) != Result::SUCCESS)
+        return ClearResult::NOT_A_CACHE;
+    std::array<std::byte, sizeof(uint64_t)> entryKey;
+    WriteLittleEndian<uint64_t>(entryKey, 0, userId);
+    Result deleted = DeleteCacheEntry(kind, hardDiskKey, file, entryKey);
+    if (deleted == Result::MISSING)
+        return ClearResult::SUCCESS;
+    if (deleted != Result::SUCCESS)
+        return ClearResult::NOT_A_CACHE;
+    return storage.WriteCacheFile(kind, file) ? ClearResult::SUCCESS : ClearResult::WRITE_FAILED;
+}
+
+}  // namespace
+
+ClearResult DeleteUserEntries(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, uint64_t userId)
+{
+    static_assert(LOGON_TIME_KEY_BYTES == sizeof(uint64_t) && LIST_KEY_BYTES == sizeof(uint64_t));
+    ClearResult result = ClearResult::SUCCESS;
+    for (CacheKind kind : {CacheKind::LOGON_TIMES, CacheKind::FRIENDS_LIST, CacheKind::MUTED_USERS}) {
+        ClearResult cleared = DeleteUserEntry(storage, kind, hardDiskKey, userId);
+        if (result == ClearResult::SUCCESS)
+            result = cleared;
+    }
+    return result;
 }
 
 }  // namespace xodk::online::ticket_cache

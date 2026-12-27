@@ -4,3 +4,6 @@ build/
 __pycache__/
 CLAUDE.local.md
 tests/network_sockets/certificates/
+tests/live_profiles/live_profiles.ini
+tests/live_profiles/*.pem
+tests/live_profiles/*.der

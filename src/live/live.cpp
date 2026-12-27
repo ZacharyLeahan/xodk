@@ -6,9 +6,9 @@
 // client (online/presence/presence.h), stepped in that order by Update, and what a title is told about them: one state,
 // one result, the users, the events. A sign-in is signed in once the presence service has taken its users and the
 // console's NAT type is decided, as the service's own client library counts it, all inside the sign-in's 90 seconds.
-// The sessions between consoles that run on the sign-in are in sessions.cpp, the users' friends in friends.cpp and
-// the leaderboards in statistics.cpp; what the files share is in live/sign_in.h, which also says what the lock
-// guards. Everything outside comes through live/services.h, so that
+// The sessions between consoles that run on the sign-in are in sessions.cpp, the users' friends in friends.cpp, the
+// leaderboards in statistics.cpp and the profile requests in profiles.cpp; what the files share is in
+// live/sign_in.h, which also says what the lock guards. Everything outside comes through live/services.h, so that
 // this file runs on the build machine against a simulated service (tests/live_host).
 
 #include <xodk/live/live.hpp>
@@ -42,7 +42,8 @@ Result signInResult = Result::SUCCESS;
 // True once the users were named to the presence service in the sign-in under way.
 bool isAliveStarted = false;
 
-// The service's own code of the request that failed last with SERVICE_FAILED.
+// The service's own code of the sign-in, or of the request on it, that failed last with SERVICE_FAILED; 0 from the
+// start of each sign-in. A profile request's code is kept apart (profiles.cpp).
 uint32_t lastServiceCode = 0;
 
 // How the sign-in that failed last ended, for GetDiagnostics: the codes the sign-in itself forgets when it is signed
@@ -60,6 +61,8 @@ uint32_t malformedPulseRepliesAtStart = 0;
 // What is written, and the sign-in's step the last STEPS line named.
 LogLevel logLevel = LogLevel::NONE;
 logon::Phase loggedPhase = logon::Phase::IDLE;
+uint32_t loggedClockCorrections = 0;
+int64_t loggedClockCorrectionSeconds = 0;
 
 const char *DescribeSignInState(SignInState state)
 {
@@ -115,6 +118,10 @@ const char *DescribeEventKind(EventKind kind)
         return "hosted session lost";
     case EventKind::GAMERTAG_REQUEST_DONE:
         return "gamertag request done";
+    case EventKind::PROFILE_REQUEST_DONE:
+        return "profile request done";
+    case EventKind::REGISTRATION_REQUEST_DONE:
+        return "registration request done";
     }
     return "unknown";
 }
@@ -135,58 +142,6 @@ constexpr uint32_t CODE_CANNOT_ACCESS_SERVICE = 0x80151001;
 constexpr uint32_t CODE_UPDATE_REQUIRED = 0x80151002;
 constexpr uint32_t CODE_SERVERS_TOO_BUSY = 0x80151003;
 constexpr uint32_t CODE_INVALID_USER = 0x80151006;
-
-// The result of a sign-in that ended by itself. Every cause the service's own client library reports as "cannot
-// access service" (a name without an address, a server that does not answer or refuses the console, a key exchange
-// that fails, the 90 seconds) is SERVICE_UNREACHABLE.
-Result ResultOfSignIn(logon::Result result, uint32_t serviceCode)
-{
-    switch (result) {
-    case logon::Result::RUNNING:
-        return Result::RUNNING;
-    case logon::Result::ESTABLISHED:
-    case logon::Result::SIGNED_OUT:
-        return Result::SUCCESS;
-    case logon::Result::INVALID_REQUEST:
-    case logon::Result::NO_GUEST_ACCESS:
-        return Result::INVALID_ARGUMENT;
-    case logon::Result::NO_NETWORK:
-        return Result::NO_NETWORK;
-    case logon::Result::INVALID_USER:
-        return Result::USER_REFUSED;
-    case logon::Result::REQUEST_TOO_LARGE:
-        return Result::TOO_LARGE;
-    case logon::Result::OUT_OF_MEMORY:
-        return Result::OUT_OF_MEMORY;
-    case logon::Result::CONNECTION_LOST:
-        return Result::CONNECTION_LOST;
-    case logon::Result::DUPLICATE_LOGON:
-        return Result::SIGNED_IN_ELSEWHERE;
-    case logon::Result::SERVERS_TOO_BUSY:
-        return Result::SERVERS_BUSY;
-    case logon::Result::STORAGE_FAILED:
-        return Result::FAILED;
-    case logon::Result::PRESENCE_FAILED:
-        // The presence client's own result says more and is what ends such a sign-in (ResultOfAlive).
-        return Result::FAILED;
-    case logon::Result::SERVICE_REFUSED:
-        return ResultOfServiceCode(serviceCode);
-    case logon::Result::NAME_LOOKUP_TIMED_OUT:
-    case logon::Result::NAME_LOOKUP_FAILED:
-    case logon::Result::MACHINE_REFUSED:
-    case logon::Result::MACHINE_ACCOUNT_FAILED:
-    case logon::Result::MACHINE_ACCOUNT_TIMED_OUT:
-    case logon::Result::AUTHENTICATION_FAILED:
-    case logon::Result::AUTHENTICATION_TIMED_OUT:
-    case logon::Result::SERVICE_TICKET_FAILED:
-    case logon::Result::SERVICE_TICKET_TIMED_OUT:
-    case logon::Result::GATEWAY_UNREACHABLE:
-    case logon::Result::INTEGRITY_CHALLENGE:
-    case logon::Result::TIMED_OUT:
-        return Result::SERVICE_UNREACHABLE;
-    }
-    return Result::FAILED;
-}
 
 // The result of a sign-in whose users the presence service did not take.
 Result ResultOfAlive(presence::Result result, uint32_t code)
@@ -400,6 +355,9 @@ void FailSignIn(Result result, logon::Milliseconds now)
     Log(LogLevel::STATES, "the sign-in ended: \"%s\" at step \"%s\", service code 0x%08X, detail code 0x%08X, ticket server error %d",
         logon::DescribeResult(signIn->logon.GetResult()), logon::DescribePhase(loggedPhase), static_cast<unsigned>(endedServiceCode),
         static_cast<unsigned>(endedDetailCode), static_cast<int>(endedTicketServerError));
+    LogIgnoredErrors();
+    if (signIn->logon.GetResult() == logon::Result::CLOCK_SKEW)
+        LogClockFailure();
     signIn->users.Stop();
     signIn->logon.SignOut();
     SetSignInState(SignInState::FAILED, result);
@@ -508,6 +466,28 @@ bool IsSignedIn()
     return signInState == SignInState::SIGNED_IN;
 }
 
+Result OpenSignIn()
+{
+    logon::Interfaces interfaces;
+    Result opened = OpenServices(&interfaces);
+    if (opened != Result::SUCCESS)
+        return opened;
+    if (signIn != nullptr)
+        return Result::SUCCESS;
+    signIn = new (std::nothrow) SignIn(interfaces);
+    if (signIn == nullptr)
+        return Result::OUT_OF_MEMORY;
+    signIn->logon.DeferSlowWork(true);
+    Result stacked = StartSessionStack(&signIn->logon, &signIn->peers, &signIn->quality);
+    if (stacked != Result::SUCCESS) {
+        delete signIn;
+        signIn = nullptr;
+        CloseServices();
+        return stacked;
+    }
+    return Result::SUCCESS;
+}
+
 // A user the service flagged with a failure code is signed in like any other.
 bool HasOwnUser(size_t port)
 {
@@ -543,6 +523,62 @@ Result ResultOfServiceCode(uint32_t code)
         lastServiceCode = code;
         return Result::SERVICE_FAILED;
     }
+}
+
+// Every cause the service's own client library reports as "cannot
+// access service" (a name without an address, a server that does not answer or refuses the console, a key exchange
+// that fails, the 90 seconds) is SERVICE_UNREACHABLE.
+Result ResultOfSignIn(logon::Result result, uint32_t serviceCode)
+{
+    switch (result) {
+    case logon::Result::RUNNING:
+        return Result::RUNNING;
+    case logon::Result::ESTABLISHED:
+    case logon::Result::SIGNED_OUT:
+        return Result::SUCCESS;
+    case logon::Result::INVALID_REQUEST:
+    case logon::Result::NO_GUEST_ACCESS:
+        return Result::INVALID_ARGUMENT;
+    case logon::Result::NO_NETWORK:
+        return Result::NO_NETWORK;
+    case logon::Result::INVALID_USER:
+        return Result::USER_REFUSED;
+    case logon::Result::REQUEST_TOO_LARGE:
+        return Result::TOO_LARGE;
+    case logon::Result::OUT_OF_MEMORY:
+        return Result::OUT_OF_MEMORY;
+    case logon::Result::CONNECTION_LOST:
+        return Result::CONNECTION_LOST;
+    case logon::Result::DUPLICATE_LOGON:
+        return Result::SIGNED_IN_ELSEWHERE;
+    case logon::Result::SERVERS_TOO_BUSY:
+        return Result::SERVERS_BUSY;
+    case logon::Result::STORAGE_FAILED:
+        return Result::FAILED;
+    case logon::Result::PRESENCE_FAILED:
+        // The presence client's own result says more and is what ends such a sign-in (ResultOfAlive).
+        return Result::FAILED;
+    case logon::Result::SERVICE_REFUSED:
+        return ResultOfServiceCode(serviceCode);
+    case logon::Result::MACHINE_UNKNOWN:
+        return Result::CONSOLE_NOT_REGISTERED;
+    case logon::Result::CLOCK_SKEW:
+        return Result::CLOCK_SKEW;
+    case logon::Result::NAME_LOOKUP_TIMED_OUT:
+    case logon::Result::NAME_LOOKUP_FAILED:
+    case logon::Result::MACHINE_REFUSED:
+    case logon::Result::MACHINE_ACCOUNT_FAILED:
+    case logon::Result::MACHINE_ACCOUNT_TIMED_OUT:
+    case logon::Result::AUTHENTICATION_FAILED:
+    case logon::Result::AUTHENTICATION_TIMED_OUT:
+    case logon::Result::SERVICE_TICKET_FAILED:
+    case logon::Result::SERVICE_TICKET_TIMED_OUT:
+    case logon::Result::GATEWAY_UNREACHABLE:
+    case logon::Result::INTEGRITY_CHALLENGE:
+    case logon::Result::TIMED_OUT:
+        return Result::SERVICE_UNREACHABLE;
+    }
+    return Result::FAILED;
 }
 
 Result ResultOfCall(services::CallResult ended)
@@ -587,6 +623,53 @@ void Log(LogLevel level, const char *format, ...)
     va_start(arguments, format);
     std::vsnprintf(line + prefix, sizeof(line) - static_cast<size_t>(prefix), format, arguments);
     va_end(arguments);
+    WriteLogLine(line);
+}
+
+void LogIgnoredErrors()
+{
+    uint32_t unreadable = signIn->logon.GetUnreadableErrorCount();
+    if (unreadable > 0)
+        Log(LogLevel::STATES, "%u error messages of the ticket servers could not be read", static_cast<unsigned>(unreadable));
+    uint32_t count = signIn->logon.GetIgnoredErrorCount();
+    if (count == 0)
+        return;
+    // The error's text and the request's nonce travel in the clear: the two side by side show why they did not match.
+    std::span<const std::byte> text = signIn->logon.GetIgnoredErrorText();
+    char textHex[2 * 8 + 1] = "";
+    for (size_t index = 0; index < text.size(); index++)
+        std::snprintf(textHex + 2 * index, 3, "%02x", static_cast<unsigned>(text[index]));
+    Log(LogLevel::STATES,
+        "%u errors of the ticket servers were not acted on, the last with code %d and the text %s (%u bytes); the last request's nonce is 0x%08X",
+        static_cast<unsigned>(count), static_cast<int>(signIn->logon.GetIgnoredErrorCode()), textHex, static_cast<unsigned>(text.size()),
+        static_cast<unsigned>(signIn->logon.GetLastRequestNonce()));
+}
+
+// A STATES line for each time a sign-in set the console's system clock. A sign-in that starts counts from zero again.
+void LogClockCorrection()
+{
+    uint32_t count = signIn->logon.GetClockCorrectionCount();
+    if (count < loggedClockCorrections) {
+        loggedClockCorrections = 0;
+        loggedClockCorrectionSeconds = 0;
+    }
+    if (count == loggedClockCorrections)
+        return;
+    int64_t seconds = signIn->logon.GetClockCorrectionSeconds();
+    Log(LogLevel::STATES, "console clock was %+lld s off; set from the service", static_cast<long long>(seconds - loggedClockCorrectionSeconds));
+    loggedClockCorrections = count;
+    loggedClockCorrectionSeconds = seconds;
+}
+
+// A sign-in that ended because the service refuses the console's time says so whatever the level set: the console's
+// date and time need setting by hand.
+void LogClockFailure()
+{
+    char line[160];
+    std::snprintf(line, sizeof(line),
+                  "live: the service refuses the console's date and time; %u clock-skew answers, clock set %u times (%+lld s), service time %s",
+                  static_cast<unsigned>(signIn->logon.GetClockSkewErrorCount()), static_cast<unsigned>(signIn->logon.GetClockCorrectionCount()),
+                  static_cast<long long>(signIn->logon.GetClockCorrectionSeconds()), signIn->logon.WasServerTimeRefused() ? "not usable" : "applied");
     WriteLogLine(line);
 }
 
@@ -649,6 +732,26 @@ const char *DescribeResult(Result result)
         return "the user is not in the friends list";
     case Result::ALREADY_IN_LIST:
         return "the user is a friend already";
+    case Result::NO_FREE_SLOT:
+        return "no account slot is free on this console";
+    case Result::STORAGE_FAILED:
+        return "the account was not stored on this console";
+    case Result::CANCELLED:
+        return "cancelled";
+    case Result::INVALID_REPLY:
+        return "the service's reply was not understood";
+    case Result::CONSOLE_NOT_REGISTERED:
+        return "the service does not know this console or refused its keys";
+    case Result::CONSOLE_KEYS_REFUSED:
+        return "the service knows this console with other keys";
+    case Result::KEY_REFUSED:
+        return "the service refused the key";
+    case Result::FIELD_REFUSED:
+        return "the service refused a field of the request";
+    case Result::NO_CONSOLE_CREDENTIALS:
+        return "this console has no serial number and online key of its own";
+    case Result::CLOCK_SKEW:
+        return "the service refuses the console's date and time";
     }
     return "unknown";
 }
@@ -686,6 +789,67 @@ bool CheckPasscode(UserId user, std::span<const PasscodeInput, PASSCODE_INPUTS> 
     return false;
 }
 
+Result GetStoredUserDetails(UserId user, StoredUserDetails *details)
+{
+    *details = StoredUserDetails{};
+    keys::ConsoleAccess &console = GetConsoleAccess();
+    keys::ConsoleIdentity identity = console.ReadIdentity();
+    keys::AccountRecord account;
+    std::optional<uint32_t> slot = keys::FindUserAccount(console, console.ReadTitleIdentity().environmentTag.data(), identity.hardDiskKey, user, &account);
+    if (!slot.has_value())
+        return Result::NO_ACCOUNT;
+    static_assert(DOMAIN_BYTES == keys::DOMAIN_BYTES && REALM_BYTES == keys::REALM_BYTES);
+    details->id = account.userId;
+    details->gamertag = account.gamertag;
+    details->requiresPasscode = (account.userOptions & keys::OPTION_PASSCODE_REQUIRED) != 0;
+    details->domain = account.domain;
+    details->realm = account.realm;
+    details->slot = static_cast<uint8_t>(*slot);
+    ticket_cache::LookUpLogonTimes(GetCacheStorage(), identity.hardDiskKey, std::span(&account.userId, 1), std::span(&details->lastSignInTime, 1));
+    return Result::SUCCESS;
+}
+
+Result DeleteStoredUser(UserId user)
+{
+    if (signInState == SignInState::SIGNING_IN || signInState == SignInState::SIGNED_IN || IsProfileRequestRunning())
+        return Result::BUSY;
+    keys::ConsoleAccess &console = GetConsoleAccess();
+    keys::ConsoleIdentity identity = console.ReadIdentity();
+    keys::Result deleted = keys::DeleteUserAccount(console, console.ReadTitleIdentity().environmentTag.data(), identity.hardDiskKey, user);
+    if (deleted == keys::Result::NO_ACCOUNT)
+        return Result::NO_ACCOUNT;
+    if (deleted != keys::Result::SUCCESS) {
+        Log(LogLevel::STATES, "the stored user was not deleted: \"%s\"", keys::DescribeResult(deleted));
+        return Result::FAILED;
+    }
+    // The account is gone: what the kept files still hold of it is no reason to fail, and is logged.
+    ticket_cache::ClearResult entries = ticket_cache::DeleteUserEntries(GetCacheStorage(), identity.hardDiskKey, user);
+    if (entries != ticket_cache::ClearResult::SUCCESS)
+        Log(LogLevel::STATES, "the deleted user's kept lists were not cleared: \"%s\"", ticket_cache::DescribeClearResult(entries));
+    ticket_cache::ClearResult tickets = ticket_cache::ClearTickets(GetCacheStorage(), identity.hardDiskKey);
+    if (tickets != ticket_cache::ClearResult::SUCCESS)
+        Log(LogLevel::STATES, "the kept sign-in tickets were not cleared: \"%s\"", ticket_cache::DescribeClearResult(tickets));
+    return Result::SUCCESS;
+}
+
+// --- The kept tickets
+
+Result ClearKeptTickets()
+{
+    if (signInState == SignInState::SIGNING_IN || IsProfileRequestRunning())
+        return Result::BUSY;
+    switch (ticket_cache::ClearTickets(GetCacheStorage(), GetConsoleAccess().ReadIdentity().hardDiskKey)) {
+    case ticket_cache::ClearResult::SUCCESS:
+        return Result::SUCCESS;
+    case ticket_cache::ClearResult::OUT_OF_MEMORY:
+        return Result::OUT_OF_MEMORY;
+    case ticket_cache::ClearResult::NOT_A_CACHE:
+    case ticket_cache::ClearResult::WRITE_FAILED:
+        break;
+    }
+    return Result::FAILED;
+}
+
 // --- Signing in
 
 Result StartSignIn(const SignInOptions &options)
@@ -695,24 +859,12 @@ Result StartSignIn(const SignInOptions &options)
     Result prepared = PrepareUsers(options.players, &request);
     if (prepared != Result::SUCCESS)
         return prepared;
+    if (IsProfileRequestRunning())
+        return Result::BUSY;
     SignOut();
-    logon::Interfaces interfaces;
-    Result opened = OpenServices(&interfaces);
+    Result opened = OpenSignIn();
     if (opened != Result::SUCCESS)
         return opened;
-    if (signIn == nullptr) {
-        signIn = new (std::nothrow) SignIn(interfaces);
-        if (signIn == nullptr)
-            return Result::OUT_OF_MEMORY;
-        signIn->logon.DeferSlowWork(true);
-        Result stacked = StartSessionStack(&signIn->logon, &signIn->peers, &signIn->quality);
-        if (stacked != Result::SUCCESS) {
-            delete signIn;
-            signIn = nullptr;
-            CloseServices();
-            return stacked;
-        }
-    }
 
     // Presence and what it needs come with any user.
     std::array<uint32_t, 2> serviceIds{};
@@ -735,6 +887,8 @@ Result StartSignIn(const SignInOptions &options)
         return refused;
     }
     isAliveStarted = false;
+    // A code is of the sign-in it came up in: one from before this sign-in, a failed sign-in's or a request's, is gone.
+    lastServiceCode = 0;
     ResetLockTimes();
     pulseRepliesAtStart = signIn->users.GetPulseReplyCount();
     malformedPulseRepliesAtStart = signIn->users.GetMalformedPulseReplyCount();
@@ -750,6 +904,7 @@ Result StartSignIn(const SignInOptions &options)
 // the users' lists that are to be written among it, runs after it, with the lock released.
 SignInState Update()
 {
+    StepRegistration();
     if (signIn == nullptr)
         return signInState;
     bool hasSlowWork = false;
@@ -760,6 +915,7 @@ SignInState Update()
         logon::Result established = signIn->logon.Update(now);
         signIn->users.Update(now);
         LogStep();
+        LogClockCorrection();
         if (signInState == SignInState::SIGNING_IN)
             StepSignIn(established, now);
         else if (signInState == SignInState::SIGNED_IN && established != logon::Result::ESTABLISHED)
@@ -767,10 +923,12 @@ SignInState Update()
         StepSessions(now);
         StepFriends(now);
         StepStatistics(now);
+        StepProfiles(established, now);
         hasSlowWork = signIn->logon.BeginSlowWork();
     }
     RunSlowWork(hasSlowWork);
     RunFriendsDiskWork();
+    RunProfileDiskWork();
     return signInState;
 }
 
@@ -815,6 +973,8 @@ void SignOut()
 void Shutdown()
 {
     SignOut();
+    ForgetProfiles();
+    ForgetRegistration();
     if (signIn == nullptr)
         return;
     StopSessionStack();
@@ -865,7 +1025,7 @@ Result GetServiceStatus(Service service)
     case logon::ServiceState::NOT_ANSWERED:
         return Result::SERVICE_UNREACHABLE;
     case logon::ServiceState::GRANTED:
-        // A service behind another gateway than the sign-in's cannot be asked anything.
+        // A service whose own association with its gateway was lost counts as reachable: the next request starts it again.
         return info.reachable ? Result::SUCCESS : Result::SERVICE_UNREACHABLE;
     }
     return Result::FAILED;
@@ -1033,6 +1193,11 @@ Diagnostics GetDiagnostics()
     diagnostics.serviceCode = hasEnded ? endedServiceCode : signIn->logon.GetServiceCode();
     diagnostics.detailCode = hasEnded ? endedDetailCode : signIn->logon.GetDetailCode();
     diagnostics.ticketServerError = hasEnded ? endedTicketServerError : signIn->logon.GetServerErrorCode();
+    diagnostics.ignoredTicketServerErrors = signIn->logon.GetIgnoredErrorCount();
+    diagnostics.ignoredTicketServerErrorCode = signIn->logon.GetIgnoredErrorCode();
+    diagnostics.clockSkewErrors = signIn->logon.GetClockSkewErrorCount();
+    diagnostics.clockSkewSeconds = static_cast<int32_t>(std::clamp<int64_t>(signIn->logon.GetClockCorrectionSeconds(), INT32_MIN, INT32_MAX));
+    diagnostics.clockCorrected = signIn->logon.GetClockCorrectionCount() > 0;
     const sessions::ExchangeTrace &trace = signIn->peers.GetExchangeTrace();
     diagnostics.keyExchangesReceived = trace.count;
     diagnostics.keyExchangesDropped = signIn->peers.GetDroppedMessageCount();

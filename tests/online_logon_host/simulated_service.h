@@ -144,6 +144,8 @@ class KerberosServers {
 public:
     KerberosServers(MemoryNetwork *network, uint64_t *clock);
 
+    [[nodiscard]] uint64_t GetClock() const;
+
     // Takes one datagram the console sent to UDP port 88 and answers it.
     void Handle(const Datagram &datagram);
 
@@ -168,6 +170,7 @@ public:
     int errorCode = 0;            // answer the next errorCount requests with this error
     int errorCount = 0;
     bool errorTrusted = true;     // the error's text is the request's nonce
+    bool errorTimeIsZero = false;  // errors carry a server time of zero instead of the clock's
     Bytes errorData;
     kerberos::MessageType errorFor = kerberos::MessageType::UNKNOWN;  // only requests of this type; UNKNOWN: any
     std::string errorForClient;   // only requests of this client; empty: any
@@ -222,6 +225,7 @@ public:
     // Switches.
     bool silent = false;             // nothing is answered
     int silentExchanges = 0;         // the next initiator messages that get no answer
+    bool checkTime = false;          // no answer to a message whose authenticator's time is further off than the servers allow
     bool corruptSubkey = false;      // the AP-REP's subkey is not the response's HMAC
     bool corruptDescription = false;  // the description is encrypted under other keys
     Bytes challenge;                 // an integrity challenge entry's body, of any size

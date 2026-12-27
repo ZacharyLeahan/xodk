@@ -51,7 +51,7 @@ typedef enum xodk_live_result {
     XODK_LIVE_SERVICE_NOT_GRANTED,  // the sign-in did not ask for the service, or the users may not use it
     XODK_LIVE_SERVICE_FAILED,       // the service answered with a failure of its own: xodk_live_get_service_code has it
     XODK_LIVE_THROTTLED,            // the service asked for this kind of request to wait
-    XODK_LIVE_TIMED_OUT,            // a request got no answer in 30 seconds
+    XODK_LIVE_TIMED_OUT,            // a request got no answer in 30 seconds (a profile request: 180)
     XODK_LIVE_TOO_LARGE,            // the request does not fit one message, or a buffer is too small for its reply
     XODK_LIVE_NOT_REGISTERED,       // the session's key is not registered
     XODK_LIVE_ALREADY_REGISTERED,
@@ -60,10 +60,21 @@ typedef enum xodk_live_result {
     XODK_LIVE_FAILED,               // anything else
     XODK_LIVE_NOT_IN_LIST,          // the user named is not in the friends list
     XODK_LIVE_ALREADY_IN_LIST,      // the user named is a friend already
+    XODK_LIVE_NO_FREE_SLOT,         // the hard disk has no account slot left for another profile
+    XODK_LIVE_STORAGE_FAILED,       // a profile request: the service made or returned the account, and it was not stored
+    XODK_LIVE_CANCELLED,            // the request was cancelled by the title
+    XODK_LIVE_INVALID_REPLY,        // the service's reply was not understood
+    XODK_LIVE_CONSOLE_NOT_REGISTERED,  // the service does not know this console or refused its keys
+    XODK_LIVE_CONSOLE_KEYS_REFUSED,    // a console registration: the service knows this serial number with other keys
+    XODK_LIVE_KEY_REFUSED,             // a console registration: the service does not take the key given
+    XODK_LIVE_FIELD_REFUSED,           // a registration request: the service refused a field of the request
+    XODK_LIVE_NO_CONSOLE_CREDENTIALS,  // a console registration: the console has no serial number and online key of its own
+    XODK_LIVE_CLOCK_SKEW,              // the service refuses the console's date and time, and the clock could not be set from it
 } xodk_live_result;
 
 const char *xodk_live_describe_result(xodk_live_result result);
-// The service's own 32-bit code of the request that failed last with XODK_LIVE_SERVICE_FAILED.
+// The service's own 32-bit code of what failed last with XODK_LIVE_SERVICE_FAILED, the sign-in or a request on it; 0
+// from the start of each sign-in until one does. A profile request's code is xodk_live_get_profile_service_code's.
 uint32_t xodk_live_get_service_code(void);
 
 // --- Users
@@ -82,6 +93,29 @@ typedef struct xodk_live_stored_user {
 
 // The accounts on the console's hard disk into users, which holds capacity of them; returns how many. Reads the disk.
 size_t xodk_live_get_stored_users(xodk_live_stored_user *users, size_t capacity);
+
+#define XODK_LIVE_DOMAIN_BYTES 20  // an account's domain, with its terminating zero
+#define XODK_LIVE_REALM_BYTES 24   // its Kerberos realm, with its terminating zero
+
+// What the hard disk holds of a stored user, without the account's key and the pass code's inputs.
+typedef struct xodk_live_stored_user_details {
+    uint64_t id;
+    char gamertag[XODK_LIVE_GAMERTAG_BYTES];
+    bool requires_passcode;
+    char domain[XODK_LIVE_DOMAIN_BYTES];
+    char realm[XODK_LIVE_REALM_BYTES];
+    uint8_t slot;                // the account slot of the hard disk that holds it
+    uint64_t last_sign_in_time;  // a FILETIME by the console's clock; 0: never, or not kept
+} xodk_live_stored_user_details;
+
+// The details of a stored user. XODK_LIVE_NO_ACCOUNT, with details all zeros, for a user that is not stored. Reads the
+// disk.
+xodk_live_result xodk_live_get_stored_user_details(uint64_t user, xodk_live_stored_user_details *details);
+
+// Removes a stored user from this console: its account slots are written over and freed, and its kept sign-in time,
+// friends list and mute list and every kept sign-in ticket are cleared. XODK_LIVE_NO_ACCOUNT for a user that is not
+// stored; XODK_LIVE_BUSY while a sign-in is under way or stands. Reads and writes the disk.
+xodk_live_result xodk_live_delete_stored_user(uint64_t user);
 
 // The inputs of a pass code, as an account stores them: one in each byte of a pass code.
 typedef enum xodk_live_passcode_input {
@@ -142,6 +176,9 @@ xodk_live_result xodk_live_get_sign_in_result(void);
 void xodk_live_sign_out(void);
 // Signs out and frees the memory Live took.
 void xodk_live_shutdown(void);
+// Clears the sign-in tickets the console keeps on its hard disk, for a console moved to another service; needs no
+// sign-in. XODK_LIVE_BUSY while a sign-in is under way.
+xodk_live_result xodk_live_clear_kept_tickets(void);
 
 // A user of the sign-in.
 typedef struct xodk_live_signed_in_user {
@@ -221,6 +258,8 @@ typedef enum xodk_live_event_kind {
     XODK_LIVE_EVENT_HOSTED_SESSION_ADVERTISED,  // session: after a new sign-in, a hosted session was advertised again
     XODK_LIVE_EVENT_HOSTED_SESSION_LOST,        // result, session: it could not be; the console no longer hosts it
     XODK_LIVE_EVENT_GAMERTAG_REQUEST_DONE,      // port, result: the user's friend request by gamertag ended (friends.h)
+    XODK_LIVE_EVENT_PROFILE_REQUEST_DONE,       // result: a profile's creation or recovery or a gamertag check ended (profiles.h)
+    XODK_LIVE_EVENT_REGISTRATION_REQUEST_DONE,  // result: a request to a service's registration interface ended (registration.h)
 } xodk_live_event_kind;
 
 // What happened. The fields a kind does not name are 0.
@@ -290,6 +329,11 @@ typedef struct xodk_live_diagnostics {
     uint32_t longest_network_wait_microseconds;  // the longest the network's thread has waited for that lock
     uint32_t network_stack_used_bytes;           // the most of its stack the network's thread has used
     uint32_t network_stack_bytes;                // that stack's size
+    uint32_t ignored_ticket_server_errors;       // the ticket servers' errors that were not acted on: they name no request
+    int32_t ignored_ticket_server_error_code;    // the Kerberos error code of the last of them, or 0
+    uint32_t clock_skew_errors;                  // the last sign-in: the ticket servers' answers that the console's time is off
+    int32_t clock_skew_seconds;                  // the console's time minus the service's before the clock was set from them
+    bool clock_corrected;                        // the console's system clock was set from the service's time
 } xodk_live_diagnostics;
 
 void xodk_live_get_diagnostics(xodk_live_diagnostics *diagnostics);

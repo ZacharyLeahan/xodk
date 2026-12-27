@@ -3,7 +3,8 @@
 
 // What the live area's own files share: the objects one sign-in is made of, the lock that guards them, the events and
 // the log (live.cpp), and the part each of the other files has in each step of the sign-in: the sessions'
-// (sessions.cpp), the friends' (friends.cpp) and the leaderboards' (statistics.cpp).
+// (sessions.cpp), the friends' (friends.cpp), the leaderboards' (statistics.cpp) and the profile requests'
+// (profiles.cpp), which run on a sign-in of the console alone.
 //
 // On a console the network's thread works on the sign-in's objects too: it hands them the datagrams as they arrive and
 // steps the associations between consoles (online/sessions/console_stack.h). Every call into one of the objects is
@@ -18,8 +19,11 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
+#include <string_view>
 #include <xodk/live/live.hpp>
 #include "live/services.h"
+#include "online/accounts/accounts.h"
 #include "online/matchmaking/matchmaking.h"
 #include "online/presence/presence.h"
 #include "online/services/services.h"
@@ -62,6 +66,10 @@ struct SignIn {
 // True while the title is signed in.
 [[nodiscard]] bool IsSignedIn();
 
+// Makes the sign-in's objects when there are none, on the services OpenServices opens, and puts the consoles' sessions
+// on the network stack. SUCCESS, NO_NETWORK, OUT_OF_MEMORY or FAILED. Called without the lock.
+[[nodiscard]] Result OpenSignIn();
+
 // Holds the lock that guards the sign-in's objects from its construction to its destruction.
 class ServiceLock {
 public:
@@ -77,6 +85,9 @@ public:
 // is kept for GetServiceCode.
 [[nodiscard]] Result ResultOfServiceCode(uint32_t code);
 
+// The result of a sign-in that did not start or that ended by itself; serviceCode is the sign-in's own.
+[[nodiscard]] Result ResultOfSignIn(online::logon::Result result, uint32_t serviceCode);
+
 // The result of a request that got no reply, from how its connection to the service ended.
 [[nodiscard]] Result ResultOfCall(online::services::CallResult ended);
 
@@ -87,6 +98,14 @@ public:
 // Adds an event; with the queue full the oldest one makes room. The event's fields beside its kind and result are
 // the caller's.
 void PushEvent(const Event &event);
+
+// A STATES line when the sign-in under way or just ended got errors from the ticket servers that it did not act on.
+// Called with the lock.
+void LogIgnoredErrors();
+
+// A line, whatever the level set, for a sign-in that ended because the service refuses the console's time. Called
+// with the lock, before the sign-in is left.
+void LogClockFailure();
 
 // Writes a line when the level set asks for lines of this level.
 void Log(LogLevel level, const char *format, ...) __attribute__((format(printf, 2, 3)));
@@ -141,5 +160,37 @@ void StepStatistics(online::logon::Milliseconds now);
 void EndStatisticsOfSignIn();
 
 void ForgetStatistics();
+
+// --- The profile requests' part (profiles.cpp)
+
+// True while a profile request runs: it holds the sign-in's objects for a sign-in of the console alone.
+[[nodiscard]] bool IsProfileRequestRunning();
+
+// One step of the request, after the sign-in's own, whose result of this frame is established. Called with the lock.
+void StepProfiles(online::logon::Result established, online::logon::Milliseconds now);
+
+// Stores the profile of a reply that came and clears the kept tickets after a recovery, then ends the request. Called
+// without the lock, after each step.
+void RunProfileDiskWork();
+
+// The sign-in's objects are about to be freed: a request under way ends, and the request's memory is freed.
+void ForgetProfiles();
+
+// --- The registration requests' part (registration.cpp), each called without the lock
+
+// One step: a request whose exchange with the host has ended becomes a result and an event.
+void StepRegistration();
+
+// Live shuts down: a request under way is waited for, 20 seconds at most, and ends CANCELLED without an event.
+void ForgetRegistration();
+
+// Stores the account of a creation's or a recovery's reply as a profile of this console: the record is made of the
+// reply, the gamertag as typed, the pass code (none, or its four inputs, the first in the lowest byte) and a stamp of
+// the console's time, and written under vector to the slot the hard disk has for it. After a recovery the kept
+// sign-in tickets are cleared, stored or not. SUCCESS with the profile in stored; INVALID_ARGUMENT for a gamertag the
+// record does not take; STORAGE_FAILED when the hard disk has no slot left for it or refuses the read or the write.
+// Reads and writes the disk: called without the lock.
+[[nodiscard]] Result StoreProfile(const online::accounts::AccountReply &reply, std::string_view gamertag, std::optional<uint32_t> passcode,
+                                  const online::keys::CipherVector &vector, bool isRecovery, StoredUser *stored);
 
 }  // namespace xodk::live

@@ -9,6 +9,7 @@
 #include <xodk/audio/apu.hpp>
 #include <xodk/audio/effects.hpp>
 #include <xodk/audio/voice_pool.hpp>
+#include <xodk/crypto/base64.hpp>
 #include <xodk/crypto/bignum.hpp>
 #include <xodk/crypto/cipher.hpp>
 #include <xodk/crypto/hash.hpp>
@@ -29,6 +30,8 @@
 #include <xodk/input/xid.hpp>
 #include <xodk/live/friends.hpp>
 #include <xodk/live/live.hpp>
+#include <xodk/live/profiles.hpp>
+#include <xodk/live/registration.hpp>
 #include <xodk/live/sessions.hpp>
 #include <xodk/live/statistics.hpp>
 #include <xodk/math/math.hpp>

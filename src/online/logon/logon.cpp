@@ -54,7 +54,9 @@ const char *DescribeResult(Result result)
     case Result::NAME_LOOKUP_FAILED:
         return "a server's name has no address";
     case Result::MACHINE_REFUSED:
-        return "the service refuses this console";
+        return "the console has no credentials to ask for a machine account with";
+    case Result::MACHINE_UNKNOWN:
+        return "the service does not know this console or refused its keys";
     case Result::MACHINE_ACCOUNT_FAILED:
         return "the machine account request failed";
     case Result::MACHINE_ACCOUNT_TIMED_OUT:
@@ -89,6 +91,8 @@ const char *DescribeResult(Result result)
         return "the presence service is busy";
     case Result::PRESENCE_FAILED:
         return "the presence service did not take the users";
+    case Result::CLOCK_SKEW:
+        return "a server refuses the console's time";
     }
     return "unknown";
 }
@@ -208,6 +212,14 @@ void Logon::Reset()
     kerberosDatagramCount = 0;
     gatewayDatagramCount = 0;
     droppedResponseCount = 0;
+    ignoredErrorCount = 0;
+    ignoredErrorCode = 0;
+    ignoredErrorTextBytes = 0;
+    unreadableErrorCount = 0;
+    clockSkewErrorCount = 0;
+    clockCorrectionCount = 0;
+    serverTimeRefused = false;
+    clockCorrectionSeconds = 0;
     hasMachineAccount = false;
     trustMachineAccount = true;
     users = {};
@@ -225,9 +237,15 @@ void Logon::Reset()
     hasCombinedFallback = false;
     hasServiceTicket = {};
     hasServiceFallback = false;
+    serviceFromCache = {};
+    keptServiceTicketIgnored = false;
+    keptCombinedTicketRefused = false;
+    ticketServerAnswered = false;
     bandwidthLimit = 0;
     gatewayFailures = 0;
     hasAssociation = false;
+    hasGatewayGroup = false;
+    links = {};
     association = gateway::Association{};
     privateValue.fill(std::byte{0});
     pulseRequested = false;
@@ -322,20 +340,49 @@ void Logon::SignOut()
 {
     if (hasAssociation)
         DropAssociation(gateway::DELETE_REASON_CLOSED);
+    CloseServiceLinks();
     phase = Phase::IDLE;
     result = Result::SIGNED_OUT;
     serviceCode = 0;
     DropAwaitedWork();
 }
 
+// The service's own client library leaves its kept tickets as they are when a sign-in fails, so that a console whose
+// kept tickets the service can no longer open (its keys changed) fails the same way at every sign-in until the
+// tickets age. XODK deletes the kept tickets that this sign-in found the service to refuse or ignore, so that the
+// next sign-in starts from its first exchange: the kept combined ticket when the ticket-granting server answered a
+// request made with it with an error, and the kept service ticket when its gateway did not answer the key exchange
+// while the ticket-granting server did answer. A sign-in that got no answer from anybody keeps its tickets: the
+// network may have been down. Only the entries this sign-in used are deleted; other users' and titles' stay.
+void Logon::DropRefusedTickets()
+{
+    bool dropService = keptServiceTicketIgnored && ticketServerAnswered;
+    if (keptCombinedTicketRefused) {
+        work.dropCombinedEntry = true;
+        work.combinedEntryKey = ticket_cache::MakeCombinedKey(combinedTicket.owners);
+    }
+    if (dropService) {
+        work.dropServiceEntry = true;
+        work.serviceEntryKey = ignoredServiceKey;
+    }
+    if (keptCombinedTicketRefused || dropService)
+        NoteSlowWork(WORK_DELETE_REFUSED_TICKETS, Waiting::NONE);
+    keptServiceTicketIgnored = false;
+    keptCombinedTicketRefused = false;
+    ticketServerAnswered = false;
+}
+
 void Logon::Fail(Result reason, uint32_t detail)
 {
+    if (phase != Phase::ESTABLISHED && phase != Phase::FINISHED && phase != Phase::IDLE)
+        DropRefusedTickets();
     phase = Phase::FINISHED;
     result = reason;
     detailCode = detail;
     if (reason != Result::SERVICE_REFUSED)
         serviceCode = GetCodeOf(reason);
     privateValue.fill(std::byte{0});
+    CloseServiceLinks();
     DropAwaitedWork();
 }
 
@@ -391,6 +438,14 @@ void Logon::RunSlowWork()
     // A ticket or a time that cannot be written is fetched or noted again by a later sign-in.
     if ((work.running & WORK_DELETE_SERVICE_TICKETS) != 0)
         static_cast<void>(storage.DeleteCacheFile(ticket_cache::CacheKind::SERVICE_TICKET));
+    if ((work.running & WORK_DELETE_REFUSED_TICKETS) != 0) {
+        if (work.dropCombinedEntry)
+            ticket_cache::DeleteTicket(storage, ticket_cache::CacheKind::COMBINED_TICKET, identity.hardDiskKey, work.combinedEntryKey);
+        if (work.dropServiceEntry)
+            ticket_cache::DeleteTicket(storage, ticket_cache::CacheKind::SERVICE_TICKET, identity.hardDiskKey, work.serviceEntryKey);
+        work.dropCombinedEntry = false;
+        work.dropServiceEntry = false;
+    }
     if ((work.running & WORK_SAVE_MACHINE_ACCOUNT) != 0)
         work.machineAccountResult = keys::SaveMachineAccount(*interfaces.console, environmentTag, identity.hardDiskKey, machineAccount);
     if ((work.running & WORK_NOTE_LOGON_TIMES) != 0) {
@@ -464,15 +519,21 @@ void Logon::FinishSlowWork(Milliseconds now)
     case Waiting::DETECTION_PUBLIC_VALUE:
         StartDetectionExchange(now);
         break;
-    case Waiting::DETECTION_RESPONSE:
-        ApplyDetectionResponse(work.responseResult, established, now);
+    case Waiting::OTHER_RESPONSE:
+        if (work.linkGroup != SERVICE_GROUPS)
+            ApplyLinkResponse(work.linkGroup, work.responseResult, established, now);
+        else
+            ApplyDetectionResponse(work.responseResult, established, now);
         UpdateAssociation(now);
+        break;
+    case Waiting::SERVICE_PUBLIC_VALUE:
+        StartLinkExchange(work.linkGroup, now);
         break;
     }
 }
 
-// A step that fetches a ticket failed: an older cached ticket serves when there is one that has not expired, and the
-// sign-in fails otherwise.
+// A step that fetches a ticket failed: a cached ticket past the middle of its life serves when there is one that has
+// not expired, and the sign-in fails otherwise.
 void Logon::FailStep(Result reason, uint32_t detail)
 {
     uint64_t systemTime = interfaces.environment->GetSystemTime();
@@ -490,6 +551,7 @@ void Logon::FailStep(Result reason, uint32_t detail)
         const kerberos::TicketGrant &grant = serviceFallback.grant;
         if (kerberos::ClassifyTicketAge(systemTime, grant.startTime, grant.endTime) != kerberos::TicketAge::EXPIRED) {
             AdoptServiceTicket(serviceGroup, serviceFallback);
+            serviceFromCache[serviceGroup] = true;
             FinishServiceTicket(true);
             return;
         }
@@ -675,8 +737,9 @@ void Logon::EnterCombinedTicket()
     FetchCombinedTicket();
 }
 
-// The cache was asked for the combined ticket: a fresh one is used when the cache may be; any other that has not
-// expired waits to serve when a new one cannot be fetched.
+// The cache was asked for the combined ticket: a fresh one is used when the cache may be; one past the middle of its
+// life waits to serve when a new one cannot be fetched. A fresh one that may not be used is no fallback: a sign-in
+// that turned from the cache goes on with new tickets or fails.
 void Logon::FinishCombinedLookup()
 {
     if (work.lookup == ticket_cache::Lookup::FRESH && useCombinedCache) {
@@ -684,7 +747,7 @@ void Logon::FinishCombinedLookup()
         FinishCombinedTicket(true);
         return;
     }
-    hasCombinedFallback = work.lookup != ticket_cache::Lookup::MISSING && allowCachedFallback;
+    hasCombinedFallback = work.lookup == ticket_cache::Lookup::AGEING && allowCachedFallback;
     FetchCombinedTicket();
 }
 
@@ -702,8 +765,11 @@ void Logon::FinishCombinedTicket(bool fromCache)
 {
     hasCombinedTicket = true;
     combinedFromCache = fromCache;
-    if (!fromCache)
+    if (!fromCache) {
+        // The new ticket takes the kept one's place in the cache: nothing of the kept one is left to delete.
+        keptCombinedTicketRefused = false;
         NoteSlowWork(WORK_STORE_COMBINED_TICKET, Waiting::NONE);
+    }
     EnterServiceTicket(0);
 }
 
@@ -752,10 +818,11 @@ void Logon::FinishServiceLookup()
 {
     if (work.lookup == ticket_cache::Lookup::FRESH && useServiceCache) {
         AdoptServiceTicket(serviceGroup, serviceFallback);
+        serviceFromCache[serviceGroup] = true;
         FinishServiceTicket(true);
         return;
     }
-    hasServiceFallback = work.lookup != ticket_cache::Lookup::MISSING && allowCachedFallback;
+    hasServiceFallback = work.lookup == ticket_cache::Lookup::AGEING && allowCachedFallback;
     FetchServiceTicket();
 }
 
@@ -954,6 +1021,56 @@ const keys::AccountRecord &Logon::GetAccount(size_t port) const
     if (port >= PORT_COUNT || users[port].userId == 0)
         return EMPTY_PORT;
     return chainUsers[chainPositions[port]];
+}
+
+uint32_t Logon::GetIgnoredErrorCount() const
+{
+    return ignoredErrorCount;
+}
+
+int32_t Logon::GetIgnoredErrorCode() const
+{
+    return ignoredErrorCode;
+}
+
+std::span<const std::byte> Logon::GetIgnoredErrorText() const
+{
+    return std::span(ignoredErrorText).first(ignoredErrorTextBytes);
+}
+
+uint32_t Logon::GetLastRequestNonce() const
+{
+    return exchange.nonceCount > 0 ? exchange.nonces[exchange.nonceCount - 1] : 0;
+}
+
+uint32_t Logon::GetUnreadableErrorCount() const
+{
+    return unreadableErrorCount;
+}
+
+uint32_t Logon::GetClockSkewErrorCount() const
+{
+    return clockSkewErrorCount;
+}
+
+uint32_t Logon::GetClockCorrectionCount() const
+{
+    return clockCorrectionCount;
+}
+
+int64_t Logon::GetClockCorrectionSeconds() const
+{
+    return clockCorrectionSeconds;
+}
+
+bool Logon::WasServerTimeRefused() const
+{
+    return serverTimeRefused;
+}
+
+uint64_t Logon::GetMachineId() const
+{
+    return hasMachineAccount ? machineAccount.userId : 0;
 }
 
 const keys::TitleIdentity &Logon::GetTitleIdentity() const

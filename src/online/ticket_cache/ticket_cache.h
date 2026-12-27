@@ -110,6 +110,12 @@ inline constexpr size_t MAX_CACHE_FILE_BYTES = 98816;
 [[nodiscard]] Result DeleteCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file,
                                       std::span<const std::byte> entryKey);
 
+// Frees every entry, and the copy of the entry used last, as DeleteCacheEntry frees one: the entries' marks are set
+// free and the index's sectors signed again; the header (its next stamp too) and the records' sectors stay as they
+// are. *changed says whether anything was in use; a file with nothing in use is left as it is. file has passed
+// CheckCacheFile.
+[[nodiscard]] Result DeleteCacheEntries(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file, bool *changed);
+
 // --- Records
 
 inline constexpr size_t LOGON_TIME_INDEX_BYTES = 24;
@@ -259,6 +265,27 @@ enum class Lookup : uint8_t {
 [[nodiscard]] bool StoreServiceTicket(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<const keys::AccountKey> userKeys,
                                       const ServiceTicket &ticket);
 
+// Deletes the kept ticket with this key (MakeCombinedKey, MakeServiceKey) from its file, as a look-up deletes one that
+// has expired; the other entries stay. Nothing when the file is absent or no cache, or holds no such entry.
+void DeleteTicket(CacheStorage &storage, CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<const std::byte> entryKey);
+
+// What ClearTickets did.
+enum class ClearResult : uint8_t {
+    SUCCESS,        // no ticket is kept any more (none was, or the files that held some were written without them)
+    NOT_A_CACHE,    // a ticket file is damaged (CheckCacheFile): it was left as it is
+    OUT_OF_MEMORY,  // the heap has no room for a ticket file
+    WRITE_FAILED,   // the storage did not take a file written back
+};
+
+[[nodiscard]] const char *DescribeClearResult(ClearResult result);
+
+// Frees every kept ticket: the entries of the combined tickets' file and of the service tickets' file, whoever's and
+// whatever title's they are. Only those two files are read and written; the files of the other kinds (the sign-in
+// times, the friends and mute lists, the accepted invite) are not opened. A file that is not there (or has another
+// size, which the storage reads as not there) holds nothing to clear, and a file without entries in use is not
+// written. A damaged file is left as it is and named by the result; the other file is cleared all the same.
+[[nodiscard]] ClearResult ClearTickets(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey);
+
 // --- When users last signed in
 
 // Notes time (a FILETIME), one reading of the clock, as the moment each of these users last started a sign-in, in the
@@ -272,5 +299,13 @@ enum class Lookup : uint8_t {
 // When each of these users last started a sign-in, into times (as many as userIds): 0 for a user without an entry,
 // and for every user when the file is absent or no cache.
 void LookUpLogonTimes(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<const uint64_t> userIds, std::span<uint64_t> times);
+
+// --- A user removed from the console
+
+// Frees what the files found by a user's id keep for userId: its sign-in time, its friends list and its mute list.
+// The other users' entries stay, and so do the tickets (ClearTickets) and the accepted invite, which are not found by
+// one user. A file that is not there, or has no entry of the user, is not written. A damaged file is left as it is
+// and named by the result; the other files are cleared all the same.
+[[nodiscard]] ClearResult DeleteUserEntries(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, uint64_t userId);
 
 }  // namespace xodk::online::ticket_cache

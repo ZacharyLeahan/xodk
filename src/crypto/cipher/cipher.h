@@ -45,6 +45,21 @@ void xodk_cipher_rc4_destroy(xodk_cipher_rc4 *stream);
 // XORs input with the next size bytes of the key stream into output, which may be input.
 void xodk_cipher_rc4_process(xodk_cipher_rc4 *stream, const void *input, size_t size, void *output);
 
+// --- AES-256-GCM
+
+#define XODK_CIPHER_AES_256_KEY_BYTES 32
+#define XODK_CIPHER_GCM_NONCE_BYTES 12
+#define XODK_CIPHER_GCM_TAG_BYTES 16
+
+// Encrypts the size bytes of message under a key of 32 bytes and a nonce of 12 into output, which holds size + 16
+// bytes: the ciphertext, then the tag, which also covers additional_data (may be NULL with a size of 0).
+bool xodk_cipher_seal_aes_gcm(const void *key, const void *nonce, const void *additional_data, size_t additional_size, const void *message,
+                              size_t size, void *output);
+// Opens the sealed_size bytes xodk_cipher_seal_aes_gcm made into output, which holds sealed_size - 16 bytes. False,
+// with output zeroed, when the tag does not match.
+bool xodk_cipher_open_aes_gcm(const void *key, const void *nonce, const void *additional_data, size_t additional_size, const void *sealed,
+                              size_t sealed_size, void *output);
+
 #ifdef __cplusplus
 }
 #endif

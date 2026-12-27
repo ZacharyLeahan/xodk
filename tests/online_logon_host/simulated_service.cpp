@@ -195,6 +195,11 @@ void MemoryNetwork::Deliver(uint16_t localPort, const logon::Endpoint &from, std
 
 KerberosServers::KerberosServers(MemoryNetwork *network, uint64_t *clock) : network(network), clock(clock) {}
 
+uint64_t KerberosServers::GetClock() const
+{
+    return *clock;
+}
+
 kerberos::Key KerberosServers::MakeKey()
 {
     kerberos::Key key;
@@ -235,7 +240,7 @@ void KerberosServers::SendError(const Datagram &datagram, const kerberos::KDCReq
 {
     kerberos::KDCError error;
     error.code = code;
-    error.serverTime = *clock;
+    error.serverTime = errorTimeIsZero ? 0 : *clock;
     std::array<std::byte, sizeof(uint32_t)> text;
     WriteLittleEndian<uint32_t>(text, 0, trusted ? request.nonce : request.nonce + 1);
     error.text = text;
@@ -532,6 +537,8 @@ void Gateway::HandleExchange(const Datagram &datagram)
         silentExchanges--;
         return;
     }
+    if (checkTime && Distance(authenticator.clientTime, servers->GetClock()) > servers->allowedSkew)
+        return;
 
     // A repeat of the message that was answered gets the same answer: the association's keys stay.
     uint32_t switches = (corruptSubkey ? 1 : 0) | (corruptDescription ? 2 : 0) | static_cast<uint32_t>(cipherChoice) << 2 |

@@ -647,6 +647,167 @@ void TestCachedTickets()
 
 // --- Requests the service library refuses at once
 
+// --- Kept tickets the service can no longer open
+
+// The requests the Kerberos servers saw, as a line: A for the authentication server, M for the machine account
+// server, T for the ticket-granting server.
+std::string ListServers(const World &world)
+{
+    std::string line;
+    for (const simulated::SeenRequest &request : world.servers.seen) {
+        if (request.server.address == world.servers.machineAccountAddress)
+            line += 'M';
+        else
+            line += request.server.address == world.servers.ticketGrantingAddress ? 'T' : 'A';
+    }
+    return line;
+}
+
+// A console whose kept tickets look valid and the service cannot open any more: the gateway is silent to the kept
+// service ticket, and the ticket-granting server answers the kept combined ticket with an error. With "ticket
+// expired" the sign-in runs its first exchanges again and signs in by itself. With any other error it fails as the
+// service's own client library does, and deletes the kept tickets it used, so that the next sign-in starts from the
+// first exchange. A kept ticket past the middle of its life still serves when a new one cannot be fetched, a fresh
+// one never does; and a sign-in that nobody answered keeps its tickets.
+void TestRefusedKeptTickets()
+{
+    // "Ticket expired": the sign-in recovers by itself.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        {
+            logon::Logon first(world.GetInterfaces());
+            Check("the sign-in that fills the cache", SignIn(first, scenario), logon::Result::ESTABLISHED);
+            first.SignOut();
+            world.RunService();
+        }
+        world.Advance(Milliseconds(60000));
+        world.servers.seen.clear();
+        size_t exchanges = world.gateway.exchanges.size();
+        world.gateway.silentExchanges = 5;
+        world.servers.errorCode = kerberos::ERROR_TICKET_EXPIRED;
+        world.servers.errorCount = 1;
+        world.servers.errorFor = kerberos::MessageType::TGS_REQUEST;
+        Milliseconds started = world.now;
+        logon::Logon logon(world.GetInterfaces());
+        Check("kept tickets the service cannot open, and a ticket server that says expired", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        // The simulated service names its second gateway in the ticket of a second request.
+        Check("five key exchanges with the kept service ticket and one with the new",
+              world.gateway.exchanges.size() - exchanges == 5 && world.secondGateway.exchanges.size() == 1);
+        Check("the ticket request that was refused, the first exchanges again, a new ticket request", ListServers(world), "TAAAT");
+        Check("ten seconds late", (world.now - started).count() >= 10000 && (world.now - started).count() < 11500);
+        logon.SignOut();
+        world.RunService();
+        world.servers.seen.clear();
+        logon::Logon next(world.GetInterfaces());
+        Check("the next sign-in uses the new kept tickets", SignIn(next, scenario) == logon::Result::ESTABLISHED && world.servers.seen.empty());
+    }
+    // Another error: this sign-in fails, and the next one starts from the first exchange.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        {
+            logon::Logon first(world.GetInterfaces());
+            Check("the cache is filled", SignIn(first, scenario), logon::Result::ESTABLISHED);
+            first.SignOut();
+            world.RunService();
+        }
+        world.Advance(Milliseconds(60000));
+        world.servers.seen.clear();
+        size_t exchanges = world.gateway.exchanges.size();
+        world.gateway.silentExchanges = 5;
+        world.servers.errorCode = 29;
+        world.servers.errorCount = 1;
+        world.servers.errorFor = kerberos::MessageType::TGS_REQUEST;
+        Milliseconds started = world.now;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a ticket server with another error ends the sign-in", SignIn(logon, scenario), logon::Result::SERVICE_TICKET_FAILED);
+        Check("with its code, the detail code of a refused ticket request, and the service's code for no access",
+              std::to_string(logon.GetServerErrorCode()) + " " + Hex(logon.GetDetailCode()) + " " + Hex(logon.GetServiceCode()),
+              "29 0x8015190A 0x80151001");
+        Check("after one round of key exchanges and one ticket request", world.gateway.exchanges.size() - exchanges == 5 && ListServers(world) == "T");
+        Check("at ten seconds, with no second round", (world.now - started).count() >= 10000 && (world.now - started).count() < 11500);
+        world.servers.seen.clear();
+        started = world.now;
+        logon::Logon next(world.GetInterfaces());
+        Check("the next sign-in is established", SignIn(next, scenario), logon::Result::ESTABLISHED);
+        Check("from the first exchange: the kept tickets it would have used are gone", ListServers(world), "AAAT");
+        Check("at once", (world.now - started).count() < 2000);
+        next.SignOut();
+        world.RunService();
+        world.servers.seen.clear();
+        logon::Logon third(world.GetInterfaces());
+        Check("and the one after it uses the new kept tickets", SignIn(third, scenario) == logon::Result::ESTABLISHED && world.servers.seen.empty());
+    }
+    // A kept service ticket past the middle of its life beside a fresh combined ticket: it serves when the ticket
+    // request fails, the gateway is silent to it both times, and the sign-in fails as a gateway that cannot be
+    // reached; then both kept tickets are gone.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        {
+            logon::Logon first(world.GetInterfaces());
+            Check("the cache is filled once more", SignIn(first, scenario), logon::Result::ESTABLISHED);
+            first.SignOut();
+            world.RunService();
+        }
+        // Past the middle the combined ticket is renewed; the ticket-granting server is silent, so the service ticket stays.
+        world.Advance(Milliseconds(13 * 3600 * 1000));
+        world.servers.silentRequests = 0;
+        world.servers.errorCode = 60;
+        world.servers.errorCount = 1000;
+        world.servers.errorFor = kerberos::MessageType::TGS_REQUEST;
+        {
+            logon::Logon renewing(world.GetInterfaces());
+            Check("a sign-in that renews the combined ticket alone", SignIn(renewing, scenario), logon::Result::ESTABLISHED);
+            renewing.SignOut();
+            world.RunService();
+        }
+        world.Advance(Milliseconds(60000));
+        world.servers.seen.clear();
+        size_t exchanges = world.gateway.exchanges.size();
+        world.gateway.silentExchanges = 1000;
+        Milliseconds started = world.now;
+        logon::Logon logon(world.GetInterfaces());
+        Check("an old service ticket the gateway does not answer", SignIn(logon, scenario), logon::Result::GATEWAY_UNREACHABLE);
+        Check("a ticket request before each of the two rounds of key exchanges", ListServers(world) == "TT" &&
+                                                                                     world.gateway.exchanges.size() - exchanges == 10);
+        Check("its detail code, at twenty seconds", Hex(logon.GetDetailCode()) == "0x8015190E" && (world.now - started).count() >= 20000 &&
+                                                        (world.now - started).count() < 21500);
+        world.gateway.silentExchanges = 0;
+        world.servers.errorCount = 0;
+        world.servers.seen.clear();
+        logon::Logon next(world.GetInterfaces());
+        Check("the next sign-in is established from the first exchange", SignIn(next, scenario) == logon::Result::ESTABLISHED &&
+                                                                             ListServers(world) == "AAAT");
+    }
+    // Nobody answers: the network may be down, and the kept tickets stay.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        {
+            logon::Logon first(world.GetInterfaces());
+            Check("the cache is filled a last time", SignIn(first, scenario), logon::Result::ESTABLISHED);
+            first.SignOut();
+            world.RunService();
+        }
+        world.Advance(Milliseconds(60000));
+        world.servers.seen.clear();
+        world.gateway.silent = true;
+        world.servers.silent = true;
+        Milliseconds started = world.now;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a sign-in nobody answers", SignIn(logon, scenario), logon::Result::SERVICE_TICKET_TIMED_OUT);
+        Check("after five key exchanges and six ticket requests, at 22 seconds",
+              logon.GetKerberosDatagramCount() == 6 && (world.now - started).count() >= 22000 && (world.now - started).count() < 23500);
+        world.gateway.silent = false;
+        world.servers.silent = false;
+        world.servers.seen.clear();
+        logon::Logon next(world.GetInterfaces());
+        Check("the next sign-in still has its kept tickets", SignIn(next, scenario) == logon::Result::ESTABLISHED && world.servers.seen.empty());
+    }
+}
+
 void TestRequests()
 {
     Scenario scenario;
@@ -738,17 +899,19 @@ void TestMachineAccount()
         Check("the requests are four seconds apart", spaced);
         Check("each has a nonce of its own", std::adjacent_find(nonces.begin(), nonces.end()) == nonces.end());
     }
-    // The service refuses the console.
-    {
+    // The service does not know the console or refuses its keys: services answer an unknown console with any of
+    // "client unknown", "pre-authentication failed" and "client revoked", and all three end the sign-in alike.
+    for (int32_t code : {kerberos::ERROR_CLIENT_UNKNOWN, kerberos::ERROR_PREAUTHENTICATION_FAILED, kerberos::ERROR_CLIENT_REVOKED}) {
         Scenario scenario(false);
         World &world = scenario.world;
-        world.servers.errorCode = kerberos::ERROR_PREAUTHENTICATION_FAILED;
+        world.servers.errorCode = code;
         world.servers.errorCount = 1;
         logon::Logon logon(world.GetInterfaces());
-        Check("a console the service refuses", SignIn(logon, scenario), logon::Result::MACHINE_REFUSED);
-        Check("its detail code", Hex(logon.GetDetailCode()), "0x80151905");
-        Check("the server's error code", logon.GetServerErrorCode(), 24);
-        Check("one request was enough", world.servers.seen.size(), 1);
+        std::string name = "error " + std::to_string(code) + " from the machine account server";
+        Check(name + ": the console is not known", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
+        Check(name + ": its detail code", Hex(logon.GetDetailCode()), "0x80151905");
+        Check(name + ": the server's error code is kept", logon.GetServerErrorCode(), static_cast<uint64_t>(code));
+        Check(name + ": one request was enough", world.servers.seen.size(), 1);
     }
     {
         Scenario scenario(false);
@@ -817,6 +980,85 @@ void TestMachineAccount()
         logon::Logon logon(world.GetInterfaces());
         Check("a new machine account that is refused too", SignIn(logon, scenario), logon::Result::AUTHENTICATION_FAILED);
         Check("its detail code", Hex(logon.GetDetailCode()), "0x80151908");
+    }
+    // A console the service does not know, which holds a machine account of another service: the stored account is
+    // refused, the machine account server refuses the console too, and the sign-in ends at once with a result of its
+    // own. No request is repeated and none waits for its time-out.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        keys::AccountRecord foreign = MakeMachineAccount();
+        foreign.userId = 0xFA00000000000077;
+        foreign.gamertag = MakeText<keys::GAMERTAG_BYTES>("SN.FOREIGN");
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.principals.erase(SERIAL_NUMBER);
+        logon::Logon logon(world.GetInterfaces());
+        const std::array<uint32_t, 1> wanted = {logon::SERVICE_ACCOUNTS};
+        logon::Request request;
+        request.serviceIds = wanted;
+        Milliseconds started = world.now;
+        Check("a console the service does not know", SignIn(logon, scenario, request), logon::Result::MACHINE_UNKNOWN);
+        Check("its detail code and the server's error code", Hex(logon.GetDetailCode()) + " " + std::to_string(logon.GetServerErrorCode()),
+              "0x80151905 6");
+        std::string order;
+        for (const simulated::SeenRequest &seen : world.servers.seen)
+            order += seen.clientName + (seen.server.address == world.servers.machineAccountAddress ? "(new) " : " ");
+        Check("the stored account's request, then one for a new account", order, "SN.FOREIGN@xbox.com 123456789012(new) ");
+        Check("in less than a second", (world.now - started).count() < 1000);
+        Check("and nothing follows", Pump(logon, world, Milliseconds(30000), true) == logon::Result::MACHINE_UNKNOWN && world.servers.seen.size() == 2);
+    }
+    // A console with a hard-disk key of zeros, as an unlocked disk has, a serial number and an online key: it asks for
+    // its machine account with its own serial number and its online key unwrapped under the zero key, stores the
+    // account under that key and signs in.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        world.console.identity.hardDiskKey = keys::ConsoleKey{};
+        world.console.identity.storedOnlineKey = keys::UnwrapOnlineKey(ONLINE_KEY, keys::ConsoleKey{});
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console with a hard-disk key of zeros signs in", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        Check("it asked for its account under its serial number", !world.servers.seen.empty() && world.servers.seen[0].clientName == SERIAL_NUMBER &&
+                                                                      world.servers.seen[0].server.address == world.servers.machineAccountAddress);
+        keys::AccountRecord stored;
+        Check("the account is stored under the zero key",
+              keys::LoadMachineAccount(world.console, "", keys::ConsoleKey{}, &stored) == keys::Result::SUCCESS &&
+                  stored.userId == world.servers.newAccount.userId && stored.key == world.servers.newAccount.key);
+        logon.SignOut();
+        logon::Logon again(world.GetInterfaces());
+        Check("and serves the next sign-in", SignIn(again, scenario) == logon::Result::ESTABLISHED &&
+                                                 world.servers.seen.back().server.address != world.servers.machineAccountAddress);
+    }
+    // The same console without a stored account: one request.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        world.servers.principals.erase(SERIAL_NUMBER);
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console without an account that the service does not know", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
+        Check("one request was enough", world.servers.seen.size(), 1);
+    }
+    // Another error of the machine account server ends the sign-in at once too, with its code.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        world.servers.errorCode = 29;
+        world.servers.errorCount = 1;
+        logon::Logon logon(world.GetInterfaces());
+        Milliseconds started = world.now;
+        Check("a machine account server with a fault of its own", SignIn(logon, scenario), logon::Result::MACHINE_ACCOUNT_FAILED);
+        Check("its code, after one request and at once",
+              logon.GetServerErrorCode() == 29 && world.servers.seen.size() == 1 && (world.now - started).count() < 1000);
+    }
+    // An error that does not name the request's nonce is counted and not acted on: the request goes on to its time-out.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        world.servers.errorCode = kerberos::ERROR_CLIENT_UNKNOWN;
+        world.servers.errorCount = 1000;
+        world.servers.errorTrusted = false;
+        logon::Logon logon(world.GetInterfaces());
+        Check("errors that name no request", SignIn(logon, scenario), logon::Result::MACHINE_ACCOUNT_TIMED_OUT);
+        Check("are counted with their code", logon.GetIgnoredErrorCount() == 6 && logon.GetIgnoredErrorCode() == 6 && logon.GetServerErrorCode() == 0);
     }
     // A console that cannot store the new account.
     {
@@ -917,6 +1159,47 @@ void TestServerErrors()
         Check("the request was sent again at once", world.servers.seen.size() == 5 && world.servers.seen[1].clientName == world.servers.seen[0].clientName &&
                                                         (world.now - started).count() < 2000);
         Check("with a new nonce", world.servers.seen[0].nonce != world.servers.seen[1].nonce);
+        Check("one clock-skew error, the clock corrected, an hour behind",
+              logon.GetClockSkewErrorCount() == 1 && logon.GetClockCorrectionCount() == 1 && !logon.WasServerTimeRefused() &&
+                  logon.GetClockCorrectionSeconds() <= -3599 && logon.GetClockCorrectionSeconds() >= -3601);
+    }
+    // A console two days ahead and without a machine account: the machine account server corrects the clock.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        world.environment.systemTime = START_TIME + 48 * FILETIME_PER_HOUR;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a first sign-in with a clock two days ahead", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        Check("the machine account request was sent twice",
+              world.servers.seen.size() >= 2 && world.servers.seen[0].server.address == world.servers.machineAccountAddress &&
+                  world.servers.seen[1].server.address == world.servers.machineAccountAddress);
+        Check("the clock was set once, by two days", world.environment.timesSet == 1 && logon.GetClockSkewErrorCount() == 1 &&
+                                                         logon.GetClockCorrectionCount() == 1 && logon.GetClockCorrectionSeconds() >= 48 * 3600 - 1 &&
+                                                         logon.GetClockCorrectionSeconds() <= 48 * 3600 + 1);
+    }
+    // A machine account server that never agrees with the clock.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        world.servers.errorCode = kerberos::ERROR_CLOCK_SKEW;
+        world.servers.errorCount = 100;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a machine account server that keeps refusing the time", SignIn(logon, scenario), logon::Result::CLOCK_SKEW);
+        Check("after the request and two resends", world.servers.seen.size() == 3 && logon.GetClockSkewErrorCount() == 3);
+        Check("its detail code", Hex(logon.GetDetailCode()), "0x80151914");
+    }
+    // A server whose error carries no time: the clock stays, and the sign-in ends at once.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.environment.systemTime = START_TIME - FILETIME_PER_HOUR;
+        world.servers.errorTimeIsZero = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a clock-skew error with a time of zero", SignIn(logon, scenario), logon::Result::CLOCK_SKEW);
+        Check("does not set the clock", world.environment.timesSet == 0 && world.environment.systemTime < START_TIME - FILETIME_PER_HOUR / 2);
+        Check("and is told apart", logon.WasServerTimeRefused() && logon.GetClockCorrectionCount() == 0 && logon.GetClockSkewErrorCount() == 1 &&
+                                       logon.GetClockCorrectionSeconds() == 0 && logon.GetServerErrorCode() == 37);
+        Check("one request was enough", world.servers.seen.size(), 1);
     }
     // A server that never agrees with the clock: two resends at once, then the sign-in fails.
     {
@@ -926,10 +1209,12 @@ void TestServerErrors()
         world.servers.errorCount = 100;
         logon::Logon logon(world.GetInterfaces());
         Milliseconds started = world.now;
-        Check("a server that keeps refusing the time", SignIn(logon, scenario), logon::Result::AUTHENTICATION_FAILED);
+        Check("a server that keeps refusing the time", SignIn(logon, scenario), logon::Result::CLOCK_SKEW);
         Check("after the request and two resends", world.servers.seen.size(), 3);
         Check("without waiting", (world.now - started).count() < 1000);
         Check("the server's error code", logon.GetServerErrorCode(), 37);
+        Check("its detail code", Hex(logon.GetDetailCode()), "0x80151908");
+        Check("three clock-skew errors", logon.GetClockSkewErrorCount(), 3);
     }
     // "Pre-authentication required" hands out bytes that the next request echoes; it does not touch the clock.
     {
@@ -967,6 +1252,58 @@ void TestServerErrors()
         logon::Logon logon(world.GetInterfaces());
         Check("clock skew from the ticket-granting server", SignIn(logon, scenario), logon::Result::ESTABLISHED);
         Check("sets the clock and has the request sent again", world.environment.timesSet == 1 && world.servers.ticketGrantingRequests == 2);
+    }
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.errorCode = kerberos::ERROR_CLOCK_SKEW;
+        world.servers.errorCount = 100;
+        world.servers.errorFor = kerberos::MessageType::TGS_REQUEST;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a ticket-granting server that keeps refusing the time", SignIn(logon, scenario), logon::Result::CLOCK_SKEW);
+        Check("after the request and two resends", world.servers.ticketGrantingRequests == 3 && logon.GetClockSkewErrorCount() == 3);
+        Check("its detail code", Hex(logon.GetDetailCode()), "0x8015190A");
+    }
+    // Kept tickets and a clock that went wrong since: no Kerberos server is asked, so the gateway, which checks the
+    // time of the key exchange, stays silent; the retry asks the ticket-granting server, whose error sets the clock,
+    // and the second key exchange carries the right time.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        {
+            logon::Logon first(world.GetInterfaces());
+            Check("the sign-in that fills the cache", SignIn(first, scenario), logon::Result::ESTABLISHED);
+            first.SignOut();
+            world.RunService();
+        }
+        world.Advance(Milliseconds(60000));
+        world.environment.systemTime += FILETIME_PER_HOUR;
+        world.servers.seen.clear();
+        world.gateway.checkTime = true;
+        world.secondGateway.checkTime = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("kept tickets and a clock an hour ahead", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        Check("the ticket-granting server was asked twice and nothing else", ListServers(world), "TT");
+        Check("the clock was corrected by an hour", world.environment.timesSet == 1 && logon.GetClockCorrectionCount() == 1 &&
+                                                        logon.GetClockSkewErrorCount() == 1 && logon.GetClockCorrectionSeconds() >= 3599 &&
+                                                        logon.GetClockCorrectionSeconds() <= 3601);
+    }
+    // The same with a clock so far ahead that the kept tickets have expired by it: the first exchange corrects it.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        {
+            logon::Logon first(world.GetInterfaces());
+            Check("the sign-in that fills the cache", SignIn(first, scenario), logon::Result::ESTABLISHED);
+            first.SignOut();
+            world.RunService();
+        }
+        world.environment.systemTime += 72 * FILETIME_PER_HOUR;
+        world.gateway.checkTime = true;
+        world.secondGateway.checkTime = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("kept tickets and a clock three days ahead", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        Check("the clock was corrected", world.environment.timesSet >= 1 && logon.GetClockCorrectionCount() == 1);
     }
     {
         Scenario scenario;
@@ -1032,7 +1369,7 @@ void TestServiceTickets()
         logon::ServiceInfo matchmaking = logon.GetService(logon::SERVICE_MATCHMAKING);
         Check("a service granted by the second reply, behind another gateway",
               matchmaking.state == logon::ServiceState::GRANTED && matchmaking.port == 4006 &&
-                  matchmaking.gatewayAddress == world.servers.secondGatewayAddress && !matchmaking.reachable);
+                  matchmaking.gatewayAddress == world.servers.secondGatewayAddress && matchmaking.reachable);
         logon::ServiceInfo refused = logon.GetService(logon::SERVICE_STRING);
         Check("a refused service", refused.state == logon::ServiceState::REFUSED && Hex(refused.code) == "0x80151101" && !refused.reachable);
         logon::ServiceInfo missing = logon.GetService(logon::SERVICE_STORAGE);
@@ -1717,6 +2054,177 @@ void TestHandedDatagrams()
 
 // --- The NAT type
 
+// --- Associations of the services' own
+
+void Check(const std::string &name, logon::ServiceLink got, logon::ServiceLink wanted)
+{
+    Check(name, logon::DescribeServiceLink(got), logon::DescribeServiceLink(wanted));
+}
+
+// A packet of five bytes for a service's port, as a title's datagram travels.
+gateway::PacketContent MakeServiceDatagram(uint16_t destinationPort, std::span<const std::byte> payload)
+{
+    gateway::PacketContent content;
+    content.transport = gateway::Transport::UDP;
+    content.sourcePort = 1000;
+    content.destinationPort = destinationPort;
+    content.data = payload;
+    return content;
+}
+
+// A sign-in without users that names one service is established without a word to a gateway. The first packet to the
+// service starts a key exchange under the service's ticket, as an association that is not the sign-in's and has no
+// users, and goes out first when the response has come. The association pulses, is lost without ending the sign-in,
+// and is started again when asked. A service of a second ticket gets such an association beside the sign-in's own.
+void TestServiceLinks()
+{
+    const std::array<std::byte, 5> payload = {std::byte{'h'}, std::byte{'e'}, std::byte{'l'}, std::byte{'l'}, std::byte{'o'}};
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.serviceRules[logon::SERVICE_ACCOUNTS] = simulated::ServiceRule{.port = 105};
+        logon::Logon logon(world.GetInterfaces());
+        RecordingHandler handler;
+        logon.SetPacketHandler(&handler);
+        const std::array<uint32_t, 1> wanted = {logon::SERVICE_ACCOUNTS};
+        logon::Request request;
+        request.serviceIds = wanted;
+        Check("a sign-in of the console alone is established", SignIn(logon, scenario, request), logon::Result::ESTABLISHED);
+        Check("it asked for the one service and named no user", ListServices(world.servers.seen.back().services) == "5" &&
+                                                                    world.servers.seen.back().services.userIds == std::array<uint64_t, kerberos::MAX_USERS>{});
+        Check("under the service's name", world.servers.seen.back().serviceName, "sg/S5");
+        Check("without an association of its own", !logon.HasAssociation());
+        Check("and without a datagram to a gateway", CountDatagramsTo(world, gateway::GATEWAY_PORT), 0);
+        logon::ServiceInfo accounts = logon.GetService(logon::SERVICE_ACCOUNTS);
+        Check("the service is granted at its port and can be reached", accounts.state == logon::ServiceState::GRANTED && accounts.port == 105 &&
+                                                                           accounts.reachable);
+        Check("on an association that is idle", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::IDLE);
+        Check("a service that was not asked for has none", logon.GetServiceLink(logon::SERVICE_PRESENCE), logon::ServiceLink::NONE);
+        Check("the console's id is the machine account's", logon.GetMachineId() == MakeMachineAccount().userId);
+        Check("the idle sign-in stands", Pump(logon, world, Milliseconds(40000), true), logon::Result::ESTABLISHED);
+        Check("and still sent no gateway anything", CountDatagramsTo(world, gateway::GATEWAY_PORT) == 0 && logon.GetServiceExchangeCount() == 0);
+
+        // The first packet.
+        Check("the first packet to the service is taken", logon.SendServicePacket(logon::SERVICE_ACCOUNTS, MakeServiceDatagram(105, payload)),
+              gateway::Result::SUCCESS);
+        Check("and starts the key exchange", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::CONNECTING);
+        static_cast<void>(Pump(logon, world, Milliseconds(500), true));
+        Check("one initiator message reached the service's gateway", world.gateway.exchanges.size() == 1 && logon.GetServiceExchangeCount() == 1);
+        const gateway::InitiatorFields exchanged = world.gateway.exchanges[0].fields;
+        Check("as an association that is not the sign-in's", !exchanged.logonGateway);
+        Check("with four empty user slots", exchanged.userSlots == gateway::UserSlots{});
+        Check("under the first index slot of the services", exchanged.initiatorIndex[0] == std::byte{0} &&
+                                                                exchanged.initiatorIndex[3] == std::byte{logon::FIRST_SERVICE_INDEX_SLOT});
+        Check("the association is established", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::ESTABLISHED);
+        Check("the packet that waited went out first, and no pulse before it",
+              !world.gateway.packets.empty() && world.gateway.packets[0].transport == gateway::Transport::UDP &&
+                  world.gateway.packets[0].sequenceNumber == 1 && std::ranges::equal(world.gateway.packets[0].data, payload));
+        Check("its answer reaches the packet handler", handler.count == 1 && handler.lastTransport == gateway::Transport::UDP &&
+                                                           handler.lastSourcePort == 105 && std::ranges::equal(handler.lastData, payload));
+        Check("the sign-in still has no association of its own", !logon.HasAssociation() && logon.GetResult() == logon::Result::ESTABLISHED);
+
+        // Pulses that acknowledge nothing, whose replies are not a title's packets.
+        static_cast<void>(Pump(logon, world, Milliseconds(11000), true));
+        Check("a pulse for each period in which nothing was sent", CountMessages(world.gateway, gateway::MESSAGE_PRESENCE_PULSE), 2);
+        Check("each acknowledges nothing and carries no state", world.gateway.packets.back().data.size() == 8 &&
+                                                                    ReadLittleEndian<uint32_t>(world.gateway.packets.back().data, 4) == 0);
+        Check("the pulse replies stay with the sign-in", handler.count, 1);
+        Check("the association outlives the loss time-out while the gateway answers",
+              Pump(logon, world, Milliseconds(20000), true) == logon::Result::ESTABLISHED &&
+                  logon.GetServiceLink(logon::SERVICE_ACCOUNTS) == logon::ServiceLink::ESTABLISHED);
+
+        // A gateway that falls silent loses the association, not the sign-in.
+        world.gateway.answerPulses = false;
+        Check("the sign-in stands when the gateway falls silent", Pump(logon, world, Milliseconds(17000), true), logon::Result::ESTABLISHED);
+        Check("the association is lost", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::LOST);
+        Check("the gateway was told", world.gateway.packets.back().messageType == gateway::MESSAGE_DELETE);
+        Check("the service still counts as reachable", logon.GetService(logon::SERVICE_ACCOUNTS).reachable);
+        Check("a packet for a lost association is refused", logon.SendServicePacket(logon::SERVICE_ACCOUNTS, MakeServiceDatagram(105, payload)),
+              gateway::Result::INVALID_PARAMETER);
+        size_t sent = world.network.history.size();
+        static_cast<void>(Pump(logon, world, Milliseconds(10000), true));
+        Check("and a lost association sends nothing by itself", world.network.history.size() == sent && logon.GetServiceExchangeCount() == 1);
+
+        // Started again.
+        world.gateway.answerPulses = true;
+        logon.ConnectService(logon::SERVICE_ACCOUNTS);
+        Check("asked for again it is idle", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::IDLE);
+        Check("the next packet is taken", logon.SendServicePacket(logon::SERVICE_ACCOUNTS, MakeServiceDatagram(105, payload)), gateway::Result::SUCCESS);
+        std::array<std::byte, 200> large{};
+        Check("a larger packet meanwhile is dropped like a lost one", logon.SendServicePacket(logon::SERVICE_ACCOUNTS, MakeServiceDatagram(105, large)),
+              gateway::Result::SUCCESS);
+        static_cast<void>(Pump(logon, world, Milliseconds(500), true));
+        Check("a second exchange, with a new nonce and a new index", world.gateway.exchanges.size() == 2 &&
+                                                                         world.gateway.exchanges[1].fields.initiatorNonce != exchanged.initiatorNonce &&
+                                                                         world.gateway.exchanges[1].fields.initiatorIndex != exchanged.initiatorIndex);
+        Check("establishes it again", logon.GetServiceLink(logon::SERVICE_ACCOUNTS) == logon::ServiceLink::ESTABLISHED && handler.count == 2);
+
+        // The gateway drops it.
+        world.gateway.SendDelete(gateway::DELETE_REASON_CLOSED);
+        Check("the sign-in stands when the gateway deletes the association", Pump(logon, world, Milliseconds(500), true), logon::Result::ESTABLISHED);
+        Check("which is lost", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::LOST);
+
+        // A gateway that does not answer the exchange.
+        world.gateway.silentExchanges = 1000;
+        logon.ConnectService(logon::SERVICE_ACCOUNTS);
+        size_t exchanges = world.gateway.exchanges.size();
+        Check("a packet starts a third exchange", logon.SendServicePacket(logon::SERVICE_ACCOUNTS, MakeServiceDatagram(105, payload)),
+              gateway::Result::SUCCESS);
+        static_cast<void>(Pump(logon, world, Milliseconds(9500), true));
+        Check("five initiator messages two seconds apart", world.gateway.exchanges.size() - exchanges == 5 &&
+                                                               logon.GetServiceLink(logon::SERVICE_ACCOUNTS) == logon::ServiceLink::CONNECTING);
+        Check("the sign-in stands", Pump(logon, world, Milliseconds(1000), true), logon::Result::ESTABLISHED);
+        Check("and the association is lost ten seconds after the first", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::LOST);
+        Check("with no sixth message", world.gateway.exchanges.size() - exchanges, 5);
+
+        // Signing out ends an established association with a delete message.
+        world.gateway.silentExchanges = 0;
+        logon.ConnectService(logon::SERVICE_ACCOUNTS);
+        static_cast<void>(logon.SendServicePacket(logon::SERVICE_ACCOUNTS, MakeServiceDatagram(105, payload)));
+        static_cast<void>(Pump(logon, world, Milliseconds(500), true));
+        Check("established once more", logon.GetServiceLink(logon::SERVICE_ACCOUNTS), logon::ServiceLink::ESTABLISHED);
+        logon.SignOut();
+        world.RunService();
+        Check("signing out tells the service's gateway", world.gateway.packets.back().messageType == gateway::MESSAGE_DELETE &&
+                                                             world.gateway.packets.back().deleteReason == 0 && !world.gateway.hasAssociation);
+        Check("and the service cannot be reached", logon.GetServiceLink(logon::SERVICE_ACCOUNTS) == logon::ServiceLink::NONE &&
+                                                       !logon.GetService(logon::SERVICE_ACCOUNTS).reachable);
+    }
+    // A service of a second ticket, beside the sign-in's own association.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.serviceRules[logon::SERVICE_MATCHMAKING] = simulated::ServiceRule{.port = 4006, .askAgainFirst = true};
+        world.servers.serviceRules[logon::SERVICE_NAT_DETECTION] = simulated::ServiceRule{.port = 4020, .askAgainFirst = true};
+        logon::Logon logon(world.GetInterfaces());
+        RecordingHandler handler;
+        logon.SetPacketHandler(&handler);
+        Check("a sign-in with users and a second ticket", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        // The NAT type's decision, which runs with the same gateway, is over first.
+        static_cast<void>(Pump(logon, world, Milliseconds(15000), true));
+        Check("the presence service travels on the sign-in's association", logon.GetServiceLink(logon::SERVICE_PRESENCE), logon::ServiceLink::SIGN_IN);
+        Check("the second ticket's service has an idle one of its own", logon.GetServiceLink(logon::SERVICE_MATCHMAKING), logon::ServiceLink::IDLE);
+        size_t exchanges = world.secondGateway.exchanges.size();
+        int handled = handler.count;
+        Check("a packet to it is taken", logon.SendServicePacket(logon::SERVICE_MATCHMAKING, MakeServiceDatagram(4006, payload)), gateway::Result::SUCCESS);
+        static_cast<void>(Pump(logon, world, Milliseconds(500), true));
+        Check("the exchange goes to the second gateway", world.secondGateway.exchanges.size(), exchanges + 1);
+        Check("as an association that is not the sign-in's, with the sign-in's users, under the second ticket's index slot",
+              !world.secondGateway.exchanges.back().fields.logonGateway &&
+                  world.secondGateway.exchanges.back().fields.userSlots == world.gateway.exchanges[0].fields.userSlots &&
+                  world.secondGateway.exchanges.back().fields.initiatorIndex[3] == std::byte{logon::FIRST_SERVICE_INDEX_SLOT + 1});
+        Check("and the packet's answer comes back", logon.GetServiceLink(logon::SERVICE_MATCHMAKING) == logon::ServiceLink::ESTABLISHED &&
+                                                        handler.lastTransport == gateway::Transport::UDP && handler.lastSourcePort == 4006 &&
+                                                        handler.count > handled);
+        Check("a packet to the presence service goes on the sign-in's association",
+              logon.SendServicePacket(logon::SERVICE_PRESENCE, MakeServiceDatagram(3001, payload)) == gateway::Result::SUCCESS &&
+                  logon.GetSentPacketCount() > 1);
+        world.secondGateway.silent = true;
+        Check("the sign-in stands when the second gateway falls silent", Pump(logon, world, Milliseconds(17000), true), logon::Result::ESTABLISHED);
+        Check("and only that association is lost", logon.GetServiceLink(logon::SERVICE_MATCHMAKING) == logon::ServiceLink::LOST && logon.HasAssociation());
+    }
+}
+
 // A console behind a NAT whose NAT detection service is behind the service's second gateway.
 struct DetectionScenario : Scenario {
     DetectionScenario()
@@ -1948,6 +2456,7 @@ int main()
     TestLogonTimes();
     TestDeferredWork();
     TestCachedTickets();
+    TestRefusedKeptTickets();
     TestRequests();
     TestMachineAccount();
     TestAuthentication();
@@ -1956,6 +2465,7 @@ int main()
     TestNameLookups();
     TestGatewayExchange();
     TestAssociation();
+    TestServiceLinks();
     TestDatagramHandler();
     TestServiceHooks();
     TestPresenceEnds();

@@ -3,8 +3,10 @@
 
 // The older ciphers that protocols and file formats of the console's time name: DES and triple DES (FIPS 46-3) over
 // whole blocks, in ECB or CBC mode, and the RC4 stream cipher. All three are broken or weak by today's measure: use
-// them where a protocol or a format names them, and TLS (<xodk/network/tls.hpp>) for anything new. Mbed TLS's DES
-// inside, its names private. The C API is <xodk/crypto/cipher.h>.
+// them where a protocol or a format names them, and TLS (<xodk/network/tls.hpp>) for anything new. And one cipher of
+// today for a message sealed for one receiver: AES-256 in Galois/Counter Mode (NIST SP 800-38D), which encrypts a
+// message and proves that it was not changed. Mbed TLS's DES and AES inside, its names private. The C API is
+// <xodk/crypto/cipher.h>.
 //
 //     std::array<std::byte, 24> key = ...;
 //     std::array<std::byte, 8> start = ...;
@@ -65,5 +67,24 @@ private:
     uint8_t first = 0;
     uint8_t second = 0;
 };
+
+// --- AES-256-GCM
+
+inline constexpr size_t AES_256_KEY_BYTES = 32;
+inline constexpr size_t GCM_NONCE_BYTES = 12;
+inline constexpr size_t GCM_TAG_BYTES = 16;
+
+// Encrypts message under key and nonce into output, the ciphertext followed by the 16-byte tag, which also covers
+// additionalData (not encrypted, not part of output; may be empty). A nonce is used once under a key: with a random
+// key for each message any nonce does. False, with output untouched, when output is not exactly message.size() +
+// GCM_TAG_BYTES long.
+[[nodiscard]] bool SealAESGCM(std::span<const std::byte, AES_256_KEY_BYTES> key, std::span<const std::byte, GCM_NONCE_BYTES> nonce,
+                              std::span<const std::byte> additionalData, std::span<const std::byte> message, std::span<std::byte> output);
+
+// Opens what SealAESGCM made with the same key, nonce and additional data into output, which is exactly sealed.size()
+// - GCM_TAG_BYTES long. False, with output zeroed, when a size is wrong or the tag does not match: the message was
+// changed, or the key is another.
+[[nodiscard]] bool OpenAESGCM(std::span<const std::byte, AES_256_KEY_BYTES> key, std::span<const std::byte, GCM_NONCE_BYTES> nonce,
+                              std::span<const std::byte> additionalData, std::span<const std::byte> sealed, std::span<std::byte> output);
 
 }  // namespace xodk::crypto::cipher

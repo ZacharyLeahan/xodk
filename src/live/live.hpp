@@ -52,7 +52,7 @@ enum class Result : uint8_t {
     SERVICE_NOT_GRANTED,   // the sign-in did not ask for the service, or the users may not use it
     SERVICE_FAILED,        // the service answered with a failure of its own: GetServiceCode has it
     THROTTLED,             // the service asked for this kind of request to wait
-    TIMED_OUT,             // a request got no answer in 30 seconds
+    TIMED_OUT,             // a request got no answer in 30 seconds (a profile request: 180)
     TOO_LARGE,             // the request does not fit one message, or a buffer is too small for its reply
     NOT_REGISTERED,        // the session's key is not registered
     ALREADY_REGISTERED,
@@ -61,11 +61,25 @@ enum class Result : uint8_t {
     FAILED,                // anything else
     NOT_IN_LIST,           // the user named is not in the friends list
     ALREADY_IN_LIST,       // the user named is a friend already
+    NO_FREE_SLOT,          // the hard disk has no account slot left for another profile
+    STORAGE_FAILED,        // a profile request: the service made or returned the account, and the console did not store it
+    CANCELLED,             // the request was cancelled by the title
+    INVALID_REPLY,         // the service's reply was not understood: no code of the service's, and nothing was taken from it
+    CONSOLE_NOT_REGISTERED,  // the service does not know this console or refused its keys
+    CONSOLE_KEYS_REFUSED,    // a console registration: the service knows this console's serial number with other keys
+    KEY_REFUSED,             // a console registration: the service does not take the registration or recovery key given
+    FIELD_REFUSED,           // a request to a service's registration interface: the service refused a field of the request
+    NO_CONSOLE_CREDENTIALS,  // a console registration: a console its kernel reports as a development kit, or one without
+                             // a serial number of 12 digits or an online key, has nothing of its own to register
+    CLOCK_SKEW,              // the service refuses the console's date and time, and setting the clock from the service's
+                             // answer did not help or its time was not usable: GetDiagnostics has the figures
 };
 
 [[nodiscard]] const char *DescribeResult(Result result);
 
-// The service's own 32-bit code of the request that failed last with SERVICE_FAILED, for a log or a support screen.
+// The service's own 32-bit code of what failed last with SERVICE_FAILED, the sign-in or a session, friends or
+// leaderboard request on it, for a log or a support screen; 0 from the start of each sign-in until one does. A
+// profile request's code is not this one: GetProfileServiceCode (profiles.hpp) has it.
 [[nodiscard]] uint32_t GetServiceCode();
 
 // --- Users
@@ -89,6 +103,38 @@ struct StoredUser {
 // that gets under way counts, whatever becomes of the sign-in. Returns how many. Reads the disk: call it once, not
 // each frame.
 [[nodiscard]] size_t GetStoredUsers(std::span<StoredUser> users);
+
+inline constexpr size_t DOMAIN_BYTES = 20;  // an account's domain, with its terminating zero
+inline constexpr size_t REALM_BYTES = 24;   // its Kerberos realm, with its terminating zero
+
+// What the console's hard disk holds of a stored user, for a dashboard's profile screen. The account's key is never
+// part of it, and neither are the pass code's inputs.
+struct StoredUserDetails {
+    UserId id;
+    std::array<char, GAMERTAG_BYTES> gamertag;
+    bool requiresPasscode;
+    std::array<char, DOMAIN_BYTES> domain;  // the service's domain the account signs in at
+    std::array<char, REALM_BYTES> realm;    // and its Kerberos realm
+    uint8_t slot;                           // the account slot of the hard disk that holds it: 0 to MAX_STORED_USERS - 1
+    uint64_t lastSignInTime;                // when the user last started a sign-in on this console, in 100 ns units since
+                                            // 1601 (a FILETIME) by the console's clock; 0: never, or the time is not kept
+};
+
+// The details of a stored user, from the account record GetStoredUsers lists: a record whose signature verifies with
+// this console's key. SUCCESS; NO_ACCOUNT, with details all zeros, when no slot holds a whole record of the user.
+// Reads the disk.
+[[nodiscard]] Result GetStoredUserDetails(UserId user, StoredUserDetails *details);
+
+// Removes a stored user from this console, for a dashboard's profile screen: every account slot that holds the user is
+// written over, so that no record and no key stays on the disk, and freed; then the files kept beside the accounts
+// drop what is the user's (its sign-in time, its friends list and its mute list) and every kept sign-in ticket, the
+// other users' too (ClearKeptTickets). The account lives on at its service, which is the only place it can be
+// recovered from; an invitation the user accepted for another title stays until that title takes it. SUCCESS: the
+// user is gone from GetStoredUsers; a kept file that could not be cleared as well is named in the log (LogLevel::STATES).
+// NO_ACCOUNT: the user is not stored, and nothing was written. BUSY while a sign-in is under way or stands (SIGNING_IN,
+// SIGNED_IN): sign out first; BUSY also while a profile request runs (profiles.hpp). FAILED when the disk refuses a
+// write. Reads and writes the disk.
+[[nodiscard]] Result DeleteStoredUser(UserId user);
 
 // The four inputs of a pass code, each one of these. The values are the ones an account stores.
 enum class PasscodeInput : uint8_t {
@@ -141,8 +187,8 @@ enum class SignInState : uint8_t {
 };
 
 // Starts signing the players in. SUCCESS: under way, Update says how it goes (90 seconds at most). INVALID_ARGUMENT
-// (the same user on two ports, a guest without its user, no player), NO_ACCOUNT or WRONG_PASSCODE: nothing was
-// started, and a sign-in that stands stays as it is. Otherwise a sign-in that stands is signed out first, and
+// (the same user on two ports, a guest without its user, no player), NO_ACCOUNT, WRONG_PASSCODE or BUSY (a profile
+// request runs, profiles.hpp): nothing was started, and a sign-in that stands stays as it is. Otherwise a sign-in that stands is signed out first, and
 // NO_NETWORK, OUT_OF_MEMORY or FAILED (the network's stack did not take Live's interface for secure addresses) say
 // that the new one was not started. The first call takes the memory Live needs and starts the network when it is not
 // running, with the console's settings, which waits up to 10 seconds for a DHCP address: a title that must not stall
@@ -164,6 +210,16 @@ void SignOut();
 // Signs out and frees the memory Live took, registered session keys included. StartSignIn takes it again. The network
 // keeps running: a title that shuts the network down calls this first.
 void Shutdown();
+
+// Clears the sign-in tickets the console keeps on its hard disk, every user's and every title's, so that the next
+// sign-in asks the ticket servers its DNS servers name: for a console moved to another service. The other files kept
+// beside them (the users' sign-in times, the friends and mute lists, an accepted invitation) are not touched. It
+// needs no sign-in, no network and no StartSignIn before it, and reads and writes the disk: not a call for each frame.
+// SUCCESS also when no ticket was kept; BUSY while a sign-in is under way (SIGNING_IN) or a profile request runs
+// (profiles.hpp), which read and write them;
+// OUT_OF_MEMORY; FAILED when a ticket file is damaged (it is left as it is) or cannot be written. A sign-in that
+// stands goes on with the tickets it holds in memory.
+[[nodiscard]] Result ClearKeptTickets();
 
 // A user of the sign-in.
 struct SignedInUser {
@@ -259,6 +315,8 @@ enum class EventKind : uint8_t {
     HOSTED_SESSION_ADVERTISED,  // session: after a new sign-in, Live advertised a session the console hosts again
     HOSTED_SESSION_LOST,        // result, session: it could not; the console no longer hosts the session
     GAMERTAG_REQUEST_DONE,      // port, result: the user's friend request by gamertag ended (friends.hpp)
+    PROFILE_REQUEST_DONE,       // result: a profile's creation or recovery or a gamertag check ended (profiles.hpp)
+    REGISTRATION_REQUEST_DONE,  // result: a request to a service's registration interface ended (registration.hpp)
 };
 
 // What happened. The fields a kind does not name are 0.
@@ -332,6 +390,14 @@ struct Diagnostics {
     uint32_t longestNetworkWaitMicroseconds;  // the longest the network's thread has waited for that lock, whoever held it
     uint32_t networkStackUsedBytes;           // the most of its stack the network's thread has used since the network started
     uint32_t networkStackBytes;               // that stack's size: one that overflows stops the console without a bug check
+    uint32_t ignoredTicketServerErrors;       // error messages of the ticket servers that were not acted on, because they
+                                              // do not name the request they answer: such a request runs to its time-out
+    int32_t ignoredTicketServerErrorCode;     // the Kerberos error code of the last of them, or 0
+    uint32_t clockSkewErrors;                 // the last sign-in: the ticket servers' answers that the console's time is too
+                                              // far from theirs (Kerberos error 37), each of which names the service's time
+    int32_t clockSkewSeconds;                 // the seconds the console's clock was off by before it was set from those
+                                              // answers: the console's time minus the service's, so negative for a clock behind
+    bool clockCorrected;                      // the console's system clock was set from the service's time in the last sign-in
 };
 
 [[nodiscard]] Diagnostics GetDiagnostics();

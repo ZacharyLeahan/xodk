@@ -33,6 +33,9 @@ constexpr uint32_t DETAIL_AUTHENTICATION_FAILED = 0x80151908;
 constexpr uint32_t DETAIL_AUTHENTICATION_TIMED_OUT = 0x80151909;
 constexpr uint32_t DETAIL_SERVICE_TICKET_FAILED = 0x8015190A;
 constexpr uint32_t DETAIL_SERVICE_TICKET_TIMED_OUT = 0x8015190B;
+constexpr uint32_t DETAIL_MACHINE_ACCOUNT_RESENDS_SPENT = 0x80151914;
+
+constexpr int64_t FILETIME_PER_SECOND = 10'000'000;
 
 // The text of a NUL-padded field.
 template <size_t Size>
@@ -195,8 +198,18 @@ Logon::Reply Logon::HandleServerDatagram(std::span<const std::byte> datagram)
     std::span<const uint32_t> nonces = std::span(exchange.nonces).first(exchange.nonceCount);
     if (type == kerberos::MessageType::SERVER_ERROR) {
         kerberos::KDCError error;
-        if (kerberos::ParseKDCError(datagram, &error) != kerberos::Result::SUCCESS || !kerberos::IsErrorTrusted(error, nonces))
+        if (kerberos::ParseKDCError(datagram, &error) != kerberos::Result::SUCCESS) {
+            unreadableErrorCount++;
             return Reply::IGNORED;
+        }
+        // An error that names none of the request's nonces may be anybody's: it is counted for the log and not acted on.
+        if (!kerberos::IsErrorTrusted(error, nonces)) {
+            ignoredErrorCount++;
+            ignoredErrorCode = error.code;
+            ignoredErrorTextBytes = std::min(error.text.size(), ignoredErrorText.size());
+            std::copy_n(error.text.begin(), ignoredErrorTextBytes, ignoredErrorText.begin());
+            return Reply::IGNORED;
+        }
         return HandleServerError(error);
     }
     kerberos::KDCReply reply;
@@ -212,6 +225,8 @@ Logon::Reply Logon::HandleServerDatagram(std::span<const std::byte> datagram)
 Logon::Reply Logon::HandleServerError(const kerberos::KDCError &error)
 {
     bool authentication = phase != Phase::SERVICE_TICKET;
+    if (!authentication)
+        ticketServerAnswered = true;
     if (authentication) {
         std::span<const std::byte> handedOut = kerberos::GetErrorEcho(error);
         if (!handedOut.empty()) {
@@ -221,16 +236,57 @@ Logon::Reply Logon::HandleServerError(const kerberos::KDCError &error)
     }
     // The clock follows the server for this error alone.
     if (error.code == kerberos::ERROR_CLOCK_SKEW) {
-        interfaces.environment->SetSystemTime(error.serverTime);
-        lastSystemTime = 0;
+        clockSkewErrorCount++;
+        if (!CorrectClock(error.serverTime)) {
+            FailClockSkew();
+            return Reply::FAILED;
+        }
     }
     bool resendable = error.code == kerberos::ERROR_CLOCK_SKEW || (authentication && error.code == kerberos::ERROR_PREAUTHENTICATION_REQUIRED);
     if (resendable && exchange.immediateResends < IMMEDIATE_RESENDS) {
         exchange.immediateResends++;
         return Reply::RESEND;
     }
+    if (error.code == kerberos::ERROR_CLOCK_SKEW) {
+        FailClockSkew();
+        return Reply::FAILED;
+    }
+    // The ticket-granting server answered a request made with the kept combined ticket with an error.
+    if (!authentication && combinedFromCache)
+        keptCombinedTicketRefused = true;
     FailExchange(false, error.code);
     return Reply::FAILED;
+}
+
+// Sets the console's system clock to a server's time: every later request, the key exchange with the gateway among
+// them, is stamped from that clock, and no offset is kept. A time before any release of this library is not applied,
+// so that a faulty server cannot send the console's clock to 1601.
+bool Logon::CorrectClock(uint64_t serverTime)
+{
+    if (serverTime < EARLIEST_SERVER_TIME) {
+        serverTimeRefused = true;
+        return false;
+    }
+    uint64_t consoleTime = interfaces.environment->GetSystemTime();
+    int64_t difference = static_cast<int64_t>(consoleTime - serverTime);
+    clockCorrectionSeconds += difference / FILETIME_PER_SECOND;
+    clockCorrectionCount++;
+    interfaces.environment->SetSystemTime(serverTime);
+    lastSystemTime = 0;
+    return true;
+}
+
+// The server's time could not be applied, or the server refuses the console's time after the clock was set from its
+// errors: no kept ticket stands in, because their ages are judged by the clock in doubt.
+void Logon::FailClockSkew()
+{
+    serverErrorCode = kerberos::ERROR_CLOCK_SKEW;
+    uint32_t detail = DETAIL_SERVICE_TICKET_FAILED;
+    if (phase == Phase::MACHINE_ACCOUNT)
+        detail = DETAIL_MACHINE_ACCOUNT_RESENDS_SPENT;
+    else if (phase == Phase::COMBINED_TICKET)
+        detail = DETAIL_AUTHENTICATION_FAILED;
+    Fail(Result::CLOCK_SKEW, detail);
 }
 
 // The machine's new account: its id, name, domain, realm and key replace the stored record's, whose other fields
@@ -324,6 +380,8 @@ Logon::Reply Logon::HandleServiceReply(const kerberos::KDCReply &reply)
         anyRefused = anyRefused || kerberos::IsFailure(ticket.serviceResults[slot]);
     }
     AdoptServiceTicket(serviceGroup, ticket);
+    serviceFromCache[serviceGroup] = false;
+    ticketServerAnswered = true;
     for (size_t slot = 0; slot < kerberos::SERVICE_SLOTS; slot++) {
         // An unused slot's id is 0, which is no service's.
         ServiceInfo *service = answers[slot].answered ? nullptr : FindService(ticket.services.ids[slot]);
@@ -332,6 +390,9 @@ Logon::Reply Logon::HandleServiceReply(const kerberos::KDCReply &reply)
     }
     // Only a reply that refused nothing is worth finding again.
     if (!anyRefused) {
+        // The new ticket takes the kept one's place in the cache: nothing of the kept one is left to delete.
+        if (serviceGroup == gatewayGroup)
+            keptServiceTicketIgnored = false;
         work.serviceGroupsToStore |= 1U << serviceGroup;
         NoteSlowWork(WORK_STORE_SERVICE_TICKET, Waiting::NONE);
     }
@@ -347,10 +408,11 @@ void Logon::FailExchange(bool timedOut, int32_t errorCode)
     serverErrorCode = errorCode;
     bool unknownOrRefused = errorCode == kerberos::ERROR_CLIENT_UNKNOWN || errorCode == kerberos::ERROR_PREAUTHENTICATION_FAILED;
     if (phase == Phase::MACHINE_ACCOUNT) {
+        // Unknown, wrong keys or revoked: services differ in which of the three they answer an unknown console with.
         if (timedOut)
             Fail(Result::MACHINE_ACCOUNT_TIMED_OUT, DETAIL_MACHINE_ACCOUNT_TIMED_OUT);
         else if (unknownOrRefused || errorCode == kerberos::ERROR_CLIENT_REVOKED)
-            Fail(Result::MACHINE_REFUSED, DETAIL_MACHINE_REFUSED);
+            Fail(Result::MACHINE_UNKNOWN, DETAIL_MACHINE_REFUSED);
         else
             Fail(Result::MACHINE_ACCOUNT_FAILED, DETAIL_MACHINE_ACCOUNT_FAILED);
         return;

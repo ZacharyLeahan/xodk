@@ -14,6 +14,10 @@
 #include <xodk/live/friends.hpp>
 #include <xodk/live/live.h>
 #include <xodk/live/live.hpp>
+#include <xodk/live/profiles.h>
+#include <xodk/live/profiles.hpp>
+#include <xodk/live/registration.h>
+#include <xodk/live/registration.hpp>
 #include <xodk/live/sessions.h>
 #include <xodk/live/sessions.hpp>
 #include <xodk/live/statistics.h>
@@ -23,6 +27,17 @@ using namespace xodk::live;
 
 static_assert(XODK_LIVE_FAILED == static_cast<int>(Result::FAILED) && XODK_LIVE_WRONG_PASSCODE == static_cast<int>(Result::WRONG_PASSCODE));
 static_assert(XODK_LIVE_NOT_IN_LIST == static_cast<int>(Result::NOT_IN_LIST) && XODK_LIVE_ALREADY_IN_LIST == static_cast<int>(Result::ALREADY_IN_LIST));
+static_assert(XODK_LIVE_NO_FREE_SLOT == static_cast<int>(Result::NO_FREE_SLOT) && XODK_LIVE_STORAGE_FAILED == static_cast<int>(Result::STORAGE_FAILED));
+static_assert(XODK_LIVE_CANCELLED == static_cast<int>(Result::CANCELLED) && XODK_LIVE_INVALID_REPLY == static_cast<int>(Result::INVALID_REPLY));
+static_assert(XODK_LIVE_CONSOLE_NOT_REGISTERED == static_cast<int>(Result::CONSOLE_NOT_REGISTERED));
+static_assert(XODK_LIVE_CONSOLE_KEYS_REFUSED == static_cast<int>(Result::CONSOLE_KEYS_REFUSED));
+static_assert(XODK_LIVE_KEY_REFUSED == static_cast<int>(Result::KEY_REFUSED));
+static_assert(XODK_LIVE_NO_CONSOLE_CREDENTIALS == static_cast<int>(Result::NO_CONSOLE_CREDENTIALS));
+static_assert(XODK_LIVE_FIELD_REFUSED == static_cast<int>(Result::FIELD_REFUSED));
+static_assert(XODK_LIVE_CLOCK_SKEW == static_cast<int>(Result::CLOCK_SKEW));
+static_assert(XODK_LIVE_EVENT_REGISTRATION_REQUEST_DONE == static_cast<int>(EventKind::REGISTRATION_REQUEST_DONE));
+static_assert(XODK_LIVE_EVENT_PROFILE_REQUEST_DONE == static_cast<int>(EventKind::PROFILE_REQUEST_DONE));
+static_assert(XODK_LIVE_MAX_GAMERTAG_NAMES == MAX_GAMERTAG_NAMES && XODK_LIVE_GAMERTAG_NAME_BYTES == sizeof(GamertagName));
 static_assert(XODK_LIVE_SERVICE_PRESENCE == static_cast<int>(Service::PRESENCE));
 static_assert(XODK_LIVE_OUT_OF_MEMORY == static_cast<int>(Result::OUT_OF_MEMORY) && XODK_LIVE_THROTTLED == static_cast<int>(Result::THROTTLED));
 static_assert(XODK_LIVE_PORT_COUNT == PORT_COUNT && XODK_LIVE_MAX_STORED_USERS == MAX_STORED_USERS && XODK_LIVE_GAMERTAG_BYTES == GAMERTAG_BYTES);
@@ -42,6 +57,10 @@ static_assert(XODK_LIVE_EVENT_CONSOLE_LOST == static_cast<int>(EventKind::CONSOL
 static_assert(XODK_LIVE_LOG_STEPS == static_cast<int>(LogLevel::STEPS));
 static_assert(sizeof(xodk_live_stored_user) == sizeof(StoredUser));
 static_assert(offsetof(xodk_live_stored_user, requires_passcode) == offsetof(StoredUser, requiresPasscode));
+static_assert(XODK_LIVE_DOMAIN_BYTES == DOMAIN_BYTES && XODK_LIVE_REALM_BYTES == REALM_BYTES);
+static_assert(sizeof(xodk_live_stored_user_details) == sizeof(StoredUserDetails));
+static_assert(offsetof(xodk_live_stored_user_details, realm) == offsetof(StoredUserDetails, realm));
+static_assert(offsetof(xodk_live_stored_user_details, last_sign_in_time) == offsetof(StoredUserDetails, lastSignInTime));
 static_assert(sizeof(xodk_live_signed_in_user) == sizeof(SignedInUser));
 static_assert(offsetof(xodk_live_signed_in_user, guest_number) == offsetof(SignedInUser, guestNumber));
 static_assert(offsetof(xodk_live_signed_in_user, needs_account_management) == offsetof(SignedInUser, needsAccountManagement));
@@ -53,6 +72,9 @@ static_assert(offsetof(xodk_live_diagnostics, ticket_server_error) == offsetof(D
 static_assert(offsetof(xodk_live_diagnostics, last_key_exchange) == offsetof(Diagnostics, lastKeyExchange));
 static_assert(offsetof(xodk_live_diagnostics, longest_network_wait_microseconds) == offsetof(Diagnostics, longestNetworkWaitMicroseconds));
 static_assert(offsetof(xodk_live_diagnostics, network_stack_bytes) == offsetof(Diagnostics, networkStackBytes));
+static_assert(offsetof(xodk_live_diagnostics, ignored_ticket_server_error_code) == offsetof(Diagnostics, ignoredTicketServerErrorCode));
+static_assert(offsetof(xodk_live_diagnostics, clock_skew_seconds) == offsetof(Diagnostics, clockSkewSeconds));
+static_assert(offsetof(xodk_live_diagnostics, clock_corrected) == offsetof(Diagnostics, clockCorrected));
 static_assert(sizeof(xodk_live_session_id) == sizeof(SessionId));
 static_assert(sizeof(xodk_live_session_key) == sizeof(SessionKey) && sizeof(xodk_live_console_address) == sizeof(ConsoleAddress));
 static_assert(sizeof(xodk_live_session) == sizeof(Session) && offsetof(xodk_live_session, key) == offsetof(Session, key));
@@ -170,6 +192,16 @@ extern "C" size_t xodk_live_get_stored_users(xodk_live_stored_user *users, size_
     return GetStoredUsers(std::span(reinterpret_cast<StoredUser *>(users), capacity));
 }
 
+extern "C" xodk_live_result xodk_live_get_stored_user_details(uint64_t user, xodk_live_stored_user_details *details)
+{
+    return static_cast<xodk_live_result>(GetStoredUserDetails(user, reinterpret_cast<StoredUserDetails *>(details)));
+}
+
+extern "C" xodk_live_result xodk_live_delete_stored_user(uint64_t user)
+{
+    return static_cast<xodk_live_result>(DeleteStoredUser(user));
+}
+
 extern "C" bool xodk_live_check_passcode(uint64_t user, const uint8_t *inputs)
 {
     return CheckPasscode(user, std::span<const PasscodeInput, PASSCODE_INPUTS>(reinterpret_cast<const PasscodeInput *>(inputs), PASSCODE_INPUTS));
@@ -225,6 +257,11 @@ extern "C" void xodk_live_sign_out(void)
 extern "C" void xodk_live_shutdown(void)
 {
     Shutdown();
+}
+
+extern "C" xodk_live_result xodk_live_clear_kept_tickets(void)
+{
+    return static_cast<xodk_live_result>(ClearKeptTickets());
 }
 
 extern "C" void xodk_live_get_user(int port, xodk_live_signed_in_user *user)
@@ -708,4 +745,179 @@ extern "C" xodk_live_result xodk_live_start_reset_statistics(uint64_t user, uint
 extern "C" xodk_live_result xodk_live_get_statistics_request_result(void)
 {
     return static_cast<xodk_live_result>(GetStatisticsRequestResult());
+}
+
+// --- Profiles
+
+namespace {
+
+// A C text as the C++ API takes it: NULL is the empty text.
+std::string_view ViewText(const char *text)
+{
+    return text != nullptr ? std::string_view(text) : std::string_view();
+}
+
+// A C pass code as the C++ API takes it.
+std::optional<std::array<PasscodeInput, PASSCODE_INPUTS>> ConvertPasscode(bool hasPasscode, const uint8_t *inputs)
+{
+    if (!hasPasscode)
+        return std::nullopt;
+    std::array<PasscodeInput, PASSCODE_INPUTS> converted;
+    std::memcpy(converted.data(), inputs, PASSCODE_INPUTS);
+    return converted;
+}
+
+}  // namespace
+
+extern "C" xodk_live_result xodk_live_start_create_profile(const xodk_live_new_profile *profile)
+{
+    NewProfile converted;
+    converted.gamertag = ViewText(profile->gamertag);
+    converted.passcode = ConvertPasscode(profile->has_passcode, profile->passcode);
+    converted.voucher = ViewText(profile->voucher);
+    converted.birthDate = profile->birth_date;
+    converted.countryId = profile->country_id;
+    converted.firstName = ViewText(profile->first_name);
+    converted.lastName = ViewText(profile->last_name);
+    converted.street1 = ViewText(profile->street1);
+    converted.street2 = ViewText(profile->street2);
+    converted.district = ViewText(profile->district);
+    converted.city = ViewText(profile->city);
+    converted.state = ViewText(profile->state);
+    converted.postalCode = ViewText(profile->postal_code);
+    converted.telephonePrefix = ViewText(profile->telephone_prefix);
+    converted.telephoneNumber = ViewText(profile->telephone_number);
+    converted.telephoneExtension = ViewText(profile->telephone_extension);
+    converted.email = ViewText(profile->email);
+    converted.cardHolder = ViewText(profile->card_holder);
+    converted.cardNumber = ViewText(profile->card_number);
+    converted.cardTypeId = profile->card_type_id;
+    converted.cardExpiry = profile->card_expiry;
+    converted.bankCode = ViewText(profile->bank_code);
+    converted.branchCode = ViewText(profile->branch_code);
+    converted.checkDigits = ViewText(profile->check_digits);
+    converted.operatorOffers = profile->operator_offers;
+    converted.partnerOffers = profile->partner_offers;
+    return static_cast<xodk_live_result>(StartCreateProfile(converted));
+}
+
+extern "C" xodk_live_result xodk_live_start_recover_profile(const xodk_live_profile_recovery *recovery)
+{
+    ProfileRecovery converted;
+    converted.gamertag = ViewText(recovery->gamertag);
+    converted.passcode = ConvertPasscode(recovery->has_passcode, recovery->passcode);
+    converted.telephonePrefix = ViewText(recovery->telephone_prefix);
+    converted.telephoneNumber = ViewText(recovery->telephone_number);
+    converted.telephoneExtension = ViewText(recovery->telephone_extension);
+    converted.postalCode = ViewText(recovery->postal_code);
+    converted.cardHolder = ViewText(recovery->card_holder);
+    converted.cardNumber = ViewText(recovery->card_number);
+    return static_cast<xodk_live_result>(StartRecoverProfile(converted));
+}
+
+extern "C" xodk_live_result xodk_live_start_check_gamertag(const char *gamertag, uint8_t country_id)
+{
+    return static_cast<xodk_live_result>(StartCheckGamertag(ViewText(gamertag), country_id));
+}
+
+extern "C" xodk_live_result xodk_live_get_profile_request_result(void)
+{
+    return static_cast<xodk_live_result>(GetProfileRequestResult());
+}
+
+extern "C" uint32_t xodk_live_get_profile_service_code(void)
+{
+    return GetProfileServiceCode();
+}
+
+extern "C" bool xodk_live_get_new_profile(xodk_live_stored_user *user)
+{
+    return GetNewProfile(reinterpret_cast<StoredUser *>(user));
+}
+
+extern "C" size_t xodk_live_get_gamertag_names(char (*names)[XODK_LIVE_GAMERTAG_NAME_BYTES], size_t capacity)
+{
+    return GetGamertagNames(std::span(reinterpret_cast<GamertagName *>(names), capacity));
+}
+
+extern "C" void xodk_live_cancel_profile_request(void)
+{
+    CancelProfileRequest();
+}
+
+// --- A service's registration interface
+
+namespace {
+
+RegistrationService ConvertService(const xodk_live_registration_service *service)
+{
+    RegistrationService converted;
+    converted.host = ViewText(service->host);
+    converted.port = service->port;
+    converted.path = ViewText(service->path);
+    converted.publicKey = std::span(static_cast<const std::byte *>(service->public_key), service->public_key != nullptr ? service->public_key_size : 0);
+    return converted;
+}
+
+}  // namespace
+
+static_assert(XODK_LIVE_MAX_REGISTRATION_TEXT_BYTES == MAX_REGISTRATION_TEXT_BYTES);
+
+extern "C" xodk_live_result xodk_live_start_registration_request(const xodk_live_registration_service *service, const char *email)
+{
+    RegistrationRequest request;
+    request.service = ConvertService(service);
+    request.email = ViewText(email);
+    return static_cast<xodk_live_result>(StartRegistrationRequest(request));
+}
+
+extern "C" xodk_live_result xodk_live_start_recovery_key_request(const xodk_live_registration_service *service, const char *gamertag)
+{
+    RecoveryKeyRequest request;
+    request.service = ConvertService(service);
+    request.gamertag = ViewText(gamertag);
+    return static_cast<xodk_live_result>(StartRecoveryKeyRequest(request));
+}
+
+extern "C" xodk_live_result xodk_live_start_console_registration(const xodk_live_registration_service *service, const char *registration_key,
+                                                                 const char *gamertag, const char *recovery_key)
+{
+    ConsoleRegistration registration;
+    registration.service = ConvertService(service);
+    registration.registrationKey = ViewText(registration_key);
+    registration.gamertag = ViewText(gamertag);
+    registration.recoveryKey = ViewText(recovery_key);
+    return static_cast<xodk_live_result>(StartConsoleRegistration(registration));
+}
+
+extern "C" xodk_live_result xodk_live_get_registration_request_result(void)
+{
+    return static_cast<xodk_live_result>(GetRegistrationRequestResult());
+}
+
+extern "C" uint32_t xodk_live_get_registration_request_status(void)
+{
+    return GetRegistrationRequestStatus();
+}
+
+extern "C" void xodk_live_cancel_registration_request(void)
+{
+    CancelRegistrationRequest();
+}
+
+static_assert(XODK_LIVE_CONSOLE_ONLINE_KEY_UNREADABLE == static_cast<int>(ConsoleCredentials::ONLINE_KEY_UNREADABLE));
+static_assert(offsetof(xodk_live_console_credentials_status, hard_disk_key_is_zero) == offsetof(ConsoleCredentialsStatus, hardDiskKeyIsZero));
+static_assert(XODK_LIVE_CONSOLE_EEPROM_UNREADABLE == static_cast<int>(ConsoleCredentials::EEPROM_UNREADABLE));
+static_assert(sizeof(xodk_live_console_credentials_status) == sizeof(ConsoleCredentialsStatus));
+static_assert(offsetof(xodk_live_console_credentials_status, serial_number_has_non_digits) ==
+              offsetof(ConsoleCredentialsStatus, serialNumberHasNonDigits));
+
+extern "C" const char *xodk_live_describe_console_credentials(xodk_live_console_credentials credentials)
+{
+    return DescribeConsoleCredentials(static_cast<ConsoleCredentials>(credentials));
+}
+
+extern "C" void xodk_live_get_console_credentials_status(xodk_live_console_credentials_status *status)
+{
+    *std::bit_cast<ConsoleCredentialsStatus *>(status) = GetConsoleCredentialsStatus();
 }

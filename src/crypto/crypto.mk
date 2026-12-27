@@ -1,5 +1,6 @@
-# The crypto area: hashes (src/crypto/hash, xodk::crypto::hash), the older ciphers (src/crypto/cipher), big-number
-# arithmetic (src/crypto/bignum) and RSA with a public key (src/crypto/rsa) on Mbed TLS (make/mbedtls/mbedtls.mk, included here
+# The crypto area: hashes (src/crypto/hash, xodk::crypto::hash), the older ciphers and AES-256-GCM (src/crypto/cipher),
+# Base64 (src/crypto/base64), big-number arithmetic (src/crypto/bignum) and RSA with a public key (src/crypto/rsa) on
+# Mbed TLS (make/mbedtls/mbedtls.mk, included here
 # for this area and the network area's TLS), whose names and headers stay private. libxodk_crypto.a, merged into
 # libxodk.a.
 
@@ -9,7 +10,10 @@ CRYPTO_SOURCES := \
     src/crypto/hash/hash.cpp \
     src/crypto/hash/c_api.cpp \
     src/crypto/cipher/cipher.cpp \
+    src/crypto/cipher/aes_gcm.cpp \
     src/crypto/cipher/c_api.cpp \
+    src/crypto/base64/base64.cpp \
+    src/crypto/base64/c_api.cpp \
     src/crypto/bignum/bignum.cpp \
     src/crypto/bignum/c_api.cpp \
     src/crypto/rsa/rsa.cpp \
@@ -21,6 +25,7 @@ CRYPTO_OBJECTS := $(call xodk_objects,$(CRYPTO_SOURCES))
 # Rebuilt when this file's flags change.
 $(CRYPTO_OBJECTS): $(XODK)/src/crypto/crypto.mk
 $(call xodk_objects,src/crypto/hash/hash.cpp src/crypto/cipher/cipher.cpp src/crypto/bignum/bignum.cpp): EXTRA_FLAGS := $(MBEDTLS_FLAGS)
+$(call xodk_objects,src/crypto/base64/base64.cpp src/crypto/cipher/aes_gcm.cpp): EXTRA_FLAGS := $(MBEDTLS_FLAGS)
 # RSA names its private header from src ("crypto/rsa/platform.h"), and its platform file the TLS code's, whose mutexes and random
 # generator it uses.
 $(call xodk_objects,src/crypto/rsa/rsa.cpp): EXTRA_FLAGS := $(MBEDTLS_FLAGS) -I$(XODK)/src
@@ -34,6 +39,8 @@ XODK_PUBLIC_HEADERS += \
     src/crypto/hash/hash.hpp:xodk/crypto/hash.hpp \
     src/crypto/cipher/cipher.h:xodk/crypto/cipher.h \
     src/crypto/cipher/cipher.hpp:xodk/crypto/cipher.hpp \
+    src/crypto/base64/base64.h:xodk/crypto/base64.h \
+    src/crypto/base64/base64.hpp:xodk/crypto/base64.hpp \
     src/crypto/bignum/bignum.h:xodk/crypto/bignum.h \
     src/crypto/bignum/bignum.hpp:xodk/crypto/bignum.hpp \
     src/crypto/rsa/rsa.h:xodk/crypto/rsa.h \

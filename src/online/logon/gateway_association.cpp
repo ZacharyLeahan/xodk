@@ -27,9 +27,6 @@ constexpr uint32_t EXCHANGE_SENDS = gateway::EXCHANGE_REPEAT_COUNT + 1;
 // The service library's internal code for a gateway that could not be reached.
 constexpr uint32_t DETAIL_GATEWAY_UNREACHABLE = 0x8015190E;
 
-// The low bits of a user's flags that travel in the key exchange.
-constexpr uint32_t USER_SLOT_FLAGS = 0x1F;
-
 // A period the gateway named in seconds, or the one that holds when it named none.
 Milliseconds GetPeriod(uint16_t namedSeconds, uint32_t defaultSeconds)
 {
@@ -41,18 +38,22 @@ Milliseconds GetPeriod(uint16_t namedSeconds, uint32_t defaultSeconds)
 // --- The key exchange
 
 // Starts the key exchange with the gateway of the presence service, or of the signature service when presence was not
-// granted. Without either the sign-in is established with no association: nothing is behind a gateway it must hold.
+// granted. Without either the sign-in is established at once with no association of its own, and sends its gateways
+// nothing: each granted service is reached on an association that its first packet starts (service_links.cpp).
 void Logon::EnterGateway()
 {
     size_t group = FindGrantingGroup(SERVICE_PRESENCE);
     if (group == SERVICE_GROUPS)
         group = FindGrantingGroup(SERVICE_SIGNATURE);
     if (group == SERVICE_GROUPS) {
+        hasGatewayGroup = false;
         phase = Phase::ESTABLISHED;
         result = Result::ESTABLISHED;
+        OpenServiceLinks();
         return;
     }
     phase = Phase::GATEWAY_EXCHANGE;
+    hasGatewayGroup = true;
     gatewayGroup = group;
     gatewayEndpoint = Endpoint{serviceTickets[group].gatewayAddress, gateway::GATEWAY_PORT};
     interfaces.environment->FillRandom(privateValue);
@@ -76,10 +77,7 @@ void Logon::StartGatewayExchange()
         interfaces.environment->FillRandom(counter);
     initiator.initiatorIndex = {std::byte{0}, counter[0], counter[1], std::byte{0}};
     interfaces.environment->FillRandom(initiator.initiatorNonce);
-    for (size_t port = 0; port < PORT_COUNT; port++) {
-        if (users[port].userId != 0)
-            initiator.userSlots[port] = gateway::MakeUserSlot(static_cast<uint8_t>(users[port].userFlags & USER_SLOT_FLAGS), chainPositions[port]);
-    }
+    initiator.userSlots = MakeUserSlots();
     requestTimeCount = 0;
     exchangeSends = 0;
     nextExchangeStep = currentTime;
@@ -102,8 +100,15 @@ void Logon::UpdateGatewayExchange(Milliseconds now)
         SendInitiatorMessage(now);
         return;
     }
-    // No valid response to any send. The first time, new service tickets are fetched and the exchange is run again.
+    // No valid response to any send. A kept service ticket the gateway did not answer is remembered by its key in
+    // the cache (logon.cpp, DropRefusedTickets). The first time, new service tickets are fetched and the exchange is
+    // run again.
     privateValue.fill(std::byte{0});
+    ticket_cache::ServiceTicket wanted;
+    if (serviceFromCache[gatewayGroup] && MakeServiceTicketKey(gatewayGroup, &wanted)) {
+        keptServiceTicketIgnored = true;
+        ignoredServiceKey = ticket_cache::MakeServiceKey(wanted);
+    }
     gatewayFailures++;
     if (gatewayFailures > 1) {
         Fail(Result::GATEWAY_UNREACHABLE, DETAIL_GATEWAY_UNREACHABLE);
@@ -176,33 +181,56 @@ gateway::Result Logon::CheckExchangeResponse(std::span<const std::byte> datagram
 }
 
 // True when the datagram of size bytes that Update took into the receive buffer is a gateway's response to an
-// exchange under way, the sign-in's own or a NAT type decision's: its check is noted as slow work, and the step that
-// took it stops until the check is done.
+// exchange under way, the sign-in's own, a NAT type decision's or the one of a service's own association: its check
+// is noted as slow work, and the step that took it stops until the check is done.
 bool Logon::DeferResponse(size_t size)
 {
     if (!IsGatewayResponse(std::span(receiveBuffer).first(size)))
         return false;
     bool isOwn = phase == Phase::GATEWAY_EXCHANGE;
-    if (!isOwn && !(hasAssociation && detectionState == DetectionState::EXCHANGE))
+    bool isDetection = !isOwn && hasAssociation && detectionState == DetectionState::EXCHANGE;
+    bool isLink = phase == Phase::ESTABLISHED && HasLinkExchange();
+    if (!isOwn && !isDetection && !isLink)
         return false;
-    work.isDetection = !isOwn;
+    work.isDetection = isDetection;
+    work.linkGroup = SERVICE_GROUPS;
     work.responseBytes = size;
     work.privateValue = isOwn ? privateValue : detectionValue;
-    NoteSlowWork(WORK_CHECK_RESPONSE, isOwn ? Waiting::RESPONSE : Waiting::DETECTION_RESPONSE);
+    NoteSlowWork(WORK_CHECK_RESPONSE, isOwn ? Waiting::RESPONSE : Waiting::OTHER_RESPONSE);
     return true;
 }
 
-// The check of a deferred response, as slow work: from the receive buffer into the work's own fields.
+// The check of a deferred response, as slow work: from the receive buffer into the work's own fields. A response that
+// is not the sign-in's own is checked against each exchange that waits for one: a response to another exchange fails
+// the first look, at its index and nonce.
 void Logon::CheckDeferredResponse()
 {
     std::span<const std::byte> datagram = std::span(receiveBuffer).first(work.responseBytes);
+    if (work.step == Waiting::RESPONSE) {
+        std::span<const uint64_t> times = std::span(requestTimes).first(std::min(requestTimeCount, REQUEST_TIMES));
+        work.responseResult = CheckExchangeResponse(datagram, gatewayGroup, initiator, times, work.privateValue, &work.established);
+        return;
+    }
+    work.responseResult = gateway::Result::AUTHENTICATION_FAILED;
     if (work.isDetection) {
         std::span<const uint64_t> times = std::span(detectionTimes).first(std::min(detectionTimeCount, REQUEST_TIMES));
         work.responseResult = CheckExchangeResponse(datagram, detectionGroup, detectionInitiator, times, work.privateValue, &work.established);
+        if (work.responseResult == gateway::Result::SUCCESS)
+            return;
+    }
+    for (size_t group = 0; group < SERVICE_GROUPS; group++) {
+        const Link &link = links[group];
+        if (link.state != ServiceLink::CONNECTING || link.needsPublicValue)
+            continue;
+        std::span<const uint64_t> times = std::span(link.times).first(std::min(link.timeCount, REQUEST_TIMES));
+        gateway::Association established;
+        if (CheckExchangeResponse(datagram, group, link.initiator, times, link.privateValue, &established) != gateway::Result::SUCCESS)
+            continue;
+        work.established = established;
+        work.responseResult = gateway::Result::SUCCESS;
+        work.linkGroup = group;
         return;
     }
-    std::span<const uint64_t> times = std::span(requestTimes).first(std::min(requestTimeCount, REQUEST_TIMES));
-    work.responseResult = CheckExchangeResponse(datagram, gatewayGroup, initiator, times, work.privateValue, &work.established);
 }
 
 void Logon::HandleGatewayResponse(std::span<const std::byte> datagram, Milliseconds now)
@@ -234,12 +262,9 @@ void Logon::ApplyGatewayResponse(gateway::Result completed, const gateway::Assoc
     lastReceived = now;
     lastSent = now;
     lastPulse = now;
-    for (size_t index = 0; index < serviceCount; index++) {
-        ServiceInfo &service = services[index];
-        service.reachable = service.state == ServiceState::GRANTED && FindGrantingGroup(service.serviceId) == gatewayGroup;
-    }
     phase = Phase::ESTABLISHED;
     result = Result::ESTABLISHED;
+    OpenServiceLinks();
     // With nothing else to send, an empty pulse tells the gateway that the exchange completed.
     std::array<std::byte, gateway::MESSAGE_HEADER_BYTES> pulse;
     size_t pulseBytes = 0;
@@ -285,13 +310,17 @@ void Logon::DropAssociation(uint32_t reason)
     association = gateway::Association{};
     for (size_t index = 0; index < serviceCount; index++)
         services[index].reachable = false;
-    // The association of a NAT type decision under way ends with the sign-in's.
+    // The association of a NAT type decision under way and those of the services' own end with the sign-in's.
     CloseDetection(true);
+    CloseServiceLinks();
 }
 
+// One step of an established sign-in: the datagrams that arrived, then the upkeep of its own association and of the
+// services' own. A sign-in without an association of its own takes datagrams only while a service's association has
+// some to exchange.
 void Logon::UpdateAssociation(Milliseconds now)
 {
-    if (!hasAssociation)
+    if (!hasAssociation && !HasActiveServiceLink())
         return;
     size_t size = 0;
     Endpoint from;
@@ -299,11 +328,14 @@ void Logon::UpdateAssociation(Milliseconds now)
         if (DeferResponse(size))
             return;
         ProcessGatewayDatagram(std::span(receiveBuffer).first(size), from, now);
-        if (!hasAssociation)
+        if (!hasAssociation && !HasActiveServiceLink())
             return;
     }
-    if (phase == Phase::ESTABLISHED)
-        UpdateNATDetection(now);
+    if (phase == Phase::ESTABLISHED) {
+        if (hasAssociation)
+            UpdateNATDetection(now);
+        UpdateServiceLinks(now);
+    }
     KeepAssociation(now);
 }
 
@@ -337,6 +369,8 @@ void Logon::ProcessGatewayDatagram(std::span<const std::byte> datagram, const En
             droppedResponseCount++;
         return;
     }
+    if (phase == Phase::ESTABLISHED && HandleLinkDatagram(datagram, header, now))
+        return;
     if (!hasAssociation)
         return;
     if (header.kind == gateway::DatagramKind::PROTECTED && header.index == initiator.initiatorIndex)

@@ -11,10 +11,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <new>
 #include <optional>
+#include <xodk/console/settings.hpp>
 #include <xodk/debug/output.hpp>
 #include <xodk/network/network.hpp>
+#include <xodk/network/sockets.hpp>
+#include <xodk/network/tls.hpp>
 #include "network/stack_thread.h"
 #include "online/sessions/console_stack.h"
 
@@ -60,6 +64,82 @@ ticket_cache::CacheStorage &GetCacheStorage()
 {
     static ticket_cache::ConsoleCacheStorage storage(keys::GetConsoleAccess().ReadTitleIdentity().environmentTag.data());
     return storage;
+}
+
+Result StartNetwork(std::array<std::byte, keys::ETHERNET_ADDRESS_BYTES> *ethernetAddress)
+{
+    if (!network::IsStarted() && network::Initialize(nullptr) != network::InitializeResult::SUCCESS)
+        return Result::NO_NETWORK;
+    network::InterfaceAddresses addresses = network::GetAddresses();
+    std::memcpy(ethernetAddress->data(), addresses.macAddress.data(), ethernetAddress->size());
+    return Result::SUCCESS;
+}
+
+bool FillRandomBytes(std::span<std::byte> bytes)
+{
+    return network::tls::GenerateRandom(bytes) == network::tls::Result::SUCCESS;
+}
+
+// The time left of an exchange that started at start; at least a millisecond, so that a wait never becomes endless.
+static std::chrono::milliseconds GetTimeLeft(std::chrono::steady_clock::time_point start, std::chrono::milliseconds limit)
+{
+    auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    return std::max(limit - spent, std::chrono::milliseconds{1});
+}
+
+// How long one wait for the reply lasts before the exchange looks at its cancel flag again.
+static constexpr std::chrono::milliseconds CANCEL_CHECK_PERIOD{200};
+
+Result ExchangeWithHost(const char *host, uint16_t port, std::span<const std::byte> request, std::chrono::milliseconds limit,
+                        const std::atomic<bool> &cancelled, std::span<std::byte> reply, size_t *replyBytes)
+{
+    *replyBytes = 0;
+    if (!network::IsStarted())
+        return Result::NO_NETWORK;
+    auto start = std::chrono::steady_clock::now();
+    network::Ipv4Address address{};
+    std::optional<network::Ipv4Address> literal = network::ParseAddress(host);
+    if (literal.has_value())
+        address = *literal;
+    else if (network::ResolveHost(host, &address) != network::Result::SUCCESS)
+        return Result::SERVICE_UNREACHABLE;
+    if (cancelled.load())
+        return Result::CANCELLED;
+    if (std::chrono::steady_clock::now() - start >= limit)
+        return Result::TIMED_OUT;
+    network::TcpConnection connection;
+    network::Result connected = network::Connect(connection, network::Endpoint{address, port}, GetTimeLeft(start, limit));
+    if (connected != network::Result::SUCCESS)
+        return connected == network::Result::TIMED_OUT ? Result::TIMED_OUT : Result::SERVICE_UNREACHABLE;
+    if (cancelled.load())
+        return Result::CANCELLED;
+    network::Result sent = network::Send(connection, request, nullptr, GetTimeLeft(start, limit));
+    if (sent != network::Result::SUCCESS)
+        return sent == network::Result::TIMED_OUT ? Result::TIMED_OUT : Result::CONNECTION_LOST;
+    // The reply's first line is all that is read: the connection is closed with the socket.
+    while (*replyBytes < reply.size()) {
+        if (cancelled.load())
+            return Result::CANCELLED;
+        if (std::chrono::steady_clock::now() - start >= limit)
+            return Result::TIMED_OUT;
+        size_t received = 0;
+        network::Result taken =
+            network::Receive(connection, reply.subspan(*replyBytes), &received, std::min(GetTimeLeft(start, limit), CANCEL_CHECK_PERIOD));
+        if (taken == network::Result::TIMED_OUT)
+            continue;
+        if (taken != network::Result::SUCCESS)
+            break;
+        std::span<std::byte> fresh = reply.subspan(*replyBytes, received);
+        *replyBytes += received;
+        if (std::find(fresh.begin(), fresh.end(), std::byte{'\n'}) != fresh.end())
+            break;
+    }
+    return *replyBytes > 0 ? Result::SUCCESS : Result::CONNECTION_LOST;
+}
+
+uint16_t GetConsoleLanguage()
+{
+    return static_cast<uint16_t>(console::settings::GetLanguage());
 }
 
 Result OpenServices(logon::Interfaces *interfaces)

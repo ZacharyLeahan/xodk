@@ -447,4 +447,26 @@ Result DeleteCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std
     return Result::SUCCESS;
 }
 
+Result DeleteCacheEntries(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file, bool *changed)
+{
+    const CacheShape &shape = GetCacheShape(kind);
+    *changed = false;
+    if (file.size() != shape.fileBytes)
+        return Result::WRONG_SIZE;
+    for (size_t slot = 0; slot < shape.slotCount; slot++) {
+        size_t entry = LocateIndexEntry(shape, slot);
+        if (ReadPayloadByte(file, entry) == FREE_MARK)
+            continue;
+        WritePayloadByte(file, entry, FREE_MARK);
+        *changed = true;
+    }
+    if (shape.recentItemCount != 0 && ReadPayloadByte(file, HEADER_BYTES) != FREE_MARK) {
+        WritePayloadByte(file, HEADER_BYTES, FREE_MARK);
+        *changed = true;
+    }
+    if (*changed)
+        SignSectors(hardDiskKey, file, 0, shape.recordsOffset);
+    return Result::SUCCESS;
+}
+
 }  // namespace xodk::online::ticket_cache

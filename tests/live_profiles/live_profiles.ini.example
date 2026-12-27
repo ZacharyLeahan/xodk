@@ -1,0 +1,63 @@
+; What the Live profiles test creates and recovers. Copy to live_profiles.ini (not in the repository) and fill in.
+
+[profile]
+; The gamertag to create: 1 to 15 bytes. A * is replaced by five digits of the console's clock, so that each run
+; creates a new account. The complete run makes its further gamertags by counting those digits on.
+gamertag = XodkTest*
+; A gamertag the stored format allows and the service refuses, or empty to skip that check.
+refused_gamertag =
+; Sent with the creation; empty when the service asks for none. For a service that approves registrations: the
+; e-mail address of the request run, and the registration's key, as the voucher, of the complete run.
+voucher =
+email =
+country_id = 0
+
+[proof]
+; What the account is created with and recovered by; every one may stay empty. The service decides which of them it
+; checks. A service that makes the proof itself, at the creation or on request, takes it as the card number: see [run].
+telephone_prefix =
+telephone_number =
+telephone_extension =
+postal_code =
+card_holder =
+card_number =
+; The recovery that must be refused differs from the right one in its postal code when one is named here, else in
+; its card number: the one named here, or a made-up one when this is empty too.
+wrong_postal_code =
+wrong_card_number =
+
+[run]
+; Which checks a run makes.
+;
+; For a service with open sign-up, where a creation with a gamertag makes the account at once (a service that
+; approves registrations refuses these creations, so these two stages cannot pass against one):
+;   all       every check in one run: a gamertag check, a creation, its sign-in, the refused creations, the
+;             recoveries and the removal.
+;   create    the checks up to the refused creations; the profile stays on the console for a recover run.
+;
+; For a service that creates an account only for a registration its operator approved, and mails a recovery's key,
+; with the operator's part between the runs:
+;   request   creations without a gamertag and without a voucher: with [profile] email, and with [registration]
+;             invalid_email. Each must be refused with its code in [codes], and neither stores a profile.
+;   complete  creations with [profile] voucher, the registration's key: [registration] wrong_key in its place and
+;             refused_gamertag must be refused; then accounts_per_key gamertags are created, each signing in; one
+;             more and the first again must be refused. The first profile stays on the console, and the console
+;             needs a free slot for each.
+;   request_recovery
+;             a recovery of the kept profile with an empty card number, which must be refused with
+;             recovery_key_sent.
+;
+; For a service that also gives a machine account only to consoles registered over its sealed interface ([service]
+; The service's sealed registration interface (<xodk/live/registration.hpp>), for the unregistered, register_create,
+; recover_chain_request and recover_chain runs.
+; The host its three requests go to, a name or an IPv4 address, and its port.
+host =
+port = 80
+; The path of each request, from its slash on: the request for a registration, the request for a recovery key, and
+; the console's registration.
+registration_request_path =
+recovery_key_request_path =
+console_registration_path =
+; The file with the service's RSA public key of 2048 bits, PEM or DER, by its name: put it beside this file (a .pem
+; or .der file here is copied beside the XBE and is not in the repository).
+public_key_file =

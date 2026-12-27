@@ -3,8 +3,8 @@
 For a title that signs users in, puts consoles together in sessions, shows friends and invitations or keeps
 leaderboards. The API with every table, limit and code sample is [`docs/live.md`](../docs/live.md); this page is the
 rules that keep such a title working on two real networks, each with its reason. Names in backticks are relative to
-`xodk/`. Headers: `<xodk/live/live.hpp>`, `sessions.hpp`, `friends.hpp`, `statistics.hpp` (C: the same names with
-`.h`); `xodk.hpp` includes them all.
+`xodk/`. Headers: `<xodk/live/live.hpp>`, `sessions.hpp`, `friends.hpp`, `statistics.hpp`, and for a dashboard
+`profiles.hpp` (C: the same names with `.h`); `xodk.hpp` includes them all.
 
 Not built, so do not design for it: voice, messages, content download, title updates, teams and competitions, storage,
 system link, a title's own servers behind the service, accounts on memory units, and the hand-off to the dashboard's
@@ -117,9 +117,23 @@ bool StartNetwork()
    address. While that ticket is in the first half of its life a sign-in uses it and its gateway and asks no DNS
    server. A console moved to another service therefore keeps signing in to the old one, while its gateway answers,
    until the ticket has aged or the build has another `XODK_TITLE_VERSION`. Give a build for another service its own
-   version, and read `ticketDatagramsSent` (0: cached tickets were used) before concluding which service answered.
+   version, or clear the kept tickets when the console moves (`live::ClearKeptTickets()`, before `StartSignIn`; XODK
+   Dash's XBOX LIVE tab does it), and read `ticketDatagramsSent` (0: cached tickets were used) before concluding which
+   service answered.
 4. **A sign-in writes to the console** (the machine's account, the ticket and list files, the clock when a server says
    it is off): say so in a test title's README, as the samples do.
+5. **Profiles are a dashboard's job, not a title's.** `<xodk/live/profiles.hpp>` creates an account
+   (`StartCreateProfile`), recovers one (`StartRecoverProfile`) and asks about a gamertag (`StartCheckGamertag`), each
+   on a sign-in of the console alone: every call answers `BUSY` while a user's sign-in is under way or stands, and
+   `StartSignIn`, `DeleteStoredUser` and `ClearKeptTickets` answer `BUSY` while a profile request runs. Wait for
+   `PROFILE_REQUEST_DONE`, read `GetProfileRequestResult()`, and show `GetProfileServiceCode()` as a number after
+   `SERVICE_FAILED`: the service chooses its refusal codes, so never map one to a text the service's operator did not
+   give. Never log a pass code. `NO_FREE_SLOT` at the call means eight profiles are stored: offer to delete one
+   ([`docs/live.md`](../docs/live.md), "What works today"). `CONSOLE_NOT_REGISTERED` means the service does not know
+   the console or refused its keys, so it must be told of the console first: `<xodk/live/registration.hpp>` has the
+   order (ask for a key, register the console with it, then create or recover the profile). `CLOCK_SKEW` means the
+   console's date and time need setting by hand (a wrong clock is otherwise corrected by the sign-in itself). Never log,
+   show in full or store what a person typed as a key.
 
 ## Hosting a session
 
@@ -290,6 +304,8 @@ Poll `NextEvent` until false after every `Update`. Every call answers with one `
 | `FRIENDS_REQUEST_DONE` | `port`, `result`: says a failed change; starts the next one that waits |
 | `GAMERTAG_REQUEST_DONE` | `port`, `result`: says whether the gamertag was found |
 | `STATISTICS_DONE` | `result`: reads the reply; starts the next request that waits |
+| `PROFILE_REQUEST_DONE` | `result`: a dashboard reads `GetNewProfile` or `GetGamertagNames`, or shows why the request failed |
+| `REGISTRATION_REQUEST_DONE` | `result`: a dashboard goes on to the next step of a registration, or shows why the request failed |
 
 `GetDiagnostics().eventsDropped` above 0 means the title did not drain the events in time.
 

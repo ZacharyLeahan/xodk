@@ -55,8 +55,10 @@ ConsoleIdentity KernelConsoleAccess::ReadIdentity()
     ULONG length = 0;
     NTSTATUS status = ExQueryNonVolatileSetting(XC_FACTORY_SERIAL_NUMBER, &type, identity.serialNumber.data(), SERIAL_NUMBER_CHARACTERS, &length);
     identity.hasSerialNumber = NT_SUCCESS(status);
+    identity.serialNumberStatus = identity.hasSerialNumber ? 0 : static_cast<uint32_t>(status);
     status = ExQueryNonVolatileSetting(XC_FACTORY_ONLINE_KEY, &type, identity.storedOnlineKey.data(), KEY_BYTES, &length);
     identity.hasOnlineKey = NT_SUCCESS(status);
+    identity.onlineKeyStatus = identity.hasOnlineKey ? 0 : static_cast<uint32_t>(status);
     return identity;
 }
 

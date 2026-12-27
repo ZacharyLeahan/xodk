@@ -6,8 +6,6 @@
 > [!IMPORTANT]
 > This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases), then follow [Getting started](#getting-started).
 
-<p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS, FreeType, Modern DOS, XODK's own OpenGL, video, audio, shaders, UI, debugging, Performance Profiler and Xbox Live, and OXOS flowing into XODK" width="100%"></p>
-
 <h1 align="center">XODK</h1>
 <p align="center"><b>The Xbox Open Development Kit</b> &nbsp;·&nbsp; pronounced <i>“exotic”</i>: /ɪɡˈzɒtɪk/, <b>ig-ZOT-ik</b></p>
 <p align="center">

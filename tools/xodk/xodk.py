@@ -1106,8 +1106,10 @@ def remote_deploy_folder(arguments, facts):
 
 
 def console_titles(ftp):
-    """XODK Dash's title folders and their titles (SITE TITLES) as [{folder, deploy, titles: [{folder, xbes: [{path,
-    name}]}]}], each title folder's titles grouped by their own folder; None when the launcher does not answer it."""
+    """XODK Dash's title folders and their titles (SITE TITLES) as [{folder, deploy, available, titles: [{folder, xbes:
+    [{path, name}]}], xbes: [{path, name}]}], each title folder's titles grouped by their own folder and the XBEs
+    directly in it, which have none, in its own xbes; available is false for a title folder the dash cannot list (no
+    such drive or folder; a dash that does not say is taken to list it). None when the launcher does not answer it."""
     try:
         answer = ftp.sendcmd("SITE TITLES")
     except ftplib.Error:
@@ -1116,12 +1118,16 @@ def console_titles(ftp):
     for line in answer.splitlines()[1:-1]:
         fields = line.strip().split("\t")
         if fields[0] == "folder" and len(fields) >= 3:
-            folders.append({"folder": fields[1], "deploy": fields[2] == "deploy", "titles": []})
+            folders.append({"folder": fields[1], "deploy": fields[2] == "deploy", "available": fields[3:4] != ["unavailable"], "titles": [],
+                            "xbes": []})
         elif fields[0] == "title" and len(fields) >= 4:
             location = next((each for each in folders if each["folder"].lower() == fields[1].lower()), None)
             if location is None:
                 continue
             title_folder = fields[2].rsplit("\\", 1)[0]
+            if title_folder.lower() == location["folder"].lower():
+                location["xbes"].append({"path": fields[2], "name": fields[3]})
+                continue
             title = next((each for each in location["titles"] if each["folder"] == title_folder), None)
             if title is None:
                 title = {"folder": title_folder, "xbes": []}

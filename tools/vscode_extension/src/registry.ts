@@ -20,7 +20,7 @@ interface Heard<T> {
 }
 
 // XODK Dash's title folders as `xodk console info` lists them (SITE TITLES): each with its titles, each title a folder
-// with its XBEs.
+// with its XBEs, and the XBEs directly in the title folder, which are titles without a folder of their own.
 export interface TitleXbe {
     path: string;
     name: string;
@@ -35,6 +35,10 @@ export interface TitleFolder {
     folder: string;
     deploy: boolean;
     titles: Title[];
+    // The XBEs directly in the folder; absent from a dash that lists none.
+    xbes?: TitleXbe[];
+    // False when the dash cannot list the folder (no such drive or folder); absent from a dash that does not say.
+    available?: boolean;
 }
 
 interface Entry {

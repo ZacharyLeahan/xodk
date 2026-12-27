@@ -832,16 +832,20 @@ class TitlesItem extends vscode.TreeItem {
     }
 }
 
-// A title folder by its path, "(Deploy Target)" after the one deploys go to; the others can be made that one.
+// A title folder by its path, "(Deploy Target)" after the one deploys go to; the others can be made that one. One the
+// dash cannot list (no such drive or folder) says "unavailable" and does not open.
 class TitleFolderItem extends vscode.TreeItem {
     constructor(readonly entry: ConsoleState, readonly titleFolder: TitleFolder) {
+        const available = titleFolder.available !== false;
         super(titleFolder.deploy ? `${titleFolder.folder} (Deploy Target)` : titleFolder.folder,
-            titleFolder.deploy ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+            !available ? vscode.TreeItemCollapsibleState.None
+                : titleFolder.deploy ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         this.id = `${entry.id}/folder/${titleFolder.folder.toLowerCase()}`;
         this.contextValue = titleFolder.deploy ? 'xodkTitleFolder.deploy' : 'xodkTitleFolder';
         this.iconPath = titleFolder.deploy ? new vscode.ThemeIcon('folder-active', new vscode.ThemeColor('charts.green')) : new vscode.ThemeIcon('folder');
-        this.description = titleFolder.titles.length === 0 ? 'no titles' : '';
-        this.tooltip = titleFolder.deploy ? `${titleFolder.folder}: development builds are deployed here` : titleFolder.folder;
+        this.description = !available ? 'unavailable' : titleFolder.titles.length + (titleFolder.xbes?.length ?? 0) === 0 ? 'no titles' : '';
+        this.tooltip = !available ? `${titleFolder.folder}: the console has no such drive or folder`
+            : titleFolder.deploy ? `${titleFolder.folder}: development builds are deployed here` : titleFolder.folder;
     }
 }
 
@@ -897,7 +901,9 @@ class ConsolesView implements vscode.TreeDataProvider<vscode.TreeItem> {
             return item.entry.titleFolders.map((titleFolder) => new TitleFolderItem(item.entry, titleFolder));
         }
         if (item instanceof TitleFolderItem) {
-            return item.titleFolder.titles.map((title) => new BuildItem(item.entry, title, item.titleFolder.deploy));
+            // The titles' folders, then the XBEs directly in the title folder: launched, never deleted (they have no folder).
+            return [...item.titleFolder.titles.map((title) => new BuildItem(item.entry, title, item.titleFolder.deploy)),
+                ...(item.titleFolder.xbes ?? []).map((xbe) => new XbeItem(item.entry, xbe))];
         }
         if (item instanceof BuildItem) {
             return item.title.xbes.map((xbe) => new XbeItem(item.entry, xbe));

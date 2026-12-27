@@ -2382,5 +2382,30 @@ with tempfile.TemporaryDirectory() as instances:
     finally:
         xodk.say, xodk.fail, xodk.running_pid = saved_say, saved_fail, saved_running
 
+# XODK Dash's SITE TITLES as `console info` gives it: a title folder's titles by their own folders, the XBEs directly
+# in it (a drive's top folder too) apart, and a title folder the dash cannot list marked.
+class TitlesAnswer:
+    def __init__(self, lines):
+        self.lines = lines
+
+    def sendcmd(self, command):
+        return "\r\n".join(["200-Titles"] + [" " + "\t".join(line) for line in self.lines] + ["200 End"])
+
+
+listed = xodk.console_titles(TitlesAnswer([
+    ("folder", "E:\\XODK-DEV", "deploy", "available"), ("folder", "C:", "other", "available"), ("folder", "K:", "other", "unavailable"),
+    ("folder", "F:\\Old", "other"),
+    ("title", "E:\\XODK-DEV", "E:\\XODK-DEV\\demo\\default.xbe", "Demo"), ("title", "E:\\XODK-DEV", "E:\\XODK-DEV\\demo\\other.xbe", "Demo"),
+    ("title", "E:\\XODK-DEV", "E:\\xodk-dev\\tool.xbe", "Tool"), ("title", "C:", "C:\\xboxdash.xbe", "Dashboard")]))
+check(listed[0] == {"folder": "E:\\XODK-DEV", "deploy": True, "available": True,
+                    "titles": [{"folder": "E:\\XODK-DEV\\demo", "xbes": [{"path": "E:\\XODK-DEV\\demo\\default.xbe", "name": "Demo"},
+                                                                       {"path": "E:\\XODK-DEV\\demo\\other.xbe", "name": "Demo"}]}],
+                    "xbes": [{"path": "E:\\xodk-dev\\tool.xbe", "name": "Tool"}]},
+      f"console titles: a title's folder holds its XBEs, an XBE directly in the title folder is the folder's own ({listed[0]})")
+check(listed[1] == {"folder": "C:", "deploy": False, "available": True, "titles": [], "xbes": [{"path": "C:\\xboxdash.xbe", "name": "Dashboard"}]},
+      f"console titles: an XBE in a drive's top folder is the drive's own, never a title whose folder is the drive ({listed[1]})")
+check(listed[2]["available"] is False and listed[3]["available"] is True,
+      f"console titles: a title folder the dash cannot list is unavailable; a dash that does not say lists it ({listed[2:]})")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

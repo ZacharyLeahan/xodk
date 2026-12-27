@@ -168,6 +168,8 @@ test("the dash's title folders: as SITE TITLES lists them, else the deploy folde
     const folders = [
         { folder: 'E:\\XODK-DEV', deploy: true, titles: [{ folder: 'E:\\XODK-DEV\\mesh', xbes: [{ path: 'E:\\XODK-DEV\\mesh\\default.xbe', name: 'Mesh' }] }] },
         { folder: 'F:\\Games', deploy: false, titles: [] },
+        { folder: 'C:', deploy: false, available: true, titles: [], xbes: [{ path: 'C:\\xboxdash.xbe', name: 'Dashboard' }] },
+        { folder: 'K:', deploy: false, available: false, titles: [], xbes: [] },
     ];
     registry.setBuilds(entry.id, ['mesh'], 'E:\\XODK-DEV', 1500, folders);
     assert.deepEqual(registry.consoles(1500)[0].titleFolders, folders);

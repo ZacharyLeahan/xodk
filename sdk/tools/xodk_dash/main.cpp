@@ -12,8 +12,9 @@
 // runs on threads of its own. A launch stops the server and the network, the screen (with it the GPU) and the USB host
 // first, so the next title finds the network card, the GPU and the USB controllers stopped.
 //
-// Pad: LT and RT switch tabs (TITLES, IP ADDRESS, EXTENSIONS, ACTIVITY LOG, EXIT); the D-pad moves within a tab (held
-// up or down, it repeats; left and right pick between two choices or buttons); A selects (on IP ADDRESS and EXTENSIONS
+// Pad: LT and RT switch tabs (TITLES, XBOX LIVE, IP ADDRESS, EXTENSIONS, ACTIVITY LOG, EXIT); the D-pad moves within a tab (held
+// up or down, it repeats; left and right pick between two choices or buttons, and on XBOX LIVE go between its services
+// and the highlighted service's profiles); A selects (on IP ADDRESS and EXTENSIONS
 // it picks the highlighted choice, and APPLY saves the changes: on EXTENSIONS the dash then starts again so the kernel
 // loads or leaves the extensions); B deletes the selected development build (after asking: A yes, B no) and cancels an
 // address being edited; BACK reboots the console at once.
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <strings.h>
 #include <sys/stat.h>
 #include <thread>
@@ -33,6 +35,10 @@
 #include "dash_settings.hpp"
 #include "file_system.hpp"
 #include "ftp_server.hpp"
+#include "live_profiles.hpp"
+#include "live_registration.hpp"
+#include "profile_creation.hpp"
+#include "profile_recovery.hpp"
 #include "screen.hpp"
 #include "extension_settings.hpp"
 #include "titles.hpp"
@@ -151,8 +157,7 @@ void CarryOut(screen::View &view, const Request &request)
 {
     if (request.kind == RequestKind::DASHBOARD)
         GoToDashboard();
-    std::optional<titles::InstalledTitle> title = titles::DescribeTitle(request.path, false);
-    Launch(view, request.path, title ? title->name : request.path, request.rebootOnFailure);
+    Launch(view, request.path, titles::ReadTitleName(request.path), request.rebootOnFailure);
 }
 
 // --- The pad
@@ -179,12 +184,68 @@ bool Confirm(screen::View &view, const std::string &question, const std::string 
     }
 }
 
+// Asks question as a warning, with detail under it and alert under that in the warning's colour: A (yes, true) or B.
+bool ConfirmWarning(screen::View &view, const std::string &question, const std::string &detail, const std::string &alert)
+{
+    view.questionIsWarning = true;
+    view.questionAlert = alert;
+    bool confirmed = Confirm(view, question, detail);
+    view.questionIsWarning = false;
+    view.questionAlert.clear();
+    return confirmed;
+}
+
 // Shows text (with detail under it) over the tab until A or B closes it.
 void Notify(screen::View &view, const std::string &text, const std::string &detail = {})
 {
     view.questionIsNotice = true;
     static_cast<void>(Confirm(view, text, detail));
     view.questionIsNotice = false;
+}
+
+// What is typed on the modal keyboard, and how.
+struct TextPrompt {
+    const char *title;              // over the keyboard's preview
+    ui::KeyboardLayout layout;
+    bool capitals = false;          // the layout opens shifted
+    size_t maximumLength = 0;       // in characters; 0: no limit
+    const char *pattern = nullptr;  // an input pattern (ui.hpp) in place of the layout's own; null for the layout's
+};
+
+// Types a text on the modal keyboard as prompt says, into text, which starts as it is (in the pattern's form when
+// there is one); meanwhile the screen goes on drawing. True when it was entered (the enter key or START), false when
+// it was left (B or BACK); text has what was typed either way.
+bool TypeText(screen::View &view, const TextPrompt &prompt, std::string &text)
+{
+    screen::TextEntry &entry = view.entry;
+    ui::OpenKeyboard(entry.keyboard, prompt.layout, prompt.capitals);
+    // B leaves the entry as it leaves everything else on the dash; the keyboard's DEL key deletes.
+    entry.keyboard.cancelWithB = true;
+    entry.keyboard.title = prompt.title;
+    if (prompt.pattern != nullptr) {
+        entry.keyboard.pattern = prompt.pattern;
+        entry.keyboard.patternShortGroups = false;
+        text = ui::FormatPatternText(prompt.pattern, false, text);
+    }
+    entry.box = ui::TextBoxState{text, text.size(), prompt.maximumLength};
+    entry.open = true;
+    for (;;) {
+        gamepad::ButtonEvent event;
+        while (gamepad::NextButtonEvent(&event)) {
+            if (!event.pressed)
+                continue;
+            ui::KeyboardResult result = ui::PressKeyboard(entry.keyboard, entry.box, event.button);
+            if (result == ui::KeyboardResult::NONE)
+                continue;
+            text = entry.box.text;
+            entry.open = false;
+            return result == ui::KeyboardResult::ENTER;
+        }
+        if (screen::IsOpen())
+            screen::Draw(view);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 // The index of the selected node in nodes, 0 when it is not there.
@@ -198,14 +259,23 @@ size_t FindSelectedNode(const screen::View &view, const std::vector<screen::Titl
 }
 
 // Reads the title folders (and their open subfolders) again and gives the list to the FTP server (SITE TITLES). The
-// selected node stays selected where it is still there, else the folder it was in.
+// selected node stays selected where it is still there, else the folder it was in; a delete question stays about its
+// folder, and closes when the folder is gone.
 void RefreshTitles(screen::View &view)
 {
     view.titleList = titles::FindTitles([&view](const std::string &location, const std::string &path) {
         return view.openFolders.contains(screen::TitleNodeKey(location, path));
     });
     view.treeRevision++;
-    titles::Publish(view.titleList.titles);
+    titles::Publish(view.titleList);
+    if (view.confirmingDelete) {
+        view.deleteTitle = -1;
+        for (size_t index = 0; index < view.titleList.titles.size() && view.deleteTitle < 0; index++) {
+            if (titles::GetOwnFolder(view.titleList.titles[index]) == view.deleteFolder)
+                view.deleteTitle = static_cast<int>(index);
+        }
+        view.confirmingDelete = view.deleteTitle >= 0;
+    }
     std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
     auto shown = [&nodes](const std::string &key) {
         for (const screen::TitleNode &node : nodes) {
@@ -259,21 +329,35 @@ bool IsOwnFolder(const std::string &folder)
     return !own.empty() && resolved.size() == own.size() && strncasecmp(resolved.c_str(), own.c_str(), own.size()) == 0;
 }
 
-// B on a development build: ask first (or say why it cannot be deleted).
+// B on a development build: ask first (or say why it cannot be deleted). Only a title's own folder under the deploy
+// folder is ever deleted (titles::CheckDelete): the tree offers B nowhere else, and a title that got here another way is
+// refused in words.
 void AskToDelete(screen::View &view, int title)
 {
-    view.deleteTitle = title;
-    view.confirmingDelete = true;
     const titles::InstalledTitle &build = view.titleList.titles[static_cast<size_t>(title)];
-    view.deleteRefusal = IsOwnFolder(build.parent + "\\" + build.folder) ? "THE DASH RUNS FROM THIS FOLDER" : "";
+    titles::DeleteAnswer answer = titles::CheckDelete(build, settings::Get().titleFolders);
+    if (answer != titles::DeleteAnswer::FOLDER) {
+        Notify(view, titles::DescribeDeleteAnswer(answer), build.path);
+        return;
+    }
+    view.deleteTitle = title;
+    view.deleteFolder = titles::GetOwnFolder(build);
+    view.confirmingDelete = true;
+    view.deleteRefusal = IsOwnFolder(view.deleteFolder) ? "THE DASH RUNS FROM THIS FOLDER" : "";
 }
 
 // A in the question: deletes the build's whole folder, then reads the list again.
 void DeleteSelectedBuild(screen::View &view)
 {
     const titles::InstalledTitle title = view.titleList.titles[static_cast<size_t>(view.deleteTitle)];
-    std::string folder = title.parent + "\\" + title.folder;
     view.confirmingDelete = false;
+    // The rule again, on the title as the list has it now: nothing but a title's own folder in the deploy folder goes.
+    titles::DeleteAnswer answer = titles::CheckDelete(title, settings::Get().titleFolders);
+    std::string folder = titles::GetOwnFolder(title);
+    if (answer != titles::DeleteAnswer::FOLDER || folder != view.deleteFolder || IsOwnFolder(folder)) {
+        Log(LogKind::FAILURE, "delete %s refused", title.path.c_str());
+        return;
+    }
     std::error_code error = file_system::DeleteTree(file_system::SplitDrivePath(folder));
     if (error)
         Log(LogKind::FAILURE, "delete %s FAILED: %s", folder.c_str(), file_system::DescribeError(error).c_str());
@@ -295,7 +379,7 @@ void OpenFolder(screen::View &view, const screen::TitleNode &node)
             break;
         }
     }
-    titles::Publish(view.titleList.titles);
+    titles::Publish(view.titleList);
 }
 
 void PressOnTitles(screen::View &view, Button button)
@@ -308,7 +392,8 @@ void PressOnTitles(screen::View &view, Button button)
         return;
     }
     // The tree: up and down move, right opens a folder (or goes into an open one), left closes it (or goes up to the
-    // folder it is in), A opens or closes a folder and launches an XBE after asking, B deletes a development build.
+    // folder it is in), A opens or closes a folder and launches an XBE after asking, B deletes a development build. A
+    // title folder that cannot be listed only lets the selection pass.
     std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
     if (nodes.empty())
         return;
@@ -319,6 +404,8 @@ void PressOnTitles(screen::View &view, Button button)
         index = index > 0 ? index - 1 : 0;
     } else if (button == Button::DPAD_DOWN) {
         index = std::min(nodes.size() - 1, index + 1);
+    } else if (node.unavailable) {
+        return;
     } else if (button == Button::DPAD_RIGHT && folder && !node.open) {
         OpenFolder(view, node);
     } else if (button == Button::DPAD_RIGHT && folder) {
@@ -341,8 +428,9 @@ void PressOnTitles(screen::View &view, Button button)
         const titles::InstalledTitle title = view.titleList.titles[static_cast<size_t>(node.title)];
         if (Confirm(view, "Launch " + title.name + "?", title.path))
             Launch(view, title.path, title.name, false);
-    } else if (button == Button::B && node.deploy && (node.kind == screen::TitleNodeKind::FOLDER || node.kind == screen::TitleNodeKind::XBE)) {
-        // Only development builds are deleted here: a title in another title folder is the user's own.
+    } else if (button == Button::B && node.deletable) {
+        // Only a development build's folder is deleted here: a title in another title folder is the user's own, and an
+        // XBE directly in a title folder has no folder of its own to delete.
         AskToDelete(view, node.title);
     }
     view.selectedNode = nodes[index].key;
@@ -351,6 +439,43 @@ void PressOnTitles(screen::View &view, Button button)
 // What APPLY asks before XODK Dash starts again (the debugger and the kernel's extensions take new settings at a launch).
 constexpr const char *RESTART_QUESTION = "Restart XODK Dash?";
 constexpr const char *RESTART_DETAIL = "XODK Dash needs to restart to apply new settings.";
+
+// The DNS servers of values for a log line: "DNS 192.0.2.10, 192.0.2.11", with the name IP ADDRESS shows beside DNS 1
+// when it is a Live service's ("DNS 192.0.2.10 (My Service), 192.0.2.11"), or "DNS from the network".
+std::string DescribeDns(const address_settings::Editable &values)
+{
+    if (!values.manualDns)
+        return "DNS from the network";
+    std::string name = screen::FindDnsServiceName(values);
+    return "DNS " + xodk::network::FormatAddress(values.addresses[static_cast<size_t>(address_settings::Address::PRIMARY_DNS)])
+           + (name.empty() ? "" : " (" + name + ")") + ", "
+           + xodk::network::FormatAddress(values.addresses[static_cast<size_t>(address_settings::Address::SECONDARY_DNS)]);
+}
+
+// Logs which Xbox Live service the saved DNS servers are: at the start and after each save of the console's settings.
+void LogLiveService(const address_settings::Editable &saved)
+{
+    const std::vector<live_services::Service> services = screen::ListLiveServices();
+    int row = live_services::FindService(services, screen::GetDnsSetting(saved), saved.manual);
+    if (row >= 0)
+        Log(LogKind::INFO, "Xbox Live service: %s", services[static_cast<size_t>(row)].label.c_str());
+    else
+        Log(LogKind::INFO, "Xbox Live service: none (%s)", saved.manualDns ? "custom DNS servers" : "a static address without DNS servers");
+}
+
+// After the console's DNS servers were saved: when they are other servers than before, the console's next sign-in is
+// with another Xbox Live service, and the sign-in tickets kept on the hard disk, which name the old service's gateway
+// (sdk/docs/live.md, "Which service"), are cleared. A failure is logged and the switch stands.
+void ClearTicketsAfterSwitch(const address_settings::Editable &before, const address_settings::Editable &after)
+{
+    if (!live_services::IsServiceChange(screen::GetDnsSetting(before), screen::GetDnsSetting(after)))
+        return;
+    xodk::live::Result cleared = xodk::live::ClearKeptTickets();
+    if (cleared == xodk::live::Result::SUCCESS)
+        Log(LogKind::SUCCESS, "kept sign-in tickets cleared");
+    else
+        Log(LogKind::WARNING, "kept sign-in tickets not cleared: %s", xodk::live::DescribeResult(cleared));
+}
 
 // APPLY: saves what changed: the console's settings (then the network starts again with them) and the debugger's
 // (offering to start the dash again so the debugger takes them). A problem is shown and nothing more is saved.
@@ -374,11 +499,14 @@ void Apply(screen::View &view)
     }
     if (consoleChanged) {
         if (editor.values.manual)
-            Log(LogKind::SUCCESS, "network settings saved: static %s, mask %s, gateway %s", xodk::network::FormatAddress(addresses[0]).c_str(),
-                xodk::network::FormatAddress(addresses[1]).c_str(), xodk::network::FormatAddress(addresses[2]).c_str());
+            Log(LogKind::SUCCESS, "network settings saved: static %s, mask %s, gateway %s, %s", xodk::network::FormatAddress(addresses[0]).c_str(),
+                xodk::network::FormatAddress(addresses[1]).c_str(), xodk::network::FormatAddress(addresses[2]).c_str(),
+                DescribeDns(editor.values).c_str());
         else
-            Log(LogKind::SUCCESS, "network settings saved: DHCP");
+            Log(LogKind::SUCCESS, "network settings saved: DHCP, %s", DescribeDns(editor.values).c_str());
+        ClearTicketsAfterSwitch(editor.saved, editor.values);
         editor.saved = editor.values;
+        LogLiveService(editor.saved);
         ftp::Restart();
     }
     editor.row = screen::BUTTONS_ROW;
@@ -417,6 +545,10 @@ void PressWhileEditing(screen::AddressEditor &editor, Button button)
         return;
     }
     AddressOnRow(editor) = *typed;
+    // A DNS server typed here is the console's from now on, also where the servers were the network's own.
+    bool console = editor.row != screen::DEBUGGER_ADDRESS_ROW;
+    if (console && address_settings::IsDnsServer(static_cast<address_settings::Address>(editor.row - screen::FIRST_ADDRESS_ROW)))
+        editor.values.manualDns = true;
     editor.editing = false;
 }
 
@@ -429,6 +561,7 @@ void StartEditing(screen::AddressEditor &editor)
     ui::OpenKeyboard(editor.keyboard, ui::KeyboardLayout::IPV4);
     // B leaves the entry as it leaves everything else on the dash; the keypad's DEL key deletes.
     editor.keyboard.cancelWithB = true;
+    editor.keyboard.title = screen::GetAddressRowLabel(editor.row);
 }
 
 bool IsModeRow(int row)
@@ -491,10 +624,14 @@ void PressOnAddress(screen::View &view, Button button)
         editor.column = screen::SECOND_COLUMN;
     } else if (button == Button::A && IsModeRow(editor.row)) {
         bool manual = editor.column == screen::SECOND_COLUMN;
-        if (editor.row == screen::DEBUGGER_MODE_ROW)
+        if (editor.row == screen::DEBUGGER_MODE_ROW) {
             editor.debugger.manual = manual;
-        else
+        } else if (manual != editor.values.manual) {
+            // A fixed address has its DNS servers set by hand too. Back on DHCP they are as saved for DHCP (a Live
+            // service's stay), or the network's own when the saved address is fixed.
             editor.values.manual = manual;
+            editor.values.manualDns = manual || (!editor.saved.manual && editor.saved.manualDns);
+        }
     } else if (button == Button::A && editor.row == screen::BUTTONS_ROW) {
         PressOnButtons(view);
     } else if (button == Button::A) {
@@ -522,6 +659,689 @@ void LoadAddresses(screen::AddressEditor &editor)
     editor.debugger = editor.savedDebugger;
     if (!screen::IsAddressRowSelectable(editor, editor.row))
         SelectRow(editor, screen::MODE_ROW);
+}
+
+// A service enabled on XBOX LIVE: saves the chosen DNS servers into the console's settings, as IP ADDRESS's APPLY does (the rest
+// of the settings as saved, so an address being edited on IP ADDRESS stays pending), reads them back, clears the kept
+// sign-in tickets when the servers are others than before, and starts the network again with them.
+void ApplyLiveService(screen::View &view)
+{
+    constexpr size_t PRIMARY = static_cast<size_t>(address_settings::Address::PRIMARY_DNS);
+    constexpr size_t SECONDARY = static_cast<size_t>(address_settings::Address::SECONDARY_DNS);
+    screen::AddressEditor &editor = view.address;
+    address_settings::Editable wanted = editor.saved;
+    wanted.manualDns = editor.values.manualDns;
+    wanted.addresses[PRIMARY] = editor.values.addresses[PRIMARY];
+    wanted.addresses[SECONDARY] = editor.values.addresses[SECONDARY];
+    std::string problem = address_settings::Save(wanted);
+    if (!problem.empty()) {
+        Log(LogKind::FAILURE, "network settings: %s", problem.c_str());
+        Notify(view, "Not saved", problem);
+        return;
+    }
+    // What the log and the tabs show from here on is what the disk holds now.
+    const address_settings::Editable stored = address_settings::Load();
+    ClearTicketsAfterSwitch(editor.saved, stored);
+    editor.saved.manualDns = stored.manualDns;
+    editor.saved.addresses[PRIMARY] = stored.addresses[PRIMARY];
+    editor.saved.addresses[SECONDARY] = stored.addresses[SECONDARY];
+    screen::SetDnsSetting(editor, screen::GetDnsSetting(editor.saved));
+    Log(LogKind::SUCCESS, "network settings saved: %s", DescribeDns(editor.saved).c_str());
+    LogLiveService(editor.saved);
+    ftp::Restart();
+}
+
+// --- The XBOX LIVE tab
+
+// Reads the console's stored users, in the order the console lists them, with each one's details: as the tab opens
+// and after a delete, never each frame (it reads the disk).
+void LoadProfiles(screen::View &view)
+{
+    std::array<xodk::live::StoredUser, xodk::live::MAX_STORED_USERS> stored{};
+    size_t count = xodk::live::GetStoredUsers(stored);
+    view.profiles.clear();
+    for (size_t index = 0; index < count; index++) {
+        live_profiles::Profile profile;
+        profile.id = stored[index].id;
+        profile.gamertag = stored[index].gamertag.data();
+        profile.requiresPasscode = stored[index].requiresPasscode;
+        xodk::live::StoredUserDetails details{};
+        if (xodk::live::GetStoredUserDetails(stored[index].id, &details) == xodk::live::Result::SUCCESS) {
+            profile.verified = true;
+            profile.domain = details.domain.data();
+            profile.realm = details.realm.data();
+            profile.slot = details.slot;
+            profile.lastSignInTime = details.lastSignInTime;
+        }
+        view.profiles.push_back(std::move(profile));
+    }
+    view.profilesRevision++;
+}
+
+// The tab as it opens: the settings and the profiles read again, the focus on the services panel and the highlight
+// on the active service (the first row when the saved DNS servers are no service's).
+void OpenLiveTab(screen::View &view)
+{
+    LoadProfiles(view);
+    view.livePane = live_profiles::Pane::SERVICE;
+    view.liveSelected = std::max(0, screen::FindActiveLiveService(view.address));
+    view.liveProfile = live_profiles::Selection{};
+    view.liveSelectedUser = 0;
+}
+
+// The profiles the highlighted service lists: their places in View::profiles.
+std::vector<int> ListShownProfiles(const screen::View &view, const std::vector<live_services::Service> &services)
+{
+    return live_profiles::ListServiceProfiles(view.profiles, services, view.liveSelected);
+}
+
+// The profile selected with A for the actions when the highlighted service lists it, else null.
+const live_profiles::Profile *FindSelectedProfile(const screen::View &view, const std::vector<live_services::Service> &services)
+{
+    for (int index : ListShownProfiles(view, services)) {
+        const live_profiles::Profile &profile = view.profiles[static_cast<size_t>(index)];
+        if (view.liveSelectedUser != 0 && profile.id == view.liveSelectedUser)
+            return &profile;
+    }
+    return nullptr;
+}
+
+// Y on a profile's row: its details in a notice, without the account's key and the pass code's inputs.
+void ShowProfileDetails(screen::View &view, const live_profiles::Profile &profile)
+{
+    // Copies: the notice draws while the view is the caller's to change.
+    const std::string gamertag = profile.gamertag;
+    const std::string details = live_profiles::DescribeProfile(profile, screen::ListLiveServices());
+    Notify(view, gamertag, details);
+}
+
+// DELETE: asks, then removes the selected profile from the console's hard disk with what the console keeps of it
+// (xodk::live::DeleteStoredUser), and reads the list again. Refused while a sign-in is under way.
+void DeleteProfile(screen::View &view, const live_profiles::Profile &profile)
+{
+    const uint64_t user = profile.id;
+    const std::string gamertag = profile.gamertag;
+    if (!ConfirmWarning(view, live_profiles::FormatDeleteQuestion(gamertag), live_profiles::DELETE_DETAIL, ""))
+        return;
+    xodk::live::Result deleted = xodk::live::DeleteStoredUser(user);
+    if (deleted == xodk::live::Result::SUCCESS) {
+        Log(LogKind::SUCCESS, "Xbox Live profile %s (%s) deleted", gamertag.c_str(), live_profiles::FormatUserId(user).c_str());
+    } else {
+        Log(LogKind::FAILURE, "Xbox Live profile %s not deleted: %s", gamertag.c_str(), xodk::live::DescribeResult(deleted));
+        Notify(view, "Not deleted", deleted == xodk::live::Result::BUSY ? "Sign-in under way" : xodk::live::DescribeResult(deleted));
+    }
+    LoadProfiles(view);
+    view.liveSelectedUser = 0;
+}
+
+// --- ADD: a profile at the active service (profile_creation.hpp)
+
+// What ADD keeps between its steps and from one attempt to the next, so that a person tries again with a corrected
+// name or key without typing the rest again.
+struct ProfileEntry {
+    profile_creation::Path path = profile_creation::Path::REQUEST;
+    std::string gamertag;
+    std::string key;
+    std::string email;
+    std::string emailConfirmation;
+};
+
+ProfileEntry profileEntry;
+
+// A question with three answers over the tab: A yes, X no, B leaves; meanwhile the screen goes on drawing.
+profile_creation::Answer AskYesNoLeave(screen::View &view, const char *question)
+{
+    view.question = question;
+    view.questionAlternative = "NO";
+    profile_creation::Answer answer = profile_creation::Answer::BACK;
+    for (bool answered = false; !answered;) {
+        gamepad::ButtonEvent event;
+        while (!answered && gamepad::NextButtonEvent(&event)) {
+            if (!event.pressed || (event.button != Button::A && event.button != Button::X && event.button != Button::B))
+                continue;
+            answer = event.button == Button::A   ? profile_creation::Answer::ACCEPTED
+                     : event.button == Button::X ? profile_creation::Answer::DECLINED
+                                                 : profile_creation::Answer::BACK;
+            answered = true;
+        }
+        if (answered)
+            break;
+        if (screen::IsOpen())
+            screen::Draw(view);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    view.question.clear();
+    view.questionAlternative.clear();
+    return answer;
+}
+
+// DO YOU HAVE A REGISTRATION KEY?: the answer chooses ADD's path.
+profile_creation::Answer AskRegistrationKey(screen::View &view)
+{
+    profile_creation::Answer answer = AskYesNoLeave(view, profile_creation::KEY_QUESTION);
+    if (answer != profile_creation::Answer::BACK)
+        profileEntry.path = profile_creation::ChoosePath(answer);
+    return answer;
+}
+
+// A text row of a form page: its label, what it holds (which sets its check and its hint), how it is typed, and the
+// title's text it shows and changes.
+struct PageRow {
+    const char *label;
+    profile_creation::FieldKind kind;
+    TextPrompt prompt;
+    std::string *text;
+};
+
+// Shows a page of text rows with a button under them (the widgets' modal form page) until the button is pressed
+// (true) or B leaves it (false). A on a row types its text on the keyboard, where B leaves the text as it was; the
+// keyboard takes any text, and the page says what is wrong with it. The line under the rows and whether the button
+// can be pressed follow profile_creation::GetPageState.
+bool RunFormPage(screen::View &view, const char *title, std::span<const PageRow> rows, const char *button)
+{
+    screen::FormPage &page = view.page;
+    page.title = title;
+    page.boxes.assign(rows.size(), ui::TextBoxState{});
+    page.fields.assign(rows.size() + 1, ui::Field{});
+    for (size_t index = 0; index < rows.size(); index++) {
+        page.fields[index].kind = ui::FieldKind::TEXT;
+        page.fields[index].label = rows[index].label;
+        page.fields[index].text = &page.boxes[index];
+    }
+    page.fields.back().kind = ui::FieldKind::BUTTON;
+    page.fields.back().label = button;
+    ui::FormState form;
+    std::vector<profile_creation::FieldText> texts(rows.size());
+    auto refresh = [&page, &rows, &form, &texts]() {
+        for (size_t index = 0; index < rows.size(); index++) {
+            page.boxes[index].text = *rows[index].text;
+            texts[index] = profile_creation::FieldText{rows[index].kind, *rows[index].text};
+        }
+        profile_creation::PageState state = profile_creation::GetPageState(texts, form.selected);
+        page.line = state.line;
+        page.lineIsHint = state.isHint;
+        page.fields.back().usable = state.complete;
+        page.selected = form.selected;
+    };
+    refresh();
+    // The selection starts on the first row without a text; with every row filled, on the button when it can be
+    // pressed, else on the first row.
+    form.selected = page.fields.back().usable ? static_cast<int>(rows.size()) : 0;
+    for (size_t index = rows.size(); index-- > 0;) {
+        if (rows[index].text->empty())
+            form.selected = static_cast<int>(index);
+    }
+    refresh();
+    page.open = true;
+    bool pressed = false;
+    for (bool open = true; open;) {
+        gamepad::ButtonEvent event;
+        while (open && gamepad::NextButtonEvent(&event)) {
+            if (!event.pressed)
+                continue;
+            if (event.button == Button::B) {
+                open = false;
+                break;
+            }
+            ui::FormPress press = ui::PressForm(page.fields, form, event.button);
+            if (press.result == ui::FormResult::ACTIVATED && press.field == static_cast<int>(rows.size())) {
+                pressed = true;
+                open = false;
+                break;
+            }
+            if (press.result == ui::FormResult::ACTIVATED) {
+                const PageRow &row = rows[static_cast<size_t>(press.field)];
+                const std::string before = *row.text;
+                if (!TypeText(view, row.prompt, *row.text))
+                    *row.text = before;
+            }
+            // The line follows the highlight and what was typed.
+            refresh();
+        }
+        if (!open)
+            break;
+        if (screen::IsOpen())
+            screen::Draw(view);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    page.open = false;
+    return pressed;
+}
+
+// The rows ADD's and RECOVER's pages are made of.
+PageRow MakeGamertagRow(std::string &gamertag)
+{
+    return PageRow{"GAMERTAG", profile_creation::FieldKind::GAMERTAG,
+                   TextPrompt{"GAMERTAG", ui::KeyboardLayout::TEXT, gamertag.empty(), profile_creation::MOST_GAMERTAG_CHARACTERS}, &gamertag};
+}
+
+// The e-mail layout has @, the dot, the underscore and the dash beside the letters.
+PageRow MakeEmailRow(const char *label, profile_creation::FieldKind kind, std::string &email)
+{
+    return PageRow{label, kind, TextPrompt{label, ui::KeyboardLayout::EMAIL, false, profile_creation::MOST_EMAIL_BYTES}, &email};
+}
+
+// The registration key on the letters-and-digits layout in capitals, where shift changes the letters alone, in the
+// pattern it is mailed in: the keyboard writes its dashes.
+PageRow MakeRegistrationKeyRow(std::string &key)
+{
+    return PageRow{"REGISTRATION KEY", profile_creation::FieldKind::REGISTRATION_KEY,
+                   TextPrompt{"REGISTRATION KEY", ui::KeyboardLayout::ALPHANUMERIC, true, profile_creation::MOST_KEY_TYPED, profile_creation::KEY_PATTERN},
+                   &key};
+}
+
+// The recovery key on the number keypad, in its pattern of ten digits.
+PageRow MakeRecoveryKeyRow(std::string &key)
+{
+    return PageRow{"RECOVERY KEY", profile_creation::FieldKind::RECOVERY_KEY,
+                   TextPrompt{"RECOVERY KEY", ui::KeyboardLayout::NUMBER, false, profile_recovery::KEY_DIGITS, profile_recovery::KEY_PATTERN}, &key};
+}
+
+// ADD's page: CREATE PROFILE with the gamertag and the registration key, or REQUEST REGISTRATION with the e-mail
+// address twice.
+profile_creation::Answer ShowAddPage(screen::View &view)
+{
+    bool pressed = false;
+    if (profileEntry.path == profile_creation::Path::COMPLETE) {
+        const PageRow rows[] = {MakeGamertagRow(profileEntry.gamertag), MakeRegistrationKeyRow(profileEntry.key)};
+        pressed = RunFormPage(view, profile_creation::CREATE_TITLE, rows, profile_creation::CREATE_BUTTON);
+    } else {
+        const PageRow rows[] = {MakeEmailRow("E-MAIL", profile_creation::FieldKind::EMAIL, profileEntry.email),
+                                MakeEmailRow("CONFIRM E-MAIL", profile_creation::FieldKind::EMAIL_CONFIRMATION, profileEntry.emailConfirmation)};
+        pressed = RunFormPage(view, profile_creation::REQUEST_TITLE, rows, profile_creation::REQUEST_BUTTON);
+    }
+    return pressed ? profile_creation::Answer::ACCEPTED : profile_creation::Answer::BACK;
+}
+
+// How a request ended.
+struct RequestEnd {
+    xodk::live::Result result = xodk::live::Result::FAILED;
+    uint32_t serviceCode = 0;       // the accounts service's code, or a sealed request's HTTP status
+    uint32_t detailCode = 0;        // the sign-in's detail code, and the Kerberos error that ended it
+    int32_t ticketServerError = 0;
+    bool hasService = true;         // false: the dash knows no registration address for the service, and nothing was asked
+    xodk::live::StoredUser user{};  // the profile stored, when one was
+};
+
+// How a request's end reads on the screen.
+profile_creation::Outcome FindRequestOutcome(profile_creation::Request request, const RequestEnd &end)
+{
+    if (!end.hasService)
+        return profile_creation::Outcome::NO_SERVICE_ADDRESS;
+    return profile_creation::FindOutcome(request, end.result);
+}
+
+// What a wait asks Live while its request runs: the request's state, and how it is cancelled.
+struct RequestWatch {
+    xodk::live::Result (*getResult)();
+    void (*cancel)();
+};
+
+// Waits for the end of the request a start call answered with started, under a wait titled title that B cancels,
+// stepping Live and drawing each frame; a start that was refused is the end at once.
+xodk::live::Result WaitForRequest(screen::View &view, xodk::live::Result started, const char *title, const RequestWatch &watch)
+{
+    if (started != xodk::live::Result::SUCCESS)
+        return started;
+    view.question = title;
+    view.questionIsWait = true;
+    view.questionCancellable = true;
+    xodk::live::Result result = xodk::live::Result::RUNNING;
+    while (result == xodk::live::Result::RUNNING) {
+        gamepad::ButtonEvent event;
+        while (gamepad::NextButtonEvent(&event)) {
+            if (event.pressed && event.button == Button::B)
+                watch.cancel();
+        }
+        static_cast<void>(xodk::live::Update());
+        xodk::live::Event liveEvent;
+        while (xodk::live::NextEvent(&liveEvent)) {
+            // The events are only taken off Live's list: the request's state says how it ended.
+        }
+        result = watch.getResult();
+        if (screen::IsOpen())
+            screen::Draw(view);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    view.question.clear();
+    view.questionIsWait = false;
+    view.questionCancellable = false;
+    return result;
+}
+
+// Waits for a profile request (the accounts service's) and takes what it ended with. Live is shut down again
+// afterwards: the dash keeps no sign-in and none of Live's memory.
+RequestEnd WaitForProfileRequest(screen::View &view, xodk::live::Result started, const char *title)
+{
+    RequestEnd end;
+    end.result = WaitForRequest(view, started, title, RequestWatch{xodk::live::GetProfileRequestResult, xodk::live::CancelProfileRequest});
+    if (started == xodk::live::Result::SUCCESS) {
+        end.serviceCode = xodk::live::GetProfileServiceCode();
+        if (end.result == xodk::live::Result::SUCCESS && !xodk::live::GetNewProfile(&end.user))
+            end.result = xodk::live::Result::STORAGE_FAILED;
+    }
+    // The sign-in's codes are gone with Live's memory: they are taken first.
+    xodk::live::Diagnostics diagnostics = xodk::live::GetDiagnostics();
+    end.detailCode = diagnostics.detailCode;
+    end.ticketServerError = diagnostics.ticketServerError;
+    xodk::live::Shutdown();
+    return end;
+}
+
+// Waits for a sealed request (the service's registration interface), which B cancels, and takes the HTTP status it
+// was answered with.
+RequestEnd WaitForRegistrationRequest(screen::View &view, xodk::live::Result started, const char *title)
+{
+    RequestEnd end;
+    end.result = WaitForRequest(view, started, title, RequestWatch{xodk::live::GetRegistrationRequestResult, xodk::live::CancelRegistrationRequest});
+    if (started == xodk::live::Result::SUCCESS)
+        end.serviceCode = xodk::live::GetRegistrationRequestStatus();
+    xodk::live::Shutdown();
+    return end;
+}
+
+// Where service takes its sealed requests: the host its DNS line names, with the port and the key of its entry in
+// the dash's table. False for a service the dash has no entry for.
+bool FindRegistrationService(const live_services::Service &service, std::string_view live_registration::Endpoints::*path,
+                             xodk::live::RegistrationService *where)
+{
+    const live_registration::Endpoints *endpoints = live_registration::FindEndpoints(service.domain);
+    if (endpoints == nullptr)
+        return false;
+    where->host = service.primaryDns;
+    where->port = endpoints->port;
+    where->path = endpoints->*path;
+    where->publicKey = std::as_bytes(std::span(endpoints->publicKey.data(), endpoints->publicKey.size()));
+    return true;
+}
+
+// Sends one of the flows' six requests for service and waits for its end: the three sealed ones to the service's
+// registration interface, the two profile requests to its accounts service. The key is the registration key or the
+// recovery key, by the request.
+RequestEnd SendRequest(screen::View &view, const live_services::Service &service, profile_creation::Request request, const std::string &gamertag,
+                       const std::string &email, const std::string &key)
+{
+    using profile_creation::Request;
+    const char *title = profile_creation::GetWaitTitle(request);
+    if (request == Request::CREATION) {
+        xodk::live::NewProfile profile;
+        profile.gamertag = gamertag;
+        profile.voucher = key;
+        return WaitForProfileRequest(view, xodk::live::StartCreateProfile(profile), title);
+    }
+    if (request == Request::RECOVERY) {
+        // The recovery key travels in the request's card number, as the service takes it; every other proof is empty.
+        xodk::live::ProfileRecovery recovery;
+        recovery.gamertag = gamertag;
+        recovery.cardNumber = key;
+        return WaitForProfileRequest(view, xodk::live::StartRecoverProfile(recovery), title);
+    }
+    xodk::live::Result started = xodk::live::Result::FAILED;
+    bool hasService = false;
+    if (request == Request::REGISTRATION_REQUEST) {
+        xodk::live::RegistrationRequest asked;
+        asked.email = email;
+        hasService = FindRegistrationService(service, &live_registration::Endpoints::requestPath, &asked.service);
+        if (hasService)
+            started = xodk::live::StartRegistrationRequest(asked);
+    } else if (request == Request::RECOVERY_KEY_REQUEST) {
+        xodk::live::RecoveryKeyRequest asked;
+        asked.gamertag = gamertag;
+        hasService = FindRegistrationService(service, &live_registration::Endpoints::recoveryPath, &asked.service);
+        if (hasService)
+            started = xodk::live::StartRecoveryKeyRequest(asked);
+    } else {
+        xodk::live::ConsoleRegistration registration;
+        if (request == Request::RECOVERY_REGISTRATION) {
+            registration.gamertag = gamertag;
+            registration.recoveryKey = key;
+        } else {
+            registration.registrationKey = key;
+        }
+        hasService = FindRegistrationService(service, &live_registration::Endpoints::consolePath, &registration.service);
+        if (hasService)
+            started = xodk::live::StartConsoleRegistration(registration);
+    }
+    RequestEnd end = WaitForRegistrationRequest(view, started, title);
+    end.hasService = hasService;
+    return end;
+}
+
+// A request's end told to the person and to the activity log (the gamertag and the user id, never a key or an
+// address): a profile that was stored is read into the list and highlighted; a registered console is logged alone,
+// since the flow goes on; any other success is a notice. Anything else is a notice whose title names the step that
+// failed and whose lines say what went wrong, and one line of the log with the step, Live's words for the result and
+// the codes.
+void ReportOutcome(screen::View &view, const std::vector<live_services::Service> &services, profile_creation::Request request, const RequestEnd &end,
+                   profile_creation::Outcome outcome, const std::string &gamertag)
+{
+    using profile_creation::Outcome;
+    profile_creation::RequestFacts facts;
+    facts.serviceCode = end.serviceCode;
+    facts.detailCode = end.detailCode;
+    facts.ticketServerError = end.ticketServerError;
+    facts.description = xodk::live::DescribeResult(end.result);
+    if (outcome == Outcome::NO_CONSOLE_CREDENTIALS)
+        facts.console = xodk::live::GetConsoleCredentialsStatus();
+    const profile_creation::Notice notice = profile_creation::ComposeNotice(request, outcome, facts, gamertag);
+    // A request for a registration has no gamertag: the log names none.
+    const std::string who = gamertag.empty() ? std::string("registration") : "profile " + gamertag;
+    if (outcome == Outcome::CREATED || outcome == Outcome::RECOVERED) {
+        Log(LogKind::SUCCESS, "Xbox Live %s (%s) %s", who.c_str(), live_profiles::FormatUserId(end.user.id).c_str(),
+            outcome == Outcome::CREATED ? "created" : "recovered");
+        LoadProfiles(view);
+        const std::vector<int> shown = ListShownProfiles(view, services);
+        for (size_t row = 0; row < shown.size(); row++) {
+            if (view.profiles[static_cast<size_t>(shown[row])].id == end.user.id)
+                view.liveProfile = live_profiles::Selection{static_cast<int>(row), false, 0};
+        }
+    } else if (profile_creation::IsInformation(outcome)) {
+        Log(LogKind::INFO, "Xbox Live %s: %s", who.c_str(), notice.title.c_str());
+    } else {
+        Log(LogKind::FAILURE, "%s", profile_creation::FormatFailureLog(request, outcome, facts, gamertag).c_str());
+    }
+    if (outcome != Outcome::REGISTERED)
+        Notify(view, notice.title, notice.detail);
+}
+
+// ADD: a profile at the highlighted and active service, step by step (profile_creation::GetNextStep): whether the
+// person has a registration key; without one the page with the e-mail address and the request for a registration;
+// with one the page with the gamertag and the key, the console's registration with the key, then the creation. A
+// request that did not succeed goes back to the page with its texts; they stay for the next ADD too, but for a
+// profile that was created.
+void AddProfile(screen::View &view, const std::vector<live_services::Service> &services)
+{
+    using profile_creation::Answer;
+    using profile_creation::Outcome;
+    using profile_creation::Step;
+    // A copy: the dialogs draw while the settings may be read again.
+    const live_services::Service service = services[static_cast<size_t>(view.liveSelected)];
+    Step step = Step::ASK_KEY;
+    while (step != Step::DONE) {
+        Answer answer = Answer::ACCEPTED;
+        if (step == Step::ASK_KEY) {
+            answer = AskRegistrationKey(view);
+        } else if (step == Step::PAGE) {
+            answer = ShowAddPage(view);
+        } else {
+            profile_creation::Request request = profile_creation::GetStepRequest(step);
+            bool named = profileEntry.path == profile_creation::Path::COMPLETE;
+            RequestEnd end = SendRequest(view, service, request, profileEntry.gamertag, profileEntry.email, profile_creation::FormatKey(profileEntry.key));
+            Outcome outcome = FindRequestOutcome(request, end);
+            ReportOutcome(view, services, request, end, outcome, named ? profileEntry.gamertag : std::string());
+            answer = profile_creation::IsInformation(outcome) ? Answer::ACCEPTED : Answer::REJECTED;
+            if (outcome == Outcome::CREATED)
+                profileEntry = ProfileEntry{};
+        }
+        step = profile_creation::GetNextStep(step, profileEntry.path, answer);
+    }
+}
+
+// --- RECOVER: a profile of the active service onto this console (profile_recovery.hpp)
+
+// What RECOVER keeps between its steps; the gamertag also from one attempt to the next.
+struct RecoveryEntry {
+    std::string gamertag;
+    std::string key;
+};
+
+RecoveryEntry recoveryEntry;
+
+// RECOVER's pages: SEND RECOVERY KEY with the gamertag, or RECOVER PROFILE with the gamertag and the key.
+profile_creation::Answer ShowRecoveryPage(screen::View &view, bool withKey)
+{
+    bool pressed = false;
+    if (withKey) {
+        const PageRow rows[] = {MakeGamertagRow(recoveryEntry.gamertag), MakeRecoveryKeyRow(recoveryEntry.key)};
+        pressed = RunFormPage(view, profile_recovery::RECOVER_TITLE, rows, profile_recovery::RECOVER_BUTTON);
+    } else {
+        const PageRow rows[] = {MakeGamertagRow(recoveryEntry.gamertag)};
+        pressed = RunFormPage(view, profile_recovery::SEND_TITLE, rows, profile_recovery::SEND_BUTTON);
+    }
+    return pressed ? profile_creation::Answer::ACCEPTED : profile_creation::Answer::BACK;
+}
+
+// RECOVER: step by step (profile_recovery::GetNextStep): whether the person has a recovery key; the page that asks
+// the service to send one, or the page with the gamertag (the selected profile's to start with) and the key, the
+// console's registration with them, then the recovery. A key that was sent leads to the page with the key; a wrong
+// key stays there; an expired one leads to sending a new one.
+void RecoverProfile(screen::View &view, const std::vector<live_services::Service> &services, const live_profiles::Profile *selected)
+{
+    using profile_creation::Answer;
+    using profile_creation::Outcome;
+    using profile_recovery::Reply;
+    using profile_recovery::Step;
+    // A copy: the dialogs draw while the settings may be read again.
+    const live_services::Service service = services[static_cast<size_t>(view.liveSelected)];
+    if (selected != nullptr)
+        recoveryEntry.gamertag = selected->gamertag;
+    recoveryEntry.key.clear();
+    Step step = Step::ASK_KEY;
+    while (step != Step::DONE) {
+        Answer answer = Answer::ACCEPTED;
+        Reply reply = Reply::NONE;
+        if (step == Step::ASK_KEY) {
+            answer = AskYesNoLeave(view, profile_recovery::KEY_QUESTION);
+        } else if (step == Step::SEND_PAGE || step == Step::RECOVER_PAGE) {
+            answer = ShowRecoveryPage(view, step == Step::RECOVER_PAGE);
+        } else {
+            profile_creation::Request request = profile_recovery::GetStepRequest(step);
+            RequestEnd end = SendRequest(view, service, request, recoveryEntry.gamertag, {}, recoveryEntry.key);
+            Outcome outcome = FindRequestOutcome(request, end);
+            reply = profile_recovery::ClassifyReply(outcome, end.serviceCode);
+            ReportOutcome(view, services, request, end, outcome, recoveryEntry.gamertag);
+            // A key is used once: when the profile is recovered or the key has expired, the next one is typed from nothing.
+            if (reply == Reply::RECOVERED || reply == Reply::KEY_EXPIRED)
+                recoveryEntry.key.clear();
+        }
+        step = profile_recovery::GetNextStep(step, answer, reply);
+    }
+}
+
+// A on the highlighted action, while the highlighted service, the active one and the selection allow it.
+void PressProfileAction(screen::View &view, const std::vector<live_services::Service> &services, live_profiles::Action action)
+{
+    const live_profiles::Profile *selected = FindSelectedProfile(view, services);
+    int active = screen::FindActiveLiveService(view.address);
+    if (!live_profiles::GetActionState(action, services, view.liveSelected, active, selected != nullptr).enabled)
+        return;
+    switch (action) {
+    case live_profiles::Action::ADD:
+        AddProfile(view, services);
+        break;
+    case live_profiles::Action::RECOVER:
+        RecoverProfile(view, services, selected);
+        break;
+    case live_profiles::Action::DELETE_PROFILE:
+        DeleteProfile(view, *selected);
+        break;
+    }
+}
+
+// The profiles panel: the D-pad moves along the list and the actions, and left out of them to the services; on a
+// profile's row A selects it for the actions and Y opens its details; on the actions A presses the highlighted one.
+void PressOnProfiles(screen::View &view, const std::vector<live_services::Service> &services, Button button)
+{
+    const std::vector<int> shown = ListShownProfiles(view, services);
+    int count = static_cast<int>(shown.size());
+    view.liveProfile = live_profiles::ClampSelection(view.liveProfile, count);
+    bool leaves = false;
+    if (button == Button::DPAD_UP) {
+        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::UP, count);
+    } else if (button == Button::DPAD_DOWN) {
+        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::DOWN, count);
+    } else if (button == Button::DPAD_LEFT) {
+        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::LEFT, count);
+    } else if (button == Button::DPAD_RIGHT) {
+        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::RIGHT, count);
+    } else if (view.liveProfile.onActions) {
+        if (button == Button::A)
+            PressProfileAction(view, services, static_cast<live_profiles::Action>(view.liveProfile.action));
+    } else if (button == Button::A) {
+        view.liveSelectedUser = view.profiles[static_cast<size_t>(shown[static_cast<size_t>(view.liveProfile.profile)])].id;
+    } else if (button == Button::Y) {
+        ShowProfileDetails(view, view.profiles[static_cast<size_t>(shown[static_cast<size_t>(view.liveProfile.profile)])]);
+    }
+    if (leaves)
+        view.livePane = live_profiles::Pane::SERVICE;
+}
+
+// A on a service that is not the active one: asks, then makes it the active one as ApplyLiveService saves it.
+void EnableLiveService(screen::View &view, const std::vector<live_services::Service> &services, int row)
+{
+    const live_services::Service &service = services[static_cast<size_t>(row)];
+    bool fixedAddress = view.address.saved.manual;
+    if (row == screen::FindActiveLiveService(view.address) || !live_services::CanChoose(service, fixedAddress))
+        return;
+    // A plain question: the warning's look is for what removes something.
+    if (!Confirm(view, live_profiles::FormatEnableQuestion(service.label), live_profiles::ENABLE_DETAIL))
+        return;
+    screen::SetDnsSetting(view.address, live_services::PickService(services, screen::GetDnsSetting(view.address.saved), fixedAddress, row, true));
+    ApplyLiveService(view);
+    // Saved or not, the DNS servers as edited are the saved ones again: the tab leaves no change pending on IP ADDRESS.
+    screen::SetDnsSetting(view.address, screen::GetDnsSetting(view.address.saved));
+}
+
+// The XBOX LIVE tab: the panel with the focus takes the press. In the services panel up and down move the highlight,
+// which the profiles panel follows; right goes to that panel; A enables the highlighted service and Y
+// opens its details.
+void PressOnLive(screen::View &view, Button button)
+{
+    // Without a network (no address yet, no cable) the tab is greyed out and takes no press.
+    if (!screen::GetLiveAvailability().enabled)
+        return;
+    const std::vector<live_services::Service> services = screen::ListLiveServices();
+    int last = static_cast<int>(services.size()) - 1;
+    view.liveSelected = std::clamp(view.liveSelected, 0, last);
+    if (view.livePane == live_profiles::Pane::PROFILES) {
+        PressOnProfiles(view, services, button);
+        return;
+    }
+    int row = view.liveSelected;
+    if (button == Button::DPAD_UP)
+        row = std::max(0, row - 1);
+    else if (button == Button::DPAD_DOWN)
+        row = std::min(last, row + 1);
+    if (row != view.liveSelected) {
+        // Another service's list: its highlight starts at the top, and no profile of it is selected.
+        view.liveSelected = row;
+        view.liveProfile = live_profiles::Selection{};
+        view.liveSelectedUser = 0;
+    } else if (button == Button::DPAD_RIGHT) {
+        view.livePane = live_profiles::Pane::PROFILES;
+        view.liveProfile = live_profiles::EnterSelection(static_cast<int>(ListShownProfiles(view, services).size()));
+    } else if (button == Button::A) {
+        EnableLiveService(view, services, row);
+    } else if (button == Button::Y) {
+        // The service's details, where its DNS servers are: the rows show names only. Copies: the notice draws
+        // while the settings may be read again.
+        const std::string name = services[static_cast<size_t>(row)].label;
+        const std::string details = screen::DescribeLiveService(view.address, row);
+        Notify(view, name, details);
+    }
 }
 
 void ScrollLog(screen::View &view, int lines)
@@ -745,6 +1565,9 @@ void PressButton(screen::View &view, Button button)
     case screen::Tab::TITLES:
         PressOnTitles(view, button);
         break;
+    case screen::Tab::LIVE:
+        PressOnLive(view, button);
+        break;
     case screen::Tab::ADDRESS:
         PressOnAddress(view, button);
         break;
@@ -771,8 +1594,11 @@ void PullTrigger(screen::View &view, Button trigger)
     if (!view.confirmingDelete) {
         int tab = (static_cast<int>(view.tab) + (left ? screen::TAB_COUNT - 1 : 1)) % screen::TAB_COUNT;
         view.tab = static_cast<screen::Tab>(tab);
-        if (view.tab == screen::Tab::ADDRESS)
+        // Both tabs show the console's network settings: read again as either opens.
+        if (view.tab == screen::Tab::ADDRESS || view.tab == screen::Tab::LIVE)
             LoadAddresses(view.address);
+        if (view.tab == screen::Tab::LIVE)
+            OpenLiveTab(view);
     }
 }
 
@@ -836,6 +1662,7 @@ int main()
     view.openFolders.insert(screen::TitleNodeKey(dashSettings.devFolder));
     RefreshTitles(view);
     LoadAddresses(view.address);
+    LogLiveService(view.address.saved);
     std::thread(WatchDisc).detach();
     console_status::StartRefreshing();
     SpeedMeter uploads;
@@ -844,6 +1671,7 @@ int main()
     uint32_t statusRevision = console_status::GetRevision();
     uint64_t filesChangedAt = 0;
     uint64_t lastFrame = 0;
+    bool liveWasAvailable = true;  // the XBOX LIVE tab could be used at the last frame (screen::GetLiveAvailability)
     for (;;) {
         gamepad::ButtonEvent event;
         while (gamepad::NextButtonEvent(&event)) {
@@ -883,6 +1711,13 @@ int main()
             continue;
         }
         lastFrame = now;
+        // The XBOX LIVE tab comes back from a network that was down as it opens: the focus on the active service.
+        bool liveAvailable = screen::GetLiveAvailability().enabled;
+        if (liveAvailable && !liveWasAvailable && view.tab == screen::Tab::LIVE) {
+            LoadAddresses(view.address);
+            OpenLiveTab(view);
+        }
+        liveWasAvailable = liveAvailable;
         view.titleDisc = discState == xodk::title::DiscState::TITLE;
         screen::Draw(view);
     }

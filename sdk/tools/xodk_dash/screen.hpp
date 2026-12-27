@@ -6,8 +6,10 @@
 // (<xodk/ui/ui.hpp>) in Vegur Regular, on a canvas 480 units tall: 640 wide at 480p, 854 at 720p (when the console
 // offers it).
 //
-// Under the logo, a panel with the console's address (FTP) and the debugger's (DEBUGGER); under it five tabs, each with
-// the rest of the screen to itself: TITLES (each title folder's titles), IP ADDRESS (the console's network settings and
+// Under the logo, a panel with the console's address (FTP) and the debugger's (DEBUGGER); under it six tabs, each with
+// the rest of the screen to itself: TITLES (each title folder's titles), XBOX LIVE (two panels: the Xbox Live service the
+// console signs in to, chosen by its DNS servers, and the stored Xbox Live profiles of the highlighted service with
+// their details and actions), IP ADDRESS (the console's network settings and
 // the debugger's address, typed on the on-screen keyboard), EXTENSIONS (OXOS's kernel extensions and their states, each
 // turned on or off with its radio buttons), ACTIVITY LOG and EXIT (dashboard, reboot, power off); the console card with
 // its lamps beside them all, and the dash's version under the tabs' box.
@@ -24,18 +26,21 @@
 #include <xodk/ui/ui.hpp>
 #include "address_settings.hpp"
 #include "extensions.hpp"
+#include "live_profiles.hpp"
+#include "live_services.hpp"
 #include "titles.hpp"
 
 namespace dash::screen {
 
 enum class Tab : uint8_t {
     TITLES,
+    LIVE,
     ADDRESS,
     EXTENSIONS,
     LOG,
     EXIT,
 };
-inline constexpr int TAB_COUNT = 5;
+inline constexpr int TAB_COUNT = 6;
 
 // The EXIT tab's buttons: OXOS's Boot Manager first when the console has it (ListExitActions).
 enum class ExitAction : uint8_t {
@@ -83,6 +88,26 @@ struct AddressEditor {
     return editor.values != editor.saved || editor.debugger != editor.savedDebugger;
 }
 
+// A text being typed on the widgets' modal keyboard, over whatever tab is shown.
+struct TextEntry {
+    bool open = false;
+    xodk::ui::KeyboardState keyboard;  // its title names what is typed
+    xodk::ui::TextBoxState box;
+};
+
+// A page of text fields with a button, as the widgets' modal form page, over whatever tab is shown (ADD's and
+// RECOVER's pages). The fields point into boxes, which stays as it is while the page is open.
+struct FormPage {
+    bool open = false;
+    std::string title;
+    std::vector<xodk::ui::TextBoxState> boxes;  // each text field's text, in the fields' order
+    std::vector<xodk::ui::Field> fields;        // the text fields, then the button
+    int selected = 0;                           // the selected field
+    std::string line;                           // under the rows: why the button cannot be pressed, or what the
+                                                // highlighted empty field looks like; empty for none
+    bool lineIsHint = false;                    // the line is such a hint: drawn dim, not as a warning
+};
+
 // One direction's transfers as the screen shows them.
 struct TransferView {
     int running;            // 0: nothing moves this way
@@ -101,7 +126,14 @@ struct View {
     uint32_t treeRevision = 0;          // counts the changes to titleList and openFolders: the tree is made again after one
     std::string selectedNode;           // the TITLES tab's selected node (its key), the first when none
     int deleteTitle = -1;               // the title (in titles) whose folder the delete box is about
+    std::string deleteFolder;           // that folder's path: the question stays about it when the list is read again
     AddressEditor address;
+    live_profiles::Pane livePane = live_profiles::Pane::SERVICE;  // the XBOX LIVE tab's panel that has the focus
+    int liveSelected = 0;                          // the highlighted row of the services panel, whose profiles are listed
+    live_profiles::Selection liveProfile;          // the profiles panel's highlight: a row of the list, or an action under it
+    uint64_t liveSelectedUser = 0;                 // the profile selected with A for the actions (its user id), 0 for none
+    std::vector<live_profiles::Profile> profiles;  // the console's stored users, read as the tab opens and after a delete
+    uint32_t profilesRevision = 0;                 // counts the readings of profiles: their rows' text is made again after one
     size_t logScroll = 0;  // log lines scrolled back from the newest
     int extensionSelected = 0;  // the selected row of the EXTENSIONS tab (one past the list: its buttons)
     int extensionColumn = FIRST_COLUMN;  // ON or OFF on an extension's row, APPLY or RESET on the buttons
@@ -113,7 +145,14 @@ struct View {
     std::string question;           // a question answered with A (yes) or B (no) over the tab, empty when none
     bool questionIsNotice = false;  // the question is a notice: A or B closes it
     bool questionIsWait = false;    // the question is a wait the dash ends itself: no buttons
-    std::string questionDetail;     // a line under it in small text, empty when none
+    bool questionIsWarning = false; // the question is a warning: drawn as one, with questionAlert
+    std::string questionDetail;     // lines under it in small text ("\n" between them), empty when none
+    std::string questionAlert;      // a line under those in the dialog's colour, empty when none
+    bool questionKeepsCase = false; // questionDetail is drawn as written (an e-mail address), not in capitals
+    std::string questionAlternative;  // a third answer on X ("NO"): B's is then CANCEL; empty when there is none
+    bool questionCancellable = false; // a wait that B cancels
+    TextEntry entry;                // a text typed on the modal keyboard over the tab (a new profile's gamertag)
+    FormPage page;                  // a page of fields under that keyboard (ADD's and RECOVER's)
     std::string deleteRefusal;      // why it cannot be deleted (the dash runs from it), empty when it can
     bool launching = false;
     std::string message;   // what is starting, while launching
@@ -133,23 +172,25 @@ void Close();
 // How many lines the ACTIVITY LOG tab shows, for scrolling by a page.
 [[nodiscard]] size_t GetLogLinesShown();
 
-// The TITLES tab's tree as it shows now: each title folder, under an open one its subfolders and its titles' folders,
-// under an open subfolder the same again, under an open title's folder its XBEs.
+// The TITLES tab's tree as it shows now: each title folder, under an open one its subfolders, its titles' folders and
+// its own XBEs, under an open subfolder the same again, under an open title's folder its XBEs.
 enum class TitleNodeKind : uint8_t {
     TITLE_FOLDER,  // a title folder of xodk_dash.ini, "F:\Games"
     SUBFOLDER,     // a folder in it with no XBE of its own, "F:\Games\Racing"
     FOLDER,        // a title's folder, "F:\Games\Some Title"
-    XBE,           // an XBE in that
+    XBE,           // an XBE in that, or directly in a title folder or a subfolder
 };
 
 struct TitleNode {
     TitleNodeKind kind;
     int depth;          // 0 for a title folder
     std::string key;    // TitleNodeKey: the same node after the list is read again
-    std::string label;  // a title folder's path, a folder's name, an XBE's file name
+    std::string label;  // a title folder's path (titles::FormatTitleFolder), a folder's name, an XBE's file name
     int title;          // the XBE (in View::titleList); for a title's folder its first XBE; -1 for the other folders
     bool open;          // a folder showing what is in it
     bool deploy;        // the deploy folder, or in it
+    bool deletable;     // B deletes its title's folder (titles::CheckDelete): a title's folder under the deploy folder, or an XBE in one
+    bool unavailable;   // a title folder that could not be listed: it does not open
     int count;          // a title folder's titles, a folder's XBEs
     std::string path;   // a folder's or an XBE's path as the console spells it
     std::string location;  // the title folder it is under (its own path for a title folder)
@@ -161,9 +202,35 @@ struct TitleNode {
 // ("e:\\games>racing\\kart"), so a folder under two title folders (E:\\ and E:\\Games) is two nodes.
 [[nodiscard]] std::string TitleNodeKey(const std::string &location, const std::string &path = {});
 
+// An address row's name ("DNS 1", "DEBUGGER ADDRESS"), as the keyboard's title while the row is typed; empty for the
+// other rows.
+[[nodiscard]] const char *GetAddressRowLabel(int row);
+
 // Whether row is shown on the IP ADDRESS tab, and whether it can be selected (an address only while its mode is STATIC).
 [[nodiscard]] bool IsAddressRowShown(const AddressEditor &editor, int row);
 [[nodiscard]] bool IsAddressRowSelectable(const AddressEditor &editor, int row);
+
+// The XBOX LIVE tab's rows: Default, then xodk_dash.ini's services or the built-in ones.
+[[nodiscard]] std::vector<live_services::Service> ListLiveServices();
+
+// Whether the XBOX LIVE tab can be used now, by the network's state as the console card shows it, and why not. Cheap:
+// asked every frame.
+[[nodiscard]] live_profiles::Availability GetLiveAvailability();
+
+// The details dialog's lines for the service on row (live_services::DescribeDetails).
+[[nodiscard]] std::string DescribeLiveService(const AddressEditor &editor, int row);
+
+// The row of the active service: the one the saved DNS servers are, or -1 when they are no service's.
+[[nodiscard]] int FindActiveLiveService(const AddressEditor &editor);
+
+// The name of the Live service whose first DNS server is values' DNS 1, or empty: for no service's, and while the DNS
+// servers are the network's own.
+[[nodiscard]] std::string FindDnsServiceName(const address_settings::Editable &values);
+
+// values' DNS servers as the Live services' rules take them, and setting written into the editor's values (the saved
+// servers put back when it is the network's own, so going back to the saved choice leaves no change pending).
+[[nodiscard]] live_services::DnsSetting GetDnsSetting(const address_settings::Editable &values);
+void SetDnsSetting(AddressEditor &editor, const live_services::DnsSetting &setting);
 
 // Whether extension is to be on: as its radio buttons were set, else as oxos_extensions.ini has it.
 [[nodiscard]] bool IsWantedOn(const View &view, const extensions::Extension &extension);

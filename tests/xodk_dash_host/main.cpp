@@ -5,7 +5,12 @@
 // documents, debugger_line.cpp), on the
 // build machine: turning extensions on and off in oxos_extensions.ini and setting the debugger's address in oxos_gdb.ini,
 // keeping every other line, comment and line ending; the DEBUGGER line under the logo from oxos_gdb's status line; and
-// the title folders in xodk_dash.ini; and OXOS's version text. Each
+// the title folders in xodk_dash.ini; the title list made from a made-up disk (title_list.cpp: an XBE directly in a title
+// folder, the order, a title folder that cannot be listed, what may be deleted); the Xbox Live services (the
+// live_service lines of xodk_dash.ini, the row the console's DNS servers are, the one row that is on); the XBOX LIVE
+// tab's profiles panel (live_profiles.cpp: the split in two panels, which profiles a highlighted service lists, the
+// highlight's moves, which actions the highlighted and the active service allow, what the dialogs say) and ADD's flow
+// (profile_creation.cpp: the two paths' steps, the checks of what is typed, the service's codes); and OXOS's version text. Each
 // check prints "xodk_dash_host: PASS name" or "xodk_dash_host: FAIL name" with the text it got; the exit status is the
 // number of failures.
 
@@ -13,9 +18,17 @@
 #include "debugger_line.hpp"
 #include "extensions.hpp"
 #include "extension_settings.hpp"
+#include "live_profiles.hpp"
+#include "live_registration.hpp"
+#include "live_services.hpp"
+#include "profile_creation.hpp"
+#include "profile_recovery.hpp"
+#include "titles.hpp"
 
 #include <cstdio>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace ini = xodk::runtime::files::ini;
 
@@ -231,6 +244,169 @@ void CheckFtpPassiveSettings()
     Check("three numbers are not an address", Parse("ftp_passive_address = 10.0.2\n").ftpPassiveAddress.empty());
 }
 
+// A service as one text: "NAME|PRIMARY|SECONDARY", and "|DOMAIN" for one with a domain.
+std::string Summarise(const dash::live_services::Service &service)
+{
+    return service.label + "|" + service.primaryDns + "|" + service.secondaryDns + (service.domain.empty() ? "" : "|" + service.domain);
+}
+
+std::string Summarise(const std::vector<dash::live_services::Service> &services)
+{
+    std::string text;
+    for (const dash::live_services::Service &service : services)
+        text += (text.empty() ? "" : "; ") + Summarise(service);
+    return text;
+}
+
+// A live_service line's value read: the service, or "error: " and why not.
+std::string ReadService(const char *value)
+{
+    dash::live_services::Service service;
+    std::string problem = dash::live_services::ParseService(value, &service);
+    return problem.empty() ? Summarise(service) : "error: " + problem;
+}
+
+// The live_service lines of xodk_dash.ini: the name quoted or not, spaces, one server, bad addresses, the numbering.
+void CheckLiveServiceLines()
+{
+    using dash::live_services::ListServices;
+    Check("a quoted name", ReadService("\"My Service\",192.0.2.10,192.0.2.11"), "My Service|192.0.2.10|192.0.2.11");
+    Check("a quoted name keeps brackets, dots and commas", ReadService("\"Test (a.b), east\",192.0.2.10,192.0.2.11"), "Test (a.b), east|192.0.2.10|192.0.2.11");
+    Check("a quoted name keeps its spaces", ReadService("\" My  Service \",192.0.2.10,192.0.2.11"), " My  Service |192.0.2.10|192.0.2.11");
+    Check("a name without quotes", ReadService("My Service,192.0.2.10,192.0.2.11"), "My Service|192.0.2.10|192.0.2.11");
+    Check("spaces around the commas", ReadService("  \"My Service\" , 192.0.2.10 ,\t192.0.2.11  "), "My Service|192.0.2.10|192.0.2.11");
+    Check("spaces around the commas, no quotes", ReadService(" My Service , 192.0.2.10 , 192.0.2.11 "), "My Service|192.0.2.10|192.0.2.11");
+    Check("the second server left out", ReadService("\"My Service\",192.0.2.10"), "My Service|192.0.2.10|0.0.0.0");
+    Check("the second server left out after a comma", ReadService("My Service,192.0.2.10,"), "My Service|192.0.2.10|0.0.0.0");
+    Check("leading zeros are dropped", ReadService("My Service,192.000.002.010,001.1.1.1"), "My Service|192.0.2.10|1.1.1.1");
+    Check("no address", ReadService("\"My Service\""), "error: it has no DNS server after its name");
+    Check("no address, no quotes", ReadService("My Service"), "error: it has no DNS server after its name");
+    Check("an empty address", ReadService("My Service,,192.0.2.11"), "error: its first DNS server is not an IPv4 address");
+    Check("a name as an address", ReadService("My Service,dns.example,192.0.2.11"), "error: its first DNS server is not an IPv4 address");
+    Check("a number past 255", ReadService("My Service,192.0.2.256"), "error: its first DNS server is not an IPv4 address");
+    Check("three numbers", ReadService("My Service,192.0.2"), "error: its first DNS server is not an IPv4 address");
+    Check("0.0.0.0 as the first server", ReadService("My Service,0.0.0.0,192.0.2.11"), "error: its first DNS server is not an IPv4 address");
+    Check("a bad second server", ReadService("My Service,192.0.2.10,192.0.2."), "error: its second DNS server is not an IPv4 address");
+    Check("a third server is no domain", ReadService("My Service,192.0.2.10,192.0.2.11,192.0.2.12"),
+          "error: its domain is not a host name of at most 19 characters");
+    Check("a domain after the servers, as written", ReadService("\"My Service\",192.0.2.10,192.0.2.11,Example-1.net"),
+          "My Service|192.0.2.10|192.0.2.11|Example-1.net");
+    Check("spaces around the domain", ReadService("My Service, 192.0.2.10, 192.0.2.11 , example.net "), "My Service|192.0.2.10|192.0.2.11|example.net");
+    Check("a domain with the second server left out", ReadService("My Service,192.0.2.10,,example.net"), "My Service|192.0.2.10|0.0.0.0|example.net");
+    Check("an empty domain is none", ReadService("My Service,192.0.2.10,192.0.2.11,"), "My Service|192.0.2.10|192.0.2.11");
+    Check("a domain in the second server's place", ReadService("My Service,192.0.2.10,example.net"),
+          "error: its second DNS server is not an IPv4 address");
+    Check("a domain with a space", ReadService("My Service,192.0.2.10,192.0.2.11,example net"),
+          "error: its domain is not a host name of at most 19 characters");
+    Check("a fifth field", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,more"),
+          "error: its domain is not a host name of at most 19 characters");
+    Check("a domain of 19 characters", ReadService("My Service,192.0.2.10,192.0.2.11,abcdefghijklmno.net"),
+          "My Service|192.0.2.10|192.0.2.11|abcdefghijklmno.net");
+    Check("a domain of 20 characters", ReadService("My Service,192.0.2.10,192.0.2.11,abcdefghijklmnop.net"),
+          "error: its domain is not a host name of at most 19 characters");
+    Check("no name", ReadService(",192.0.2.10,192.0.2.11"), "error: it has no name");
+    Check("an empty quoted name", ReadService("\"\",192.0.2.10"), "error: it has no name");
+    Check("a quote that does not close", ReadService("\"My Service,192.0.2.10"), "error: its name's closing quote is missing");
+    Check("text after the closing quote", ReadService("\"My\" Service,192.0.2.10"), "error: it has no DNS server after its name");
+
+    auto Parse = [](const std::string &text) {
+        return dash::settings::Parse(ini::Document::ParseText(text));
+    };
+    const std::string defaults = "Default||; XB LIVE|152.42.145.249|1.1.1.1|xb.live; Insignia|46.101.64.175|1.1.1.1|insignia.live; "
+                                 "XODK Live|3.150.193.238|1.1.1.1|team-assembly.com";
+    dash::settings::DashSettings none = Parse("title_folder1 = E:\\A\n");
+    Check("no live_service line: Default and the built-in services", Summarise(ListServices(none.liveServices, none.liveServicesListed)), defaults);
+    Check("no live_service line: nothing ignored", none.problems.empty());
+    dash::settings::DashSettings shipped = Parse("live_service1 = \"XB LIVE\",152.42.145.249,1.1.1.1,xb.live\n"
+                                                 "live_service2 = \"Insignia\",46.101.64.175,1.1.1.1,insignia.live\n"
+                                                 "live_service3 = \"XODK Live\",3.150.193.238,1.1.1.1,team-assembly.com\n");
+    Check("the default file's lines are the built-in services", Summarise(ListServices(shipped.liveServices, shipped.liveServicesListed)), defaults);
+    dash::settings::DashSettings gaps = Parse("live_service7 = \"Seven\",192.0.2.7\nLIVE_SERVICE2 = Two, 192.0.2.2, 192.0.2.3\n"
+                                              "live_service16 = Sixteen,192.0.2.16\n");
+    Check("in their numbers' order, gaps allowed, after Default", Summarise(ListServices(gaps.liveServices, gaps.liveServicesListed)),
+          "Default||; Two|192.0.2.2|192.0.2.3; Seven|192.0.2.7|0.0.0.0; Sixteen|192.0.2.16|0.0.0.0");
+    dash::settings::DashSettings many = Parse("live_service1 = One,192.0.2.1\nlive_service17 = Seventeen,192.0.2.17\nlive_service0 = Zero,192.0.2.0\n"
+                                              "live_service = None,192.0.2.20\nlive_service02 = Padded,192.0.2.2\n");
+    Check("a number past 16, 0, none or padded is ignored", Summarise(many.liveServices), "One|192.0.2.1|0.0.0.0");
+    Check("each ignored line is counted", many.problems.size() == 4);
+    Check("an ignored line is named with the reason", many.problems.empty() ? "" : many.problems[0], "live_service17 is ignored: its number is not 1 to 16");
+    dash::settings::DashSettings bad = Parse("live_service1 = \"Broken\",192.0.2\nlive_service2 = Good,192.0.2.2\n");
+    Check("a bad line is ignored, the others stay", Summarise(bad.liveServices), "Good|192.0.2.2|0.0.0.0");
+    Check("a bad line's reason", bad.problems.size() == 1 ? bad.problems[0] : "", "live_service1 is ignored: its first DNS server is not an IPv4 address");
+    dash::settings::DashSettings onlyBad = Parse("live_service1 = Broken\n");
+    Check("a file whose only line is bad lists Default alone", Summarise(ListServices(onlyBad.liveServices, onlyBad.liveServicesListed)), "Default||");
+    dash::settings::DashSettings twice = Parse("live_service1 = Same,192.0.2.1\nlive_service2 = Same,192.0.2.2\n");
+    Check("two services may have one name", Summarise(twice.liveServices), "Same|192.0.2.1|0.0.0.0; Same|192.0.2.2|0.0.0.0");
+    Check("the title folders are read beside them", Parse("title_folder1 = E:\\A\nlive_service1 = One,192.0.2.1\n").titleFolders[0], "E:\\A");
+}
+
+// A DNS setting as one text: "auto", or "PRIMARY, SECONDARY".
+std::string Summarise(const dash::live_services::DnsSetting &setting)
+{
+    return setting.manual ? setting.primaryDns + ", " + setting.secondaryDns : "auto";
+}
+
+// The row the console's DNS servers are, and the rule that one row is on.
+void CheckLiveServiceChoice()
+{
+    using namespace dash::live_services;
+    const std::vector<Service> services = ListServices({Service{"One", "192.0.2.1", "192.0.2.9", ""}, Service{"Two", "192.0.2.2", "0.0.0.0", ""}}, true);
+    const DnsSetting automatic{false, "192.0.2.1", "192.0.2.9"};
+    const DnsSetting one{true, "192.0.2.1", "192.0.2.9"};
+    const DnsSetting two{true, "192.0.2.2", "0.0.0.0"};
+    const DnsSetting custom{true, "192.0.2.1", "192.0.2.8"};
+    Check("the network's own servers: Default", FindService(services, automatic, false) == 0);
+    Check("a service's servers set by hand: its row", FindService(services, one, false) == 1 && FindService(services, two, false) == 2);
+    Check("another second server: no row", FindService(services, custom, false) == -1);
+    Check("the servers the other way round: no row", FindService(services, DnsSetting{true, "192.0.2.9", "192.0.2.1"}, false) == -1);
+    Check("servers set by hand to nothing: no row, not Default", FindService(services, DnsSetting{true, "0.0.0.0", "0.0.0.0"}, false) == -1);
+    Check("two rows with the same servers: the first", FindService(ListServices({services[1], services[1]}, true), one, false) == 1);
+    Check("ON takes the row's servers", Summarise(PickService(services, automatic, false, 2, true)), "192.0.2.2, 0.0.0.0");
+    Check("ON on another row turns the first off", FindService(services, PickService(services, one, false, 2, true), false) == 2);
+    Check("ON on Default: the network's own servers", Summarise(PickService(services, two, false, 0, true)), "auto");
+    Check("ON from servers that are no row's", Summarise(PickService(services, custom, false, 1, true)), "192.0.2.1, 192.0.2.9");
+    Check("ON on the row that is on changes nothing", PickService(services, one, false, 1, true) == one);
+    Check("OFF on the row that is on goes back to Default", Summarise(PickService(services, two, false, 2, false)), "auto");
+    Check("OFF on a row that is off changes nothing", PickService(services, one, false, 2, false) == one);
+    Check("OFF on Default changes nothing", PickService(services, automatic, false, 0, false) == automatic);
+    Check("OFF with no row on changes nothing", PickService(services, custom, false, 1, false) == custom);
+    Check("a row past the list changes nothing", PickService(services, one, false, 3, true) == one && PickService(services, one, false, -1, true) == one);
+    Check("a first DNS server's service", FindServiceName(services, "192.0.2.2"), "Two");
+    Check("with leading zeros, as IP ADDRESS shows it", FindServiceName(services, "192.000.002.001"), "One");
+    Check("a service's second DNS server is not its name's", FindServiceName(services, "192.0.2.9"), "");
+    Check("an address that is no service's", FindServiceName(services, "192.0.2.3"), "");
+    Check("no address has no name, not Default's", FindServiceName(services, "") + FindServiceName(services, "0.0.0.0"), "");
+    Check("two services with one first server: the first's name",
+          FindServiceName(ListServices({Service{"First", "192.0.2.1", "0.0.0.0", ""}, services[1]}, true), "192.0.2.1"), "First");
+    Check("the network's servers to a service's: another service", IsServiceChange(automatic, one));
+    Check("a service's servers to the network's: another service", IsServiceChange(two, automatic));
+    Check("one service's servers to another's: another service", IsServiceChange(one, two));
+    Check("another second server: another service", IsServiceChange(one, custom));
+    Check("the same servers applied again: the same service", !IsServiceChange(one, DnsSetting{true, "192.0.2.1", "192.0.2.9"}));
+    Check("the network's servers both times, whatever is kept for later: the same service",
+          !IsServiceChange(automatic, DnsSetting{false, "192.0.2.2", "0.0.0.0"}));
+    // With a fixed address the network gives no DNS servers: Default cannot be chosen and is never the row that is on.
+    Check("Default can be chosen with DHCP, not with a fixed address", CanChoose(services[0], false) && !CanChoose(services[0], true));
+    Check("a service can be chosen with either", CanChoose(services[1], false) && CanChoose(services[1], true));
+    Check("a fixed address without DNS servers set by hand: no row", FindService(services, automatic, true) == -1);
+    Check("a fixed address with a service's servers: its row", FindService(services, two, true) == 2);
+    Check("ON on Default with a fixed address changes nothing", PickService(services, two, true, 0, true) == two);
+    Check("OFF on the row that is on, with a fixed address, changes nothing", PickService(services, two, true, 2, false) == two);
+    Check("ON on a service with a fixed address takes its servers", Summarise(PickService(services, automatic, true, 1, true)), "192.0.2.1, 192.0.2.9");
+    Check("Default with a fixed address says why it cannot be chosen", DescribeReason(services[0], true), "NEEDS DHCP");
+    Check("Default on DHCP says nothing", DescribeReason(services[0], false), "");
+    Check("a service's row says nothing: no address is shown", DescribeReason(services[1], true).empty() && DescribeReason(services[2], false).empty());
+    Check("the custom servers' line names no address", std::string(CUSTOM_LINE), "CUSTOM DNS SERVERS");
+    Check("a service's details", DescribeDetails(Service{"Example Live", "192.0.2.1", "192.0.2.9", "example.net"}, true),
+          "NAME  Example Live\nDNS 1  192.0.2.1\nDNS 2  192.0.2.9\nDOMAIN  example.net\nACTIVE");
+    Check("a service with one server and no domain", DescribeDetails(services[2], false),
+          "NAME  Two\nDNS 1  192.0.2.2\nDNS 2  NONE\nDOMAIN  NONE\nNOT ACTIVE");
+    Check("Default's details: fixed words and the original service's domain", DescribeDetails(services[0], true),
+          "NAME  Default\nDNS 1  DEFAULT\nDNS 2  DEFAULT\nDOMAIN  xbox.com\nACTIVE");
+    Check("Default's details while not active", DescribeDetails(services[0], false),
+          "NAME  Default\nDNS 1  DEFAULT\nDNS 2  DEFAULT\nDOMAIN  xbox.com\nNOT ACTIVE");
+}
+
 void CheckOxosVersion()
 {
     using dash::debugger_line::ReadOxosVersion;
@@ -248,16 +424,981 @@ void CheckOxosVersion()
     Check("no NUL within 32 bytes", ReadOxosVersion(unended), "");
 }
 
+// A made-up disk: each folder that exists with its entries, and how often each was listed and measured.
+struct TestDisk {
+    std::map<std::string, std::vector<dash::titles::FolderEntry>> folders;
+    std::map<std::string, std::string> certificateNames;  // by XBE path
+    std::vector<std::string> listed;
+    std::vector<std::string> measured;
+
+    dash::titles::Disk Open()
+    {
+        dash::titles::Disk disk;
+        disk.listFolder = [this](const std::string &folder, std::vector<dash::titles::FolderEntry> *entries) {
+            listed.push_back(folder);
+            entries->clear();
+            auto found = folders.find(folder);
+            if (found == folders.end())
+                return false;
+            *entries = found->second;
+            return true;
+        };
+        disk.readTitleName = [this](const std::string &xbe) {
+            auto found = certificateNames.find(xbe);
+            return found == certificateNames.end() ? std::string() : found->second;
+        };
+        disk.measureFolder = [this](const std::string &folder) {
+            measured.push_back(folder);
+            return uint64_t{5000};
+        };
+        return disk;
+    }
+};
+
+dash::titles::FolderEntry File(const char *name, uint64_t size = 100)
+{
+    return dash::titles::FolderEntry{name, false, size, 1'700'000'000};
+}
+
+dash::titles::FolderEntry Folder(const char *name)
+{
+    return dash::titles::FolderEntry{name, true, 0, 0};
+}
+
+// A list in one line: each title as its path with its name, size and kind, then the subfolders, then the folders read.
+std::string Summarise(const dash::titles::TitleList &list)
+{
+    std::string text;
+    for (const dash::titles::InstalledTitle &title : list.titles) {
+        text += title.path + " [" + title.name + "] " + std::to_string(title.bytes) + (title.ownsFolder ? " folder " + title.folder : " file") + " in " +
+                title.parent + "\n";
+    }
+    for (const dash::titles::Subfolder &subfolder : list.subfolders)
+        text += "subfolder " + subfolder.path + "\n";
+    for (const dash::titles::ListedFolder &folder : list.listedFolders)
+        text += std::string(folder.available ? "read " : "unavailable ") + folder.path + "\n";
+    return text;
+}
+
+std::string Join(const std::vector<std::string> &items)
+{
+    std::string text;
+    for (const std::string &item : items)
+        text += (text.empty() ? "" : "|") + item;
+    return text;
+}
+
+// A drive's top folder as a title folder ("C:", as the settings keep it): its own XBEs are titles after its titles'
+// folders, each kind by name in any case; its files that are not XBEs are nothing; its folders without an XBE are
+// subfolders; nothing below the folders directly in it is read; and no folder is measured outside the deploy folder.
+void CheckDriveTitleFolder()
+{
+    using namespace dash::titles;
+    TestDisk disk;
+    disk.folders["C:"] = {File("xboxdash.xbe", 1'900'000), File("Zeta.XBE", 300), File("notes.txt"), File("alpha.xbe", 200), Folder("tools"),
+                          Folder("Apps"), Folder("fonts")};
+    disk.folders["C:\\tools"] = {File("default.xbe"), File("second.xbe"), Folder("data")};
+    disk.folders["C:\\Apps"] = {Folder("One")};
+    disk.folders["C:\\Apps\\One"] = {File("default.xbe")};
+    disk.folders["C:\\fonts"] = {File("font.bin")};
+    disk.certificateNames["C:\\xboxdash.xbe"] = "Dashboard";
+    disk.certificateNames["C:\\tools\\default.xbe"] = "Tools";
+    TitleList list;
+    ListFolder(disk.Open(), "C:", "C:", false, &list);
+    Check("a drive's top folder: titles' folders, then its own XBEs, then the subfolders", Summarise(list),
+          "C:\\tools\\default.xbe [Tools] 0 folder tools in C:\n"
+          "C:\\tools\\second.xbe [tools] 0 folder tools in C:\n"
+          "C:\\alpha.xbe [alpha.xbe] 200 file in C:\n"
+          "C:\\xboxdash.xbe [Dashboard] 1900000 file in C:\n"
+          "C:\\Zeta.XBE [Zeta.XBE] 300 file in C:\n"
+          "subfolder C:\\Apps\nsubfolder C:\\fonts\n"
+          "read C:\n");
+    Check("only the folder and the folders directly in it are read", Join(disk.listed), "C:|C:\\tools|C:\\Apps|C:\\fonts");
+    Check("nothing is measured outside the deploy folder", Join(disk.measured), "");
+    Check("an XBE without a folder has none to name", GetOwnFolder(list.titles[2]), "");
+    Check("a title's own folder", GetOwnFolder(list.titles[0]), "C:\\tools");
+}
+
+// The deploy folder: each title's folder is measured once, the deploy folder itself never; its own XBE's size is the file's.
+void CheckDeployFolderSizes()
+{
+    using namespace dash::titles;
+    TestDisk disk;
+    disk.folders["E:\\XODK-DEV"] = {File("loose.xbe", 4096), Folder("demo"), Folder("empty")};
+    disk.folders["E:\\XODK-DEV\\demo"] = {File("default.xbe"), File("other.xbe")};
+    disk.folders["E:\\XODK-DEV\\empty"] = {};
+    TitleList list;
+    ListFolder(disk.Open(), "E:\\XODK-DEV", "E:\\XODK-DEV", true, &list);
+    Check("the deploy folder: folders' sizes measured, an XBE's its own", Summarise(list),
+          "E:\\XODK-DEV\\demo\\default.xbe [demo] 5000 folder demo in E:\\XODK-DEV\n"
+          "E:\\XODK-DEV\\demo\\other.xbe [demo] 5000 folder demo in E:\\XODK-DEV\n"
+          "E:\\XODK-DEV\\loose.xbe [loose.xbe] 4096 file in E:\\XODK-DEV\n"
+          "subfolder E:\\XODK-DEV\\empty\n"
+          "read E:\\XODK-DEV\n");
+    Check("a title's folder is measured once, the deploy folder never", Join(disk.measured), "E:\\XODK-DEV\\demo");
+    // A drive's top folder as the deploy folder is not measured either.
+    TestDisk drive;
+    drive.folders["E:"] = {File("loose.xbe", 4096), Folder("demo")};
+    drive.folders["E:\\demo"] = {File("default.xbe")};
+    TitleList driveList;
+    ListFolder(drive.Open(), "E:", "E:", true, &driveList);
+    Check("a drive as the deploy folder is never measured whole", Join(drive.measured), "E:\\demo");
+}
+
+// A title folder that cannot be listed (no such drive, no such folder) is unavailable; one that is there and empty is not.
+void CheckAvailability()
+{
+    using namespace dash::titles;
+    TestDisk disk;
+    disk.folders["E:\\Empty"] = {};
+    disk.folders["E:\\Games"] = {Folder("Kart")};
+    disk.folders["E:\\Games\\Kart"] = {File("default.xbe")};
+    TitleList list;
+    dash::titles::Disk opened = disk.Open();
+    for (const char *folder : {"E:\\Games", "E:\\Empty", "K:", "E:\\Missing"})
+        ListFolder(opened, folder, folder, false, &list);
+    Check("the folders read, and those that could not be", Summarise(list),
+          "E:\\Games\\Kart\\default.xbe [Kart] 0 folder Kart in E:\\Games\n"
+          "read E:\\Games\nread E:\\Empty\nunavailable K:\nunavailable E:\\Missing\n");
+    Check("a folder with titles is available", IsAvailable(list, "E:\\Games"));
+    Check("an empty folder is available", IsAvailable(list, "E:\\Empty"));
+    Check("a drive that is not there is unavailable", !IsAvailable(list, "K:"));
+    Check("a folder that is not there is unavailable", !IsAvailable(list, "E:\\Missing"));
+    Check("an unavailable folder was read all the same", IsListed(list, "K:", "K:"));
+    // The folder is made (a deploy, an FTP client): the next list has it.
+    disk.folders["E:\\Missing"] = {File("new.xbe")};
+    TitleList again;
+    ListFolder(opened, "E:\\Missing", "E:\\Missing", false, &again);
+    Check("a folder made later is available in the next list", IsAvailable(again, "E:\\Missing") && again.titles.size() == 1);
+}
+
+void CheckTitlePaths()
+{
+    using namespace dash::titles;
+    Check("a name in a folder", JoinPath("E:\\Games", "Kart"), "E:\\Games\\Kart");
+    Check("a name in a drive's top folder", JoinPath("C:", "xboxdash.xbe"), "C:\\xboxdash.xbe");
+    Check("a name in a drive's top folder with its backslash", JoinPath("C:\\", "xboxdash.xbe"), "C:\\xboxdash.xbe");
+    Check("a drive as the screen names it", FormatTitleFolder("C:"), "C:\\");
+    Check("a folder as the screen names it", FormatTitleFolder("E:\\XODK-DEV"), "E:\\XODK-DEV");
+    Check("a title without a name: its folder's", GetFallbackName("E:\\XODK-DEV\\demo\\default.xbe"), "demo");
+    Check("a title without a name in a drive's top folder: its file's", GetFallbackName("C:\\xboxdash.xbe"), "xboxdash.xbe");
+}
+
+// A title as CheckDelete sees it: in parent under the title folder location, in its own folder or (folder empty) without one.
+dash::titles::InstalledTitle MakeTitle(const char *location, const char *parent, const char *folder, bool deployFolder)
+{
+    dash::titles::InstalledTitle title{};
+    title.location = location;
+    title.parent = parent;
+    title.folder = folder;
+    title.file = "default.xbe";
+    title.ownsFolder = folder[0] != '\0';
+    title.inDeployFolder = deployFolder;
+    return title;
+}
+
+// What the dash may delete: a title's own folder under the deploy folder, at any depth, and nothing else.
+void CheckDeleteRule()
+{
+    using namespace dash::titles;
+    const std::vector<std::string> folders{"E:\\XODK-DEV", "F:\\Games", "E:", "E:\\XODK-DEV\\nested"};
+    auto Ask = [&folders](const char *location, const char *parent, const char *folder, bool deployFolder) {
+        return std::string(DescribeDeleteAnswer(CheckDelete(MakeTitle(location, parent, folder, deployFolder), folders)));
+    };
+    const std::string notDeploy = "ONLY THE DEPLOY TARGET'S TITLES CAN BE DELETED";
+    const std::string noFolder = "ONLY A TITLE'S OWN FOLDER CAN BE DELETED";
+    Check("deploy folder, a title's folder: deleted", Ask("E:\\XODK-DEV", "E:\\XODK-DEV", "demo", true), "");
+    Check("deploy folder, a title's folder in a subfolder: deleted", Ask("E:\\XODK-DEV", "E:\\XODK-DEV\\ports", "demo", true), "");
+    Check("deploy folder, a title's folder two subfolders down: deleted", Ask("E:\\XODK-DEV", "E:\\XODK-DEV\\ports\\old", "demo", true), "");
+    Check("deploy folder, its own XBE: not deleted", Ask("E:\\XODK-DEV", "E:\\XODK-DEV", "", true), noFolder);
+    Check("deploy folder, a subfolder's own XBE: not deleted", Ask("E:\\XODK-DEV", "E:\\XODK-DEV\\ports", "", true), noFolder);
+    Check("another title folder, a title's folder: not deleted", Ask("F:\\Games", "F:\\Games", "Kart", false), notDeploy);
+    Check("another title folder, a title's folder in a subfolder: not deleted", Ask("F:\\Games", "F:\\Games\\Racing", "Kart", false), notDeploy);
+    Check("another title folder, its own XBE: not deleted", Ask("F:\\Games", "F:\\Games", "", false), notDeploy);
+    Check("another title folder, a subfolder's own XBE: not deleted", Ask("F:\\Games", "F:\\Games\\Racing", "", false), notDeploy);
+    Check("a drive as the deploy folder, a title's folder: deleted", Ask("E:", "E:", "demo", true), "");
+    Check("a drive as the deploy folder, its own XBE: not deleted", Ask("E:", "E:", "", true), noFolder);
+    Check("a drive that is not the deploy folder, its own XBE: not deleted", Ask("E:", "E:", "", false), notDeploy);
+    Check("a title folder inside the deploy folder is not deleted as a title", Ask("E:", "E:", "xodk-dev", true), "A TITLE FOLDER CANNOT BE DELETED");
+    Check("a title folder inside the deploy folder, by its other name", Ask("E:\\XODK-DEV", "E:\\XODK-DEV", "Nested\\", true),
+          "A TITLE FOLDER CANNOT BE DELETED");
+    // A title that claims a folder of its own without naming one would name the folder it is in: never deleted.
+    InstalledTitle unnamed = MakeTitle("E:\\XODK-DEV", "E:\\XODK-DEV", "", true);
+    unnamed.ownsFolder = true;
+    Check("a title with no folder name: not deleted", std::string(DescribeDeleteAnswer(CheckDelete(unnamed, folders))), noFolder);
+}
+
 }  // namespace
+
+// The XBOX LIVE tab's two panels: equal widths inside the tab's panel at both screen widths, with room for the
+// profiles panel's three actions and for a service's name beside its radio buttons.
+void CheckLiveSplit()
+{
+    using namespace dash::live_profiles;
+    // The tab's panel is 418 units wide on a 640-unit canvas (right of a 200-unit card) and 570 on an 854-unit one.
+    Split narrow = SplitPanel(214, 418, 6, 6);
+    Check("640 wide: two panels of 200 units", narrow.leftX == 220 && narrow.leftWidth == 200 && narrow.rightX == 426 && narrow.rightWidth == 200);
+    Check("640 wide: the right panel ends 6 units inside the tab's panel", narrow.rightX + narrow.rightWidth == 214 + 418 - 6);
+    Split wide = SplitPanel(276, 570, 6, 6);
+    Check("854 wide: two panels of 276 units", wide.leftX == 282 && wide.leftWidth == 276 && wide.rightX == 564 && wide.rightWidth == 276);
+    Check("854 wide: the right panel ends 6 units inside the tab's panel", wide.rightX + wide.rightWidth == 276 + 570 - 6);
+    Check("the gap between the two", narrow.rightX - (narrow.leftX + narrow.leftWidth) == 6 && wide.rightX - (wide.leftX + wide.leftWidth) == 6);
+}
+
+std::string DescribeSelection(const dash::live_profiles::Selection &selection)
+{
+    return selection.onActions ? "action " + std::to_string(selection.action) + " (profile " + std::to_string(selection.profile) + ")"
+                               : "profile " + std::to_string(selection.profile);
+}
+
+// The profiles panel's highlight: along the list, from its last row to the actions and back, along the actions, and
+// out to the services by left.
+void CheckProfileSelection()
+{
+    using namespace dash::live_profiles;
+    Check("entering a list starts on its first row", DescribeSelection(EnterSelection(3)), "profile 0");
+    Check("entering an empty list starts on the actions", DescribeSelection(EnterSelection(0)), "action 0 (profile 0)");
+    Selection selection;
+    Check("up on the first profile stays", !MoveSelection(selection, Direction::UP, 3) && DescribeSelection(selection) == "profile 0");
+    Check("right on a profile stays", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "profile 0");
+    Check("down goes to the next profile", !MoveSelection(selection, Direction::DOWN, 3) && DescribeSelection(selection) == "profile 1");
+    Check("left on a profile leaves for the services", MoveSelection(selection, Direction::LEFT, 3) && DescribeSelection(selection) == "profile 1");
+    static_cast<void>(MoveSelection(selection, Direction::DOWN, 3));
+    Check("down on the last profile goes to the actions",
+          !MoveSelection(selection, Direction::DOWN, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
+    Check("down on the actions stays", !MoveSelection(selection, Direction::DOWN, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
+    Check("right goes to the next action", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 1 (profile 2)");
+    Check("and to the last", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 2 (profile 2)");
+    Check("right on the last action stays", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 2 (profile 2)");
+    Check("left goes back along the actions", !MoveSelection(selection, Direction::LEFT, 3) && DescribeSelection(selection) == "action 1 (profile 2)");
+    static_cast<void>(MoveSelection(selection, Direction::LEFT, 3));
+    Check("left on the first action leaves for the services",
+          MoveSelection(selection, Direction::LEFT, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
+    Check("up goes back to the profile that was highlighted", !MoveSelection(selection, Direction::UP, 3) && DescribeSelection(selection) == "profile 2");
+    Check("a list that became shorter keeps the highlight inside it", DescribeSelection(ClampSelection(selection, 1)), "profile 0");
+    Selection none;
+    Check("without profiles the highlight is on the actions", DescribeSelection(ClampSelection(none, 0)), "action 0 (profile 0)");
+    Check("and up stays on them", !MoveSelection(none, Direction::UP, 0) && DescribeSelection(none) == "action 0 (profile 0)");
+}
+
+std::string DescribeActions(const std::vector<dash::live_services::Service> &services, int highlighted, int active, bool profileSelected)
+{
+    using namespace dash::live_profiles;
+    std::string text;
+    for (int index = 0; index < ACTION_COUNT; index++) {
+        Action action = static_cast<Action>(index);
+        ActionState state = GetActionState(action, services, highlighted, active, profileSelected);
+        text += std::string(index > 0 ? "; " : "") + GetActionLabel(action) + (state.enabled ? " on" : " off (" + state.hint + ")");
+    }
+    return text;
+}
+
+// The actions stand as ADD, RECOVER, DELETE and act for the highlighted service, only while it is the active one. ADD
+// and RECOVER are for the service with XODK's domain alone; another service's own dashboard or site does them.
+void CheckProfileActions()
+{
+    std::vector<dash::live_services::Service> services = dash::live_services::ListServices({}, false);
+    Check("the built-in services: Default, then three", services.size() == 4 && services[3].label == "XODK Live");
+    Check("the order under the list", DescribeActions(services, 3, 3, true), "ADD on; RECOVER on; DELETE on");
+    Check("XODK Live highlighted and active, none selected", DescribeActions(services, 3, 3, false), "ADD on; RECOVER on; DELETE off (SELECT A PROFILE)");
+    // A reason names the action of its own button.
+    Check("XODK Live highlighted, another service active", DescribeActions(services, 3, 2, true),
+          "ADD off (ENABLE XODK LIVE TO ADD); RECOVER off (ENABLE XODK LIVE TO RECOVER); DELETE off (ENABLE XODK LIVE TO DELETE)");
+    Check("XODK Live highlighted, another service active, none selected", DescribeActions(services, 3, 2, false),
+          "ADD off (ENABLE XODK LIVE TO ADD); RECOVER off (ENABLE XODK LIVE TO RECOVER); DELETE off (ENABLE XODK LIVE TO DELETE)");
+    Check("another service highlighted and active", DescribeActions(services, 2, 2, true),
+          "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE on");
+    Check("another service highlighted and active, none selected", DescribeActions(services, 2, 2, false),
+          "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE off (SELECT A PROFILE)");
+    Check("another service highlighted, XODK active", DescribeActions(services, 1, 3, true),
+          "ADD off (USE XB LIVE TO ADD); RECOVER off (USE XB LIVE TO RECOVER); DELETE off (ENABLE XB LIVE TO DELETE)");
+    // Default's ADD and RECOVER are dim without a reason line.
+    Check("Default highlighted and active, a profile selected", DescribeActions(services, 0, 0, true), "ADD off (); RECOVER off (); DELETE on");
+    Check("Default highlighted and active, none selected", DescribeActions(services, 0, 0, false),
+          "ADD off (); RECOVER off (); DELETE off (SELECT A PROFILE)");
+    Check("Default highlighted, a service active", DescribeActions(services, 0, 3, true),
+          "ADD off (); RECOVER off (); DELETE off (ENABLE DEFAULT TO DELETE)");
+    Check("custom DNS servers saved: no active service", DescribeActions(services, 3, -1, true),
+          "ADD off (NO ACTIVE SERVICE); RECOVER off (NO ACTIVE SERVICE); DELETE off (NO ACTIVE SERVICE)");
+    Check("custom DNS servers saved, another service highlighted", DescribeActions(services, 2, -1, true),
+          "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE off (NO ACTIVE SERVICE)");
+    Check("custom DNS servers saved, Default highlighted", DescribeActions(services, 0, -1, true),
+          "ADD off (); RECOVER off (); DELETE off (NO ACTIVE SERVICE)");
+    Check("a row beyond the table is no service", DescribeActions(services, 9, 9, true),
+          "ADD off (NO SERVICE); RECOVER off (NO SERVICE); DELETE off (NO SERVICE)");
+    std::vector<dash::live_services::Service> own = dash::live_services::ListServices(
+        {{"Renamed", "192.0.2.1", "0.0.0.0", "Team-Assembly.COM"}, {"XODK", "192.0.2.2", "0.0.0.0", ""}}, true);
+    Check("a renamed line with the domain, in other capitals, is the service", DescribeActions(own, 1, 1, true), "ADD on; RECOVER on; DELETE on");
+    Check("the name without the domain is not", DescribeActions(own, 2, 2, true), "ADD off (USE XODK TO ADD); RECOVER off (USE XODK TO RECOVER); DELETE on");
+    Check("the question before a service is enabled names it", dash::live_profiles::FormatEnableQuestion("Xb Live"),
+          "ENABLE XBOX LIVE SERVICE XB LIVE?");
+    Check("and says the network restarts", std::string(dash::live_profiles::ENABLE_DETAIL), "THE NETWORK RESTARTS.");
+}
+
+// What a row and the details dialog say of a profile: never the key or the pass code's inputs, which a Profile does
+// not hold.
+void CheckProfileDetails()
+{
+    using namespace dash::live_profiles;
+    Check("a user's id in hex", FormatUserId(0x0009000000000ABC), "0009000000000ABC");
+    Check("no sign-in time", FormatSignInTime(0), "NEVER");
+    Check("the first minute of 1970", FormatSignInTime(116444736000000000ULL), "1970-01-01 00:00 UTC");
+    Check("a time in a leap year", FormatSignInTime(133536853450000000ULL), "2024-02-29 13:02 UTC");
+    Check("a row's line with a pass code", DescribePasscode(true), "PASS CODE SET");
+    Check("and without", DescribePasscode(false), "NO PASS CODE");
+    Profile profile;
+    profile.id = 0x0009000000000ABC;
+    profile.gamertag = "Test Pilot";
+    profile.requiresPasscode = true;
+    profile.verified = true;
+    profile.domain = "example.net";
+    profile.realm = "Example.Net";
+    profile.slot = 2;
+    profile.lastSignInTime = 133536853450000000ULL;
+    const std::vector<dash::live_services::Service> services = dash::live_services::ListServices(
+        {{"No Domain", "192.0.2.1", "0.0.0.0", ""}, {"Example Live", "192.0.2.2", "0.0.0.0", "EXAMPLE.net"}}, true);
+    Check("the details of a profile", DescribeProfile(profile, services),
+          "USER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nSERVICE  EXAMPLE LIVE\nREALM  EXAMPLE.NET\nPASS CODE  SET\nACCOUNT SLOT  3 OF 8\n"
+          "LAST SIGN-IN  2024-02-29 13:02 UTC\nRECORD  VALID");
+    profile.requiresPasscode = false;
+    profile.lastSignInTime = 0;
+    profile.slot = 7;
+    Check("without a pass code and a sign-in, of no service in the table", DescribeProfile(profile, {}),
+          "USER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nREALM  EXAMPLE.NET\nPASS CODE  NONE\nACCOUNT SLOT  8 OF 8\n"
+          "LAST SIGN-IN  NEVER\nRECORD  VALID");
+    profile.verified = false;
+    Check("a profile whose record could not be read", DescribeProfile(profile, services), "USER ID  0009000000000ABC\nRECORD  NOT VALID");
+    Check("the delete question names the gamertag", FormatDeleteQuestion("Test Pilot"), "DELETE TEST PILOT?");
+    Check("and has one line under it", std::string(DELETE_DETAIL), "REMOVES THE PROFILE FROM THIS CONSOLE.");
+}
+
+// A width of one unit a character, for the rows' fitting.
+float CountCharacters(std::string_view text)
+{
+    return static_cast<float>(text.size());
+}
+
+// A profile's row: the gamertag and its domain in brackets, as stored; the bracket part is what is shortened.
+void CheckProfileRows()
+{
+    using namespace dash::live_profiles;
+    Check("the gamertag and the domain as stored", FormatProfileRow("TestPilot", "Example.Net", 40, CountCharacters), "TestPilot (Example.Net)");
+    Check("exactly the width", FormatProfileRow("TestPilot", "Example.Net", 23, CountCharacters), "TestPilot (Example.Net)");
+    Check("a unit less: the domain is shortened", FormatProfileRow("TestPilot", "Example.Net", 22, CountCharacters), "TestPilot (Example...)");
+    Check("further", FormatProfileRow("TestPilot", "Example.Net", 16, CountCharacters), "TestPilot (Ex..)");
+    Check("none of the domain left", FormatProfileRow("TestPilot", "Example.Net", 14, CountCharacters), "TestPilot (..)");
+    Check("no room for the brackets: the gamertag alone", FormatProfileRow("TestPilot", "Example.Net", 13, CountCharacters), "TestPilot");
+    Check("the gamertag is never shortened here", FormatProfileRow("TestPilot", "Example.Net", 4, CountCharacters), "TestPilot");
+    Check("a profile without a domain", FormatProfileRow("TestPilot", "", 40, CountCharacters), "TestPilot");
+}
+
+// The XBOX LIVE tab is in use only while the network runs with a cable in; else it says why in the console card's words.
+void CheckLiveAvailability()
+{
+    using namespace dash::live_profiles;
+    auto Describe = [](bool running, bool stopped, bool cableOut, bool manualAddress) {
+        Availability availability = GetAvailability(NetworkFacts{running, stopped, cableOut, manualAddress});
+        return std::string(availability.enabled ? "enabled" : "disabled: ") + availability.reason;
+    };
+    Check("a running network with a cable", Describe(true, false, false, false), "enabled");
+    Check("a running network with a fixed address", Describe(true, false, false, true), "enabled");
+    Check("a running network without link", Describe(true, false, true, false), "disabled: NO CABLE");
+    Check("a network that waits for DHCP", Describe(false, false, false, false), "disabled: WAITING FOR DHCP");
+    Check("a network that applies a fixed address", Describe(false, false, false, true), "disabled: APPLYING STATIC ADDRESS");
+    Check("a network stopped for a launch", Describe(false, true, false, false), "disabled: NO NETWORK");
+}
+
+// The gamertags of the profiles the service on row lists, in the list's order.
+std::string ListGamertags(const std::vector<dash::live_profiles::Profile> &profiles, const std::vector<dash::live_services::Service> &services, int row)
+{
+    std::string names;
+    for (int index : dash::live_profiles::ListServiceProfiles(profiles, services, row))
+        names += (names.empty() ? "" : ", ") + profiles[static_cast<size_t>(index)].gamertag;
+    return names;
+}
+
+// The profiles panel lists the highlighted service's profiles, by the domain in each: a service with a domain its
+// own, Default the original service's, a service without a domain the ones that are nobody's.
+void CheckServiceProfiles()
+{
+    using namespace dash::live_profiles;
+    using dash::live_services::FindDomainService;
+    using dash::live_services::IsSameDomain;
+    const std::vector<dash::live_services::Service> services = dash::live_services::ListServices(
+        {{"No Domain", "192.0.2.1", "0.0.0.0", ""}, {"Example Live", "192.0.2.2", "0.0.0.0", "example.net"},
+         {"Other Live", "192.0.2.3", "0.0.0.0", "other.example"}}, true);
+    Check("domains compare without regard to case", IsSameDomain("Example.NET", "example.net") && !IsSameDomain("example.net", "example.org"));
+    Check("two empty domains are not the same", !IsSameDomain("", ""));
+    Check("the service of a domain", FindDomainService(services, "OTHER.example") == 3 && FindDomainService(services, "nowhere.example") == -1);
+    Check("no domain is no service's", FindDomainService(services, "") == -1);
+    const std::vector<dash::live_services::Service> builtIn = dash::live_services::ListServices({}, false);
+    Check("the built-in domains", FindDomainService(builtIn, "XB.Live") == 1 && FindDomainService(builtIn, "insignia.live") == 2 &&
+                                      FindDomainService(builtIn, "Team-Assembly.com") == 3);
+
+    std::vector<Profile> profiles(6);
+    const char *names[] = {"Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"};
+    const char *domains[] = {"example.net", "XBOX.com", "nowhere.example", "EXAMPLE.NET", "", "other.example"};
+    for (size_t index = 0; index < profiles.size(); index++) {
+        profiles[index].gamertag = names[index];
+        profiles[index].domain = domains[index];
+    }
+    Check("the original service's domain", std::string(dash::live_services::ORIGINAL_DOMAIN), "xbox.com");
+    Check("a service with a domain lists the profiles that hold it, case ignored", ListGamertags(profiles, services, 2), "Alpha, Delta");
+    Check("another service its own", ListGamertags(profiles, services, 3), "Foxtrot");
+    std::vector<Profile> capitals = profiles;
+    capitals[5].domain = "OTHER.EXAMPLE";
+    capitals[5].realm = "EXAMPLE.NET";
+    Check("a domain in capitals is the same service's, and the realm is never looked at", ListGamertags(capitals, services, 3) == "Foxtrot" &&
+                                                                                           ListGamertags(capitals, services, 2) == "Alpha, Delta");
+    Check("Default lists the original service's profiles", ListGamertags(profiles, services, 0), "Bravo");
+    Check("a service without a domain lists the profiles of no service, one without a domain among them", ListGamertags(profiles, services, 1),
+          "Charlie, Echo");
+    Check("a row beyond the table lists none", ListGamertags(profiles, services, 9).empty() && ListGamertags(profiles, services, -1).empty());
+    Check("no profiles, none listed", ListGamertags({}, services, 0).empty());
+    Check("only the list of a service without a domain shows domains",
+          !ShowsDomains(services, 0) && ShowsDomains(services, 1) && !ShowsDomains(services, 2) && !ShowsDomains(services, 9));
+    Check("the heading names the highlighted service", FormatHeading(services, 2), "EXAMPLE LIVE PROFILES");
+    Check("Default's heading", FormatHeading(services, 0), "DEFAULT PROFILES");
+    Check("the list's text without profiles", std::string(NO_PROFILES), "NO PROFILES");
+}
+
+const char *NameStep(dash::profile_creation::Step step)
+{
+    using dash::profile_creation::Step;
+    switch (step) {
+    case Step::ASK_KEY:
+        return "ask key";
+    case Step::PAGE:
+        return "page";
+    case Step::REQUESTING:
+        return "requesting";
+    case Step::REGISTERING:
+        return "registering";
+    case Step::CREATING:
+        return "creating";
+    case Step::DONE:
+        return "done";
+    }
+    return "";
+}
+
+// The steps ADD goes through for a run of answers, from the first question, whose answer chooses the path.
+std::string WalkSteps(std::initializer_list<dash::profile_creation::Answer> answers)
+{
+    using namespace dash::profile_creation;
+    Step step = Step::ASK_KEY;
+    Path path = Path::REQUEST;
+    std::string walked = NameStep(step);
+    for (Answer answer : answers) {
+        if (step == Step::ASK_KEY && answer != Answer::BACK)
+            path = ChoosePath(answer);
+        step = GetNextStep(step, path, answer);
+        walked += std::string(" > ") + NameStep(step);
+    }
+    return walked;
+}
+
+// ADD: the first question chooses the path and each path is one page. Without a key a registration is requested;
+// with one the console is registered with the key, then the profile created. A request that did not succeed goes
+// back to the page.
+void CheckProfileCreationSteps()
+{
+    using namespace dash::profile_creation;
+    const Answer yes = Answer::ACCEPTED;
+    const Answer no = Answer::DECLINED;
+    const Answer failed = Answer::REJECTED;
+    const Answer back = Answer::BACK;
+    Check("yes has a key, no requests a registration", ChoosePath(yes) == Path::COMPLETE && ChoosePath(no) == Path::REQUEST);
+    Check("a key: the page, the console's registration, the creation", WalkSteps({yes, yes, yes, yes}),
+          "ask key > page > registering > creating > done");
+    Check("no key: the page, the request for a registration", WalkSteps({no, yes, yes}), "ask key > page > requesting > done");
+    Check("B on the first question leaves ADD", WalkSteps({back}), "ask key > done");
+    Check("B on the page goes back to the first question", WalkSteps({yes, back, no}), "ask key > page > ask key > page");
+    Check("a registration that is refused goes back to the page: no creation", WalkSteps({yes, yes, failed}), "ask key > page > registering > page");
+    Check("a creation that is refused goes back to the page, and the next try registers again", WalkSteps({yes, yes, yes, failed, yes}),
+          "ask key > page > registering > creating > page > registering");
+    Check("a request that is refused goes back to its page", WalkSteps({no, yes, failed, yes, yes}),
+          "ask key > page > requesting > page > requesting > done");
+    Check("the steps' requests", GetStepRequest(Step::REQUESTING) == Request::REGISTRATION_REQUEST &&
+                                     GetStepRequest(Step::REGISTERING) == Request::CONSOLE_REGISTRATION &&
+                                     GetStepRequest(Step::CREATING) == Request::CREATION);
+    Check("the pages' titles and buttons", std::string(CREATE_TITLE) + " / " + CREATE_BUTTON + " / " + REQUEST_TITLE + " / " + REQUEST_BUTTON,
+          "CREATE PROFILE / CREATE / REQUEST REGISTRATION / REQUEST");
+    Check("the waits", std::string(GetWaitTitle(Request::REGISTRATION_REQUEST)) + " / " + GetWaitTitle(Request::RECOVERY_KEY_REQUEST) + " / " +
+                           GetWaitTitle(Request::CONSOLE_REGISTRATION) + " / " + GetWaitTitle(Request::RECOVERY_REGISTRATION) + " / " +
+                           GetWaitTitle(Request::CREATION) + " / " + GetWaitTitle(Request::RECOVERY),
+          "REQUESTING REGISTRATION... / REQUESTING RECOVERY KEY... / REGISTERING CONSOLE... / REGISTERING CONSOLE... / CREATING PROFILE... / "
+          "RECOVERING PROFILE...");
+}
+
+// The sealed registration interface of a service, by its domain.
+void CheckRegistrationEndpoints()
+{
+    using dash::live_registration::Endpoints;
+    using dash::live_registration::FindEndpoints;
+    const Endpoints *xodk = FindEndpoints("Team-Assembly.COM");
+    Check("XODK Live's endpoints are found by its domain, case ignored", xodk != nullptr);
+    if (xodk == nullptr)
+        return;
+    Check("its port and paths", std::to_string(xodk->port) + " " + std::string(xodk->requestPath) + " " + std::string(xodk->recoveryPath) + " " +
+                                    std::string(xodk->consolePath),
+          "80 /api/v1/registrations/request/sealed /api/v1/recovery/request/sealed /api/v1/xbox/sealed");
+    Check("its public key is PEM text of an RSA key of 2048 bits", xodk->publicKey.starts_with("-----BEGIN PUBLIC KEY-----\n") &&
+                                                                       xodk->publicKey.ends_with("-----END PUBLIC KEY-----\n") &&
+                                                                       xodk->publicKey.size() == 451);
+    Check("another service has none", FindEndpoints("insignia.live") == nullptr && FindEndpoints("") == nullptr);
+    const std::vector<dash::live_services::Service> builtIn = dash::live_services::ListServices({}, false);
+    Check("the shipped XODK Live line has the domain the endpoints are found by", FindEndpoints(builtIn[3].domain) == xodk);
+}
+
+// A page's line and button, as "hint: TEXT", "reason: TEXT" or "none", then "| button on" or "| button off".
+std::string DescribePage(std::initializer_list<dash::profile_creation::FieldText> fields, int selected)
+{
+    std::vector<dash::profile_creation::FieldText> texts(fields);
+    dash::profile_creation::PageState state = dash::profile_creation::GetPageState(texts, selected);
+    std::string line = state.line.empty() ? "none" : (state.isHint ? "hint: " : "reason: ") + state.line;
+    return line + (state.complete ? " | button on" : " | button off");
+}
+
+// Each field says why its text does not pass, the first cause first, and what it looks like while it is empty and
+// highlighted.
+void CheckProfilePageRules()
+{
+    using namespace dash::profile_creation;
+    auto problem = [](FieldKind kind, std::string_view text) {
+        return GetFieldProblem(kind, text);
+    };
+    Check("gamertag: none", problem(FieldKind::GAMERTAG, ""), "GAMERTAG NEEDED");
+    Check("gamertag: too long", problem(FieldKind::GAMERTAG, "ABCDEFGHIJKLMNOP"), "GAMERTAG: MAX 15 CHARACTERS");
+    Check("gamertag: a character it does not take", problem(FieldKind::GAMERTAG, "Test-Pilot"), "GAMERTAG: LETTERS, DIGITS, SPACE, UNDERSCORE ONLY");
+    Check("gamertag: its first character", problem(FieldKind::GAMERTAG, "_pilot"), "GAMERTAG: START WITH A LETTER OR DIGIT");
+    Check("gamertag: a space at the end", problem(FieldKind::GAMERTAG, "Pilot "), "GAMERTAG: NO SPACE AT THE END");
+    Check("gamertag: two spaces together", problem(FieldKind::GAMERTAG, "Test  Pilot"), "GAMERTAG: NO DOUBLE SPACE");
+    Check("gamertag: the first cause wins", problem(FieldKind::GAMERTAG, " Test  Pilot- "), "GAMERTAG: LETTERS, DIGITS, SPACE, UNDERSCORE ONLY");
+    Check("gamertag: one that passes", problem(FieldKind::GAMERTAG, "Test Pilot").empty());
+    Check("e-mail: none", problem(FieldKind::EMAIL, ""), "E-MAIL NEEDED");
+    Check("e-mail: too long", problem(FieldKind::EMAIL, std::string(117, 'a') + "@example.net"), "E-MAIL: MAX 128 CHARACTERS");
+    Check("e-mail: a space", problem(FieldKind::EMAIL, "test pilot@example.net"), "E-MAIL: NO SPACES");
+    Check("e-mail: no @", problem(FieldKind::EMAIL, "example.net"), "E-MAIL: NEEDS NAME@DOMAIN");
+    Check("e-mail: nothing before the @", problem(FieldKind::EMAIL, "@example.net"), "E-MAIL: NEEDS NAME@DOMAIN");
+    Check("e-mail: nothing after the @", problem(FieldKind::EMAIL, "pilot@"), "E-MAIL: NEEDS NAME@DOMAIN");
+    Check("e-mail: two @", problem(FieldKind::EMAIL, "a@b@example.net"), "E-MAIL: NEEDS NAME@DOMAIN");
+    Check("e-mail: no dot after the @", problem(FieldKind::EMAIL, "pilot@example"), "E-MAIL: NEEDS A DOT AFTER @");
+    Check("e-mail: a dot right after the @, or at the end", problem(FieldKind::EMAIL, "pilot@.net") == "E-MAIL: NEEDS A DOT AFTER @" &&
+                                                                problem(FieldKind::EMAIL, "pilot@example.") == "E-MAIL: NEEDS A DOT AFTER @");
+    Check("e-mail: one that passes", problem(FieldKind::EMAIL, "pilot@example.net").empty());
+    Check("confirmation: another address", GetFieldProblem(FieldKind::EMAIL_CONFIRMATION, "pilot@example.org", "pilot@example.net"),
+          "ADDRESSES DO NOT MATCH");
+    Check("confirmation: the same address in other capitals", GetFieldProblem(FieldKind::EMAIL_CONFIRMATION, "PILOT@example.NET", "pilot@example.net").empty());
+    Check("registration key: none, or the pattern's dash alone", problem(FieldKind::REGISTRATION_KEY, "") == "REGISTRATION KEY NEEDED" &&
+                                                                     problem(FieldKind::REGISTRATION_KEY, "-") == "REGISTRATION KEY NEEDED");
+    Check("registration key: how many are typed", problem(FieldKind::REGISTRATION_KEY, "2345-678"), "KEY: 7 OF 12 CHARACTERS");
+    Check("registration key: a character outside its alphabet", problem(FieldKind::REGISTRATION_KEY, "2345-6789-ABCI"),
+          "KEY: USE 2-9 AND A-Z WITHOUT I, L, O");
+    Check("registration key: one that passes", problem(FieldKind::REGISTRATION_KEY, "2345-6789-abcd").empty());
+    Check("recovery key: none", problem(FieldKind::RECOVERY_KEY, ""), "RECOVERY KEY NEEDED");
+    Check("recovery key: how many are typed", problem(FieldKind::RECOVERY_KEY, "01234"), "KEY: 5 OF 10 DIGITS");
+    Check("recovery key: not a digit", problem(FieldKind::RECOVERY_KEY, "01234-6789"), "KEY: DIGITS ONLY");
+    Check("recovery key: one that passes", problem(FieldKind::RECOVERY_KEY, "0123456789").empty());
+    Check("the hints", std::string(GetFieldHint(FieldKind::GAMERTAG)) + " / " + GetFieldHint(FieldKind::EMAIL) + " / " +
+                           GetFieldHint(FieldKind::EMAIL_CONFIRMATION) + " / " + GetFieldHint(FieldKind::REGISTRATION_KEY) + " / " +
+                           GetFieldHint(FieldKind::RECOVERY_KEY),
+          "1-15 LETTERS, DIGITS, SPACE, UNDERSCORE / NAME@DOMAIN / NAME@DOMAIN / 12 CHARACTERS, AS E-MAILED / 10 DIGITS, AS E-MAILED");
+
+    // CREATE PROFILE: the gamertag and the registration key; the button is row 2.
+    const FieldKind tag = FieldKind::GAMERTAG;
+    const FieldKind key = FieldKind::REGISTRATION_KEY;
+    Check("create: nothing typed, the gamertag highlighted: its hint", DescribePage({{tag, ""}, {key, ""}}, 0),
+          "hint: 1-15 LETTERS, DIGITS, SPACE, UNDERSCORE | button off");
+    Check("create: nothing typed, the key highlighted: its hint", DescribePage({{tag, ""}, {key, ""}}, 1),
+          "hint: 12 CHARACTERS, AS E-MAILED | button off");
+    Check("create: a bad gamertag highlighted: why", DescribePage({{tag, "Pilot "}, {key, ""}}, 0), "reason: GAMERTAG: NO SPACE AT THE END | button off");
+    Check("create: a good gamertag highlighted, no key: the key is needed", DescribePage({{tag, "Test Pilot"}, {key, ""}}, 0),
+          "reason: REGISTRATION KEY NEEDED | button off");
+    Check("create: the empty key highlighted beside a bad gamertag: the key's hint", DescribePage({{tag, "Pilot "}, {key, ""}}, 1),
+          "hint: 12 CHARACTERS, AS E-MAILED | button off");
+    Check("create: a key the pattern left with its dash alone is empty", DescribePage({{tag, "Test Pilot"}, {key, "-"}}, 1),
+          "hint: 12 CHARACTERS, AS E-MAILED | button off");
+    Check("create: a short key highlighted: how many", DescribePage({{tag, "Test Pilot"}, {key, "2345-6789-"}}, 1),
+          "reason: KEY: 8 OF 12 CHARACTERS | button off");
+    Check("create: the first field's reason comes first", DescribePage({{tag, "Test  Pilot"}, {key, "2345"}}, 1),
+          "reason: GAMERTAG: NO DOUBLE SPACE | button off");
+    Check("create: both pass", DescribePage({{tag, "Test Pilot"}, {key, "2345-6789-ABCD"}}, 2), "none | button on");
+    // REQUEST REGISTRATION: the address twice.
+    const FieldKind mail = FieldKind::EMAIL;
+    const FieldKind again = FieldKind::EMAIL_CONFIRMATION;
+    Check("request: nothing typed", DescribePage({{mail, ""}, {again, ""}}, 0), "hint: NAME@DOMAIN | button off");
+    Check("request: not an address", DescribePage({{mail, "pilot@example"}, {again, ""}}, 0), "reason: E-MAIL: NEEDS A DOT AFTER @ | button off");
+    Check("request: the confirmation empty and highlighted", DescribePage({{mail, "pilot@example.net"}, {again, ""}}, 1),
+          "hint: NAME@DOMAIN | button off");
+    Check("request: the confirmation empty, the address highlighted", DescribePage({{mail, "pilot@example.net"}, {again, ""}}, 0),
+          "reason: ADDRESSES DO NOT MATCH | button off");
+    Check("request: the confirmation differs", DescribePage({{mail, "pilot@example.net"}, {again, "pilot@example.org"}}, 1),
+          "reason: ADDRESSES DO NOT MATCH | button off");
+    Check("request: the same address in other capitals", DescribePage({{mail, "Pilot@Example.net"}, {again, "pilot@EXAMPLE.NET"}}, 2),
+          "none | button on");
+    // RECOVER's pages.
+    const FieldKind recovery = FieldKind::RECOVERY_KEY;
+    Check("send key: no gamertag", DescribePage({{tag, ""}}, 0), "hint: 1-15 LETTERS, DIGITS, SPACE, UNDERSCORE | button off");
+    Check("send key: a gamertag", DescribePage({{tag, "Test Pilot"}}, 1), "none | button on");
+    Check("recover: the empty key highlighted", DescribePage({{tag, "Test Pilot"}, {recovery, ""}}, 1), "hint: 10 DIGITS, AS E-MAILED | button off");
+    Check("recover: a short key", DescribePage({{tag, "Test Pilot"}, {recovery, "01234"}}, 1), "reason: KEY: 5 OF 10 DIGITS | button off");
+    Check("recover: both pass", DescribePage({{tag, "Test Pilot"}, {recovery, "0123456789"}}, 2), "none | button on");
+}
+
+// What is typed is checked before the service is asked: the service's gamertag rule, an e-mail address's form, and
+// a registration key's alphabet and length.
+void CheckProfileCreationTexts()
+{
+    using namespace dash::profile_creation;
+    for (const char *good : {"A", "Test Pilot", "9lives", "a_b c_d", "ABCDEFGHIJKLMNO", "x_"})
+        Check(std::string("a gamertag: \"") + good + "\"", IsGamertagAllowed(good));
+    for (const char *bad : {"", " Pilot", "_pilot", "Pilot ", "Test  Pilot", "ABCDEFGHIJKLMNOP", "Test-Pilot", "Pil\xC3\xB6t", "a.b", "a\tb"})
+        Check(std::string("not a gamertag: \"") + bad + "\"", !IsGamertagAllowed(bad));
+    for (const char *good : {"a@b.c", "test.pilot+xbox@example.net", "A_B-C@sub.example.org"})
+        Check(std::string("an e-mail address: ") + good, IsEmailAllowed(good));
+    for (const char *bad : {"", "example.net", "@example.net", "pilot@", "pilot@example", "pilot@.net", "pilot@example.", "a@b@example.net",
+                            "test pilot@example.net", "pil\xC3\xB6t@example.net"})
+        Check(std::string("not an e-mail address: \"") + bad + "\"", !IsEmailAllowed(bad));
+    Check("an e-mail address of 128 bytes", IsEmailAllowed(std::string(116, 'a') + "@example.net"));
+    Check("one of 129 bytes is too long", !IsEmailAllowed(std::string(117, 'a') + "@example.net"));
+    for (const char *good : {"ABCD-EFGH-JKMN", "ABCDEFGHJKMN", "abcd-efgh-jkmn", "2345 6789 PQRS", "wxyz23456789"})
+        Check(std::string("a registration key: ") + good, IsKeyAllowed(good));
+    for (const char *bad : {"", "ABCD-EFGH-JKM", "ABCD-EFGH-JKMNP", "ABCD-EFGH-JKLM", "ABCD-EFGH-JKM0", "ABCD-EFGH-JKM1", "ABCI-EFGH-JKMN", "ABCO-EFGH-JKMN",
+                            "ABCD_EFGH_JKMN"})
+        Check(std::string("not a registration key: \"") + bad + "\"", !IsKeyAllowed(bad));
+    Check("the key is sent as typed, without spaces", FormatKey(" abcd-EFGH jkmn "), "abcd-EFGHjkmn");
+    Check("the keyboard takes the key with its dashes", MOST_KEY_TYPED == KEY_CHARACTERS + 2);
+    Check("the key's pattern is the form it is mailed in", std::string(KEY_PATTERN), "____-____-____");
+    Check("a key in the pattern's form passes the check and is sent with its dashes",
+          IsKeyAllowed("2345-6789-ABCD") && FormatKey("2345-6789-ABCD") == "2345-6789-ABCD");
+    Check("a key the pattern left short does not", !IsKeyAllowed("2345-6789-") && !IsKeyAllowed("2345-6789-ABC"));
+}
+
+// No result of Live reads as a bare failure: every one maps to an outcome whose notice names the step that failed and
+// says what went wrong, in the dash's words or, for a result the dash has none for, in Live's with the codes.
+void CheckProfileFailureNotices()
+{
+    using namespace dash::profile_creation;
+    using xodk::live::ConsoleCredentials;
+    using xodk::live::Result;
+    const Request requests[] = {Request::REGISTRATION_REQUEST, Request::RECOVERY_KEY_REQUEST, Request::CONSOLE_REGISTRATION,
+                                Request::RECOVERY_REGISTRATION, Request::CREATION,             Request::RECOVERY};
+    RequestFacts facts;
+    facts.serviceCode = 0x80154099;
+    facts.detailCode = 0x80151905;
+    facts.ticketServerError = 6;
+    facts.description = "words of the SDK";
+    facts.console.credentials = ConsoleCredentials::DEVELOPMENT_KIT;
+    // Every value a result can have, the ones Live may gain later among them.
+    bool allTold = true;
+    std::string untold;
+    int leftOver = 0;
+    for (int value = 0; value < 64; value++) {
+        for (Request request : requests) {
+            Outcome outcome = FindOutcome(request, static_cast<Result>(value));
+            if (IsInformation(outcome))
+                continue;
+            Notice notice = ComposeNotice(request, outcome, facts, "Test Pilot");
+            std::string log = FormatFailureLog(request, outcome, facts, "Test Pilot");
+            bool told = !notice.title.empty() && notice.title != "FAILED" && notice.title != "REQUEST FAILED" &&
+                        (outcome == Outcome::CANCELLED || (!notice.detail.empty() && notice.detail != "FAILED" && notice.detail != "REQUEST FAILED")) &&
+                        log.find(GetStepName(request)) != std::string::npos && log.find("words of the SDK") != std::string::npos;
+            if (outcome == Outcome::FAILED) {
+                leftOver++;
+                told = told && notice.detail.find("FAILED: WORDS OF THE SDK\nSTATUS ") == 0;
+            }
+            if (!told)
+                untold += std::to_string(value) + " ";
+            allTold = allTold && told;
+        }
+    }
+    Check("every result of Live has a notice that says what failed and why", allTold ? std::string("all") : untold, "all");
+    Check("the results the dash has no words for are told in Live's", leftOver > 0);
+    Check("a success, a running request and the results that were named map to no left-over",
+          FindOutcome(Request::CREATION, Result::SUCCESS) == Outcome::CREATED &&
+              FindOutcome(Request::CREATION, Result::NO_FREE_SLOT) == Outcome::NO_FREE_SLOT &&
+              FindOutcome(Request::CONSOLE_REGISTRATION, Result::NO_CONSOLE_CREDENTIALS) == Outcome::NO_CONSOLE_CREDENTIALS &&
+              FindOutcome(Request::CONSOLE_REGISTRATION, Result::FIELD_REFUSED) == Outcome::FIELD_REFUSED &&
+              FindOutcome(Request::CONSOLE_REGISTRATION, Result::INVALID_ARGUMENT) == Outcome::FAILED);
+
+    auto DescribeNotice = [&facts](Request request, Outcome outcome) {
+        Notice notice = ComposeNotice(request, outcome, facts, "Test Pilot");
+        return notice.title + " | " + notice.detail;
+    };
+    Check("each step's failure has a title of its own",
+          std::string(GetFailureTitle(Request::REGISTRATION_REQUEST)) + ", " + GetFailureTitle(Request::RECOVERY_KEY_REQUEST) + ", " +
+              GetFailureTitle(Request::CONSOLE_REGISTRATION) + ", " + GetFailureTitle(Request::RECOVERY_REGISTRATION) + ", " +
+              GetFailureTitle(Request::CREATION) + ", " + GetFailureTitle(Request::RECOVERY),
+          "REGISTRATION REQUEST FAILED, RECOVERY KEY REQUEST FAILED, CONSOLE REGISTRATION FAILED, CONSOLE REGISTRATION FAILED, PROFILE NOT CREATED, "
+          "PROFILE NOT RECOVERED");
+    Check("a refused key under the step's title", DescribeNotice(Request::CONSOLE_REGISTRATION, Outcome::KEY_REFUSED),
+          "CONSOLE REGISTRATION FAILED | REGISTRATION KEY NOT VALID");
+    Check("an account that was not stored, with its advice", DescribeNotice(Request::CREATION, Outcome::STORAGE_FAILED),
+          "PROFILE NOT CREATED | PROFILE NOT STORED\nRECOVER IT");
+    Check("a service the dash has no address for", DescribeNotice(Request::REGISTRATION_REQUEST, Outcome::NO_SERVICE_ADDRESS),
+          "REGISTRATION REQUEST FAILED | NO REGISTRATION ADDRESS FOR THIS SERVICE");
+    Check("a result without words of the dash's: Live's, and the codes of a sealed request", DescribeNotice(Request::CONSOLE_REGISTRATION, Outcome::FAILED),
+          "CONSOLE REGISTRATION FAILED | FAILED: WORDS OF THE SDK\nSTATUS 2148876441 CODE 0x00000000 DETAIL 0x80151905 KDC 6");
+    Check("and of a profile request", DescribeNotice(Request::RECOVERY, Outcome::FAILED),
+          "PROFILE NOT RECOVERED | FAILED: WORDS OF THE SDK\nSTATUS 0 CODE 0x80154099 DETAIL 0x80151905 KDC 6");
+    Check("a cancelled request is told as that alone", DescribeNotice(Request::CREATION, Outcome::CANCELLED), "CANCELLED | ");
+    Check("a success keeps its own words and advice", DescribeNotice(Request::RECOVERY_KEY_REQUEST, Outcome::SENT),
+          "RECOVERY KEY SENT TO TEST PILOT EMAIL | VALID 15 MINUTES");
+
+    // A console without credentials: the precise case.
+    struct ConsoleCase {
+        ConsoleCredentials credentials;
+        const char *text;
+    };
+    const ConsoleCase consoleCases[] = {
+        {ConsoleCredentials::DEVELOPMENT_KIT, "DEVELOPMENT KIT: CANNOT REGISTER"},
+        {ConsoleCredentials::SERIAL_NUMBER_UNREADABLE, "CONSOLE SERIAL NOT READABLE"},
+        {ConsoleCredentials::SERIAL_NUMBER_NOT_DIGITS, "CONSOLE SERIAL IS NOT 12 DIGITS"},
+        {ConsoleCredentials::ONLINE_KEY_UNREADABLE, "ONLINE KEY NOT READABLE"},
+        {ConsoleCredentials::EEPROM_UNREADABLE, "EEPROM READ FAILED (0xC0000001)"},
+        {ConsoleCredentials::OK, "CONSOLE HAS NO CREDENTIALS"},
+    };
+    facts.console.kernelStatus = 0xC0000001;
+    for (const ConsoleCase &consoleCase : consoleCases) {
+        facts.console.credentials = consoleCase.credentials;
+        Check(std::string("a console without credentials: ") + consoleCase.text, DescribeNotice(Request::CONSOLE_REGISTRATION, Outcome::NO_CONSOLE_CREDENTIALS),
+              std::string("CONSOLE REGISTRATION FAILED | ") + consoleCase.text);
+    }
+
+    // The activity log's line: the step, Live's words, what the screen said and the codes; nothing typed but the gamertag.
+    facts.console.credentials = ConsoleCredentials::SERIAL_NUMBER_NOT_DIGITS;
+    Check("a failed console registration in the log", FormatFailureLog(Request::CONSOLE_REGISTRATION, Outcome::NO_CONSOLE_CREDENTIALS, facts, ""),
+          "Xbox Live console registration failed: words of the SDK (CONSOLE SERIAL IS NOT 12 DIGITS; STATUS 2148876441 CODE 0x00000000 DETAIL "
+          "0x80151905 KDC 6)");
+    Check("a failed creation in the log", FormatFailureLog(Request::CREATION, Outcome::SERVICE_REFUSED, facts, "Test Pilot"),
+          "Xbox Live profile creation of Test Pilot failed: words of the SDK (SERVICE REFUSED (0x80154099); STATUS 0 CODE 0x80154099 DETAIL 0x80151905 "
+          "KDC 6)");
+    Check("the other steps' names", std::string(GetStepName(Request::REGISTRATION_REQUEST)) + ", " + GetStepName(Request::RECOVERY_KEY_REQUEST) + ", " +
+                                        GetStepName(Request::RECOVERY_REGISTRATION) + ", " + GetStepName(Request::RECOVERY),
+          "registration request, recovery key request, console registration, profile recovery");
+    Check("a cancelled step in the log", FormatFailureLog(Request::RECOVERY, Outcome::CANCELLED, facts, "Test Pilot").find(
+                                             "Xbox Live profile recovery of Test Pilot cancelled: ") == 0);
+    bool noKey = true;
+    for (Request request : requests) {
+        for (int value = 0; value < 64; value++) {
+            Outcome outcome = FindOutcome(request, static_cast<Result>(value));
+            std::string log = FormatFailureLog(request, outcome, facts, "Test Pilot");
+            noKey = noKey && log.find('@') == std::string::npos && log.find("----") == std::string::npos && log.size() < 220;
+        }
+    }
+    Check("no log line has room for a key or an address: the facts hold none", noKey);
+}
+
+// How a request's end reads, by the request: its success, the sealed interface's refusals, the accounts service's
+// codes from one table, and the ends every request shares.
+void CheckProfileCreationOutcomes()
+{
+    using namespace dash::profile_creation;
+    auto Describe = [](Request request, Outcome outcome, uint32_t code = 0) {
+        return std::string(IsInformation(outcome) ? "information: " : "failure: ") + DescribeOutcome(request, outcome, code, "Test Pilot") + " | " +
+               DescribeAdvice(request, outcome);
+    };
+    Check("each request's success", GetSuccess(Request::REGISTRATION_REQUEST) == Outcome::SENT && GetSuccess(Request::RECOVERY_KEY_REQUEST) == Outcome::SENT &&
+                                        GetSuccess(Request::CONSOLE_REGISTRATION) == Outcome::REGISTERED &&
+                                        GetSuccess(Request::RECOVERY_REGISTRATION) == Outcome::REGISTERED &&
+                                        GetSuccess(Request::CREATION) == Outcome::CREATED && GetSuccess(Request::RECOVERY) == Outcome::RECOVERED);
+    Check("a registration that was requested", Describe(Request::REGISTRATION_REQUEST, Outcome::SENT),
+          "information: REQUEST SENT | A REGISTRATION KEY WILL BE E-MAILED WHEN APPROVED\nCOME BACK HERE WITH THE KEY");
+    Check("a recovery key that was asked for", Describe(Request::RECOVERY_KEY_REQUEST, Outcome::SENT),
+          "information: RECOVERY KEY SENT TO TEST PILOT EMAIL | VALID 15 MINUTES");
+    Check("a registered console is information (the flow goes on, with no notice)", Describe(Request::CONSOLE_REGISTRATION, Outcome::REGISTERED),
+          "information: CONSOLE REGISTERED | ");
+    Check("a created profile", Describe(Request::CREATION, Outcome::CREATED), "information: PROFILE TEST PILOT CREATED | ");
+    Check("a recovered profile", Describe(Request::RECOVERY, Outcome::RECOVERED), "information: PROFILE TEST PILOT RECOVERED | ");
+    // The sealed interface's refusals.
+    Check("a registration key the service does not take", Describe(Request::CONSOLE_REGISTRATION, Outcome::KEY_REFUSED),
+          "failure: REGISTRATION KEY NOT VALID | ");
+    Check("a recovery key the service does not take", Describe(Request::RECOVERY_REGISTRATION, Outcome::KEY_REFUSED), "failure: WRONG RECOVERY KEY | ");
+    Check("a console whose keys the service refuses", Describe(Request::CONSOLE_REGISTRATION, Outcome::CONSOLE_KEYS_REFUSED),
+          "failure: CONSOLE REFUSED BY THE SERVICE | ");
+    for (Request request : {Request::REGISTRATION_REQUEST, Request::RECOVERY_KEY_REQUEST, Request::CONSOLE_REGISTRATION, Request::RECOVERY_REGISTRATION})
+        Check("too many requests", Describe(request, Outcome::THROTTLED), "failure: TOO MANY REQUESTS, TRY LATER | ");
+    Check("an address the service finds malformed", Describe(Request::REGISTRATION_REQUEST, Outcome::FIELD_REFUSED), "failure: E-MAIL NOT VALID | ");
+    Check("a gamertag the service finds malformed", Describe(Request::RECOVERY_KEY_REQUEST, Outcome::FIELD_REFUSED), "failure: GAMERTAG NOT VALID | ");
+    Check("another field the service finds malformed", Describe(Request::CONSOLE_REGISTRATION, Outcome::FIELD_REFUSED), "failure: REQUEST NOT VALID | ");
+    Check("another status of a sealed request", Describe(Request::REGISTRATION_REQUEST, Outcome::SERVICE_REFUSED, 500),
+          "failure: SERVICE REFUSED (HTTP 500) | ");
+    Check("a console the service does not know", Describe(Request::CREATION, Outcome::CONSOLE_NOT_REGISTERED),
+          "failure: CONSOLE NOT REGISTERED OR KEYS REFUSED | ");
+    for (Request request : {Request::CREATION, Request::RECOVERY}) {
+        Check("a console clock the service refuses", FindOutcome(request, xodk::live::Result::CLOCK_SKEW) == Outcome::CLOCK_SKEW &&
+                                                         Describe(request, Outcome::CLOCK_SKEW) == "failure: CONSOLE CLOCK WRONG | SET THE DATE AND TIME");
+        RequestFacts clockFacts;
+        clockFacts.ticketServerError = 37;
+        clockFacts.description = "the service refuses the console's date and time";
+        Notice notice = ComposeNotice(request, Outcome::CLOCK_SKEW, clockFacts, "");
+        Check("its notice names the step and says what to do",
+              notice.title == GetFailureTitle(request) && notice.detail == "CONSOLE CLOCK WRONG\nSET THE DATE AND TIME");
+        std::string line = FormatFailureLog(request, Outcome::CLOCK_SKEW, clockFacts, "");
+        Check("its line in the activity log",
+              line.find("failed: the service refuses the console's date and time (CONSOLE CLOCK WRONG;") != std::string::npos &&
+                  line.find("KDC 37") != std::string::npos);
+    }
+    // The accounts service's codes.
+    auto refused = [&Describe](Request request, uint32_t code) {
+        return Describe(request, Outcome::SERVICE_REFUSED, code);
+    };
+    Check("a gamertag that is taken", refused(Request::CREATION, 0x80154012), "failure: GAMERTAG TAKEN | ");
+    Check("a gamertag that is not allowed", refused(Request::CREATION, 0x80154011), "failure: GAMERTAG NOT ALLOWED | ");
+    Check("an e-mail address the service refuses", refused(Request::CREATION, 0x80154014), "failure: E-MAIL NOT VALID | ");
+    Check("a key that is not known", refused(Request::CREATION, 0x80154020), "failure: REGISTRATION KEY NOT VALID | ");
+    Check("a key that was used", refused(Request::CREATION, 0x80154021), "failure: REGISTRATION KEY ALREADY USED | ");
+    Check("a key that has expired", refused(Request::CREATION, 0x80154023), "failure: REGISTRATION KEY EXPIRED | ");
+    Check("too many requests at the accounts service", refused(Request::CREATION, 0x80154031), "failure: TOO MANY REQUESTS, TRY LATER | ");
+    Check("a request the service could not read", refused(Request::CREATION, 0x80154010), "failure: REQUEST NOT READABLE | ");
+    Check("an account the service could not store", refused(Request::CREATION, 0x80154013),
+          "failure: SERVICE COULD NOT STORE THE ACCOUNT, TRY LATER | ");
+    Check("a wrong recovery key at the recovery", refused(Request::RECOVERY, 0x80154032), "failure: WRONG RECOVERY KEY | ");
+    Check("an expired recovery key", refused(Request::RECOVERY, 0x80154033), "failure: RECOVERY KEY EXPIRED | ");
+    Check("no such account", refused(Request::RECOVERY, 0x80154002), "failure: NO SUCH ACCOUNT | ");
+    Check("a wrong recovery number", refused(Request::RECOVERY, 0x80151009), "failure: WRONG RECOVERY NUMBER | ");
+    Check("the codes of the removed in-association forms are no longer special", refused(Request::CREATION, 0x80154022) ==
+                                                                                     "failure: SERVICE REFUSED (0x80154022) | " &&
+                                                                                     refused(Request::RECOVERY, 0x80154030) ==
+                                                                                         "failure: SERVICE REFUSED (0x80154030) | ");
+    Check("a code that is not in the table, in hex", refused(Request::CREATION, 0x8015ABCD), "failure: SERVICE REFUSED (0x8015ABCD) | ");
+    // The ends every request shares.
+    Check("a full console", Describe(Request::CREATION, Outcome::NO_FREE_SLOT), "failure: NO FREE PROFILE SLOT | ");
+    Check("no network", Describe(Request::REGISTRATION_REQUEST, Outcome::NO_NETWORK), "failure: NO NETWORK | ");
+    Check("a service that does not answer", Describe(Request::CONSOLE_REGISTRATION, Outcome::SERVICE_UNREACHABLE), "failure: SERVICE NOT REACHABLE | ");
+    Check("a service that takes too long", Describe(Request::CREATION, Outcome::TIMED_OUT), "failure: TIMED OUT | ");
+    Check("an account the console could not store is at the service", Describe(Request::CREATION, Outcome::STORAGE_FAILED),
+          "failure: PROFILE NOT STORED | RECOVER IT");
+    Check("a sign-in under way", Describe(Request::CREATION, Outcome::BUSY), "failure: SIGN-IN UNDER WAY | ");
+    Check("a cancelled request", Describe(Request::CONSOLE_REGISTRATION, Outcome::CANCELLED), "failure: CANCELLED | ");
+    Check("a reply that was not understood", Describe(Request::CREATION, Outcome::INVALID_REPLY), "failure: SERVICE REPLY NOT UNDERSTOOD | ");
+    Check("anything else has no words of its own here", Describe(Request::CREATION, Outcome::FAILED), "failure: FAILED | ");
+}
+
+const char *NameStep(dash::profile_recovery::Step step)
+{
+    using dash::profile_recovery::Step;
+    switch (step) {
+    case Step::ASK_KEY:
+        return "ask key";
+    case Step::SEND_PAGE:
+        return "send page";
+    case Step::SENDING_KEY:
+        return "sending key";
+    case Step::RECOVER_PAGE:
+        return "recover page";
+    case Step::REGISTERING:
+        return "registering";
+    case Step::RECOVERING:
+        return "recovering";
+    case Step::DONE:
+        return "done";
+    }
+    return "";
+}
+
+// What happens at one step of RECOVER: an answer of the person, or the service's reply.
+struct RecoveryMove {
+    dash::profile_creation::Answer answer = dash::profile_creation::Answer::ACCEPTED;
+    dash::profile_recovery::Reply reply = dash::profile_recovery::Reply::NONE;
+};
+
+// The steps RECOVER goes through for a run of moves, from the first question.
+std::string WalkRecovery(std::initializer_list<RecoveryMove> moves)
+{
+    dash::profile_recovery::Step step = dash::profile_recovery::Step::ASK_KEY;
+    std::string walked = NameStep(step);
+    for (const RecoveryMove &move : moves) {
+        step = dash::profile_recovery::GetNextStep(step, move.answer, move.reply);
+        walked += std::string(" > ") + NameStep(step);
+    }
+    return walked;
+}
+
+// RECOVER's two pages: without a key the service is asked to send one and the page with the key follows; with one
+// the console is registered with the gamertag and the key as soon as RECOVER is pressed, then the profile recovered.
+// A wrong key stays on that page, an expired one leads to sending a new one.
+void CheckProfileRecoverySteps()
+{
+    using namespace dash::profile_recovery;
+    using dash::profile_creation::Answer;
+    using dash::profile_creation::Outcome;
+    using dash::profile_creation::Request;
+    const RecoveryMove yes{Answer::ACCEPTED};
+    const RecoveryMove no{Answer::DECLINED};
+    const RecoveryMove back{Answer::BACK};
+    const RecoveryMove sent{Answer::ACCEPTED, Reply::KEY_SENT};
+    const RecoveryMove registered{Answer::ACCEPTED, Reply::REGISTERED};
+    const RecoveryMove recovered{Answer::ACCEPTED, Reply::RECOVERED};
+    const RecoveryMove wrong{Answer::ACCEPTED, Reply::WRONG_KEY};
+    const RecoveryMove expired{Answer::ACCEPTED, Reply::KEY_EXPIRED};
+    const RecoveryMove other{Answer::ACCEPTED, Reply::OTHER};
+    Check("no key: a key is sent, then the page with the key, the registration and the recovery", WalkRecovery({no, yes, sent, yes, registered, recovered}),
+          "ask key > send page > sending key > recover page > registering > recovering > done");
+    Check("a key: one page, the console's registration, then the recovery", WalkRecovery({yes, yes, registered, recovered}),
+          "ask key > recover page > registering > recovering > done");
+    Check("B on the first question leaves RECOVER", WalkRecovery({back}), "ask key > done");
+    Check("B on either page goes back to the first question", WalkRecovery({no, back, yes, back}),
+          "ask key > send page > ask key > recover page > ask key");
+    Check("a key that could not be asked for goes back to its page", WalkRecovery({no, yes, other}), "ask key > send page > sending key > send page");
+    Check("a wrong key at the registration goes back to the page with the key: no recovery", WalkRecovery({yes, yes, wrong, yes, registered}),
+          "ask key > recover page > registering > recover page > registering > recovering");
+    Check("any other end of the registration goes back to that page", WalkRecovery({yes, yes, other}), "ask key > recover page > registering > recover page");
+    Check("a key the accounts service finds expired leads to sending a new one", WalkRecovery({yes, yes, registered, expired, yes, sent}),
+          "ask key > recover page > registering > recovering > send page > sending key > recover page");
+    Check("any other end of the recovery goes back to the page with the key", WalkRecovery({yes, yes, registered, other}),
+          "ask key > recover page > registering > recovering > recover page");
+    Check("the steps' requests", GetStepRequest(Step::SENDING_KEY) == Request::RECOVERY_KEY_REQUEST &&
+                                     GetStepRequest(Step::REGISTERING) == Request::RECOVERY_REGISTRATION &&
+                                     GetStepRequest(Step::RECOVERING) == Request::RECOVERY);
+
+    Check("the replies by outcome", ClassifyReply(Outcome::SENT, 0) == Reply::KEY_SENT && ClassifyReply(Outcome::REGISTERED, 0) == Reply::REGISTERED &&
+                                        ClassifyReply(Outcome::RECOVERED, 0) == Reply::RECOVERED && ClassifyReply(Outcome::KEY_REFUSED, 0) == Reply::WRONG_KEY);
+    Check("the replies by the accounts service's codes", ClassifyReply(Outcome::SERVICE_REFUSED, 0x80154032) == Reply::WRONG_KEY &&
+                                                             ClassifyReply(Outcome::SERVICE_REFUSED, 0x80154033) == Reply::KEY_EXPIRED &&
+                                                             ClassifyReply(Outcome::SERVICE_REFUSED, 0x80154031) == Reply::OTHER);
+    Check("a code counts only with a refusal of the service, and a throttled or failed request is no reply of the flow",
+          ClassifyReply(Outcome::TIMED_OUT, 0x80154033) == Reply::OTHER && ClassifyReply(Outcome::THROTTLED, 0) == Reply::OTHER &&
+              ClassifyReply(Outcome::CONSOLE_NOT_REGISTERED, 0) == Reply::OTHER);
+    for (const char *good : {"0123456789", "9999999999"})
+        Check(std::string("a recovery key: ") + good, IsKeyAllowed(good));
+    for (const char *bad : {"", "012345678", "01234567890", "01234-6789", "012345678a", "0123 56789"})
+        Check(std::string("not a recovery key: \"") + bad + "\"", !IsKeyAllowed(bad));
+    Check("the key's pattern has ten positions and no separator", std::string(KEY_PATTERN) == std::string(KEY_DIGITS, '_'));
+    Check("the pages' titles and buttons", std::string(SEND_TITLE) + " / " + SEND_BUTTON + " / " + RECOVER_TITLE + " / " + RECOVER_BUTTON,
+          "SEND RECOVERY KEY / SEND KEY / RECOVER PROFILE / RECOVER");
+}
 
 int main()
 {
+    CheckProfileRecoverySteps();
+    CheckProfileCreationSteps();
+    CheckRegistrationEndpoints();
+    CheckProfilePageRules();
+    CheckProfileCreationTexts();
+    CheckProfileCreationOutcomes();
+    CheckProfileFailureNotices();
+    CheckProfileRows();
+    CheckServiceProfiles();
+    CheckLiveAvailability();
+    CheckLiveSplit();
+    CheckProfileSelection();
+    CheckProfileActions();
+    CheckProfileDetails();
     CheckTitleFolders();
+    CheckTitlePaths();
+    CheckDriveTitleFolder();
+    CheckDeployFolderSizes();
+    CheckAvailability();
+    CheckDeleteRule();
     CheckExtensions();
     CheckDebuggerAddress();
     CheckDebuggerLine();
     CheckDebuggerTransports();
     CheckFtpPassiveSettings();
+    CheckLiveServiceLines();
+    CheckLiveServiceChoice();
     CheckOxosVersion();
     std::printf("xodk_dash_host: %d failed\n", failures);
     return failures;

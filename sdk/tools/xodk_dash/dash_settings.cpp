@@ -21,8 +21,17 @@ constexpr const char *DEFAULT_FILE =
     "; title_folder1, title_folder2, ...: folders of titles the TITLES tab lists, each title in a folder of its own (its\r\n"
     "; XBEs and data).\r\n"
     "; deploy_folder: the title folder XODK's deploy tool puts development builds in.\r\n"
+    "; live_service1, live_service2, ...: the Xbox Live services the XBOX LIVE tab lists, each \"NAME\",PRIMARY_DNS,SECONDARY_DNS\r\n"
+    "; and, where known, the domain of the service's profiles after them: \"NAME\",PRIMARY_DNS,SECONDARY_DNS,DOMAIN.\r\n"
     "title_folder1 = E:\\XODK-DEV\r\n"
-    "deploy_folder = title_folder1\r\n";
+    "title_folder2 = C:\\\r\n"
+    "title_folder3 = E:\\\r\n"
+    "title_folder4 = F:\\\r\n"
+    ";title_folder5 = G:\\\r\n"
+    "deploy_folder = title_folder1\r\n"
+    "live_service1 = \"XB LIVE\",152.42.145.249,1.1.1.1,xb.live\r\n"
+    "live_service2 = \"Insignia\",46.101.64.175,1.1.1.1,insignia.live\r\n"
+    "live_service3 = \"XODK Live\",3.150.193.238,1.1.1.1,team-assembly.com\r\n";
 
 std::once_flag readOnce;
 std::mutex settingsLock;
@@ -35,6 +44,8 @@ void Read()
     ini::Result loaded = ini::Document::LoadFile(SETTINGS_PATH, &file);
     if (loaded != ini::Result::FILE_NOT_FOUND) {
         settings = Parse(file);
+        for (const std::string &problem : settings.problems)
+            Log(LogKind::WARNING, "%s: %s", SETTINGS_PATH, problem.c_str());
         return;
     }
     settings = Parse(ini::Document());

@@ -743,8 +743,10 @@ private:
 
     // SITE TITLES: the title folders and their titles as the TITLES tab lists them, one per line between "200-" and "200
     // End", fields separated by tabs:
-    //     folder<TAB>E:\XODK-DEV<TAB>deploy        a title folder ("deploy" for the deploy folder, else "other")
+    //     folder<TAB>E:\XODK-DEV<TAB>deploy<TAB>available   a title folder: "deploy" for the deploy folder, else "other";
+    //                                                    "unavailable" when it cannot be listed (no such drive or folder)
     //     title<TAB>E:\XODK-DEV<TAB>E:\XODK-DEV\demo\default.xbe<TAB>NAME   a title: its title folder, its XBE, its name
+    // An XBE directly in a title folder is a title too: its XBE's folder is then the title folder itself.
     void Titles()
     {
         auto clean = [](std::string text) {
@@ -755,10 +757,13 @@ private:
             return text;
         };
         const settings::DashSettings dashSettings = settings::Get();
+        const titles::TitleList list = titles::GetPublished();
         std::string reply = "200-Titles\r\n";
-        for (const std::string &folder : dashSettings.titleFolders)
-            reply += " folder\t" + folder + "\t" + (dashSettings.IsDeployFolder(folder) ? "deploy" : "other") + "\r\n";
-        for (const titles::InstalledTitle &title : titles::GetPublished())
+        for (const std::string &folder : dashSettings.titleFolders) {
+            reply += " folder\t" + folder + "\t" + (dashSettings.IsDeployFolder(folder) ? "deploy" : "other") + "\t" +
+                     (titles::IsAvailable(list, folder) ? "available" : "unavailable") + "\r\n";
+        }
+        for (const titles::InstalledTitle &title : list.titles)
             reply += " title\t" + title.location + "\t" + title.path + "\t" + clean(title.name) + "\r\n";
         reply += "200 End\r\n";
         SendAll(control, reply.data(), reply.size());

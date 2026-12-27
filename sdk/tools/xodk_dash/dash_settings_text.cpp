@@ -94,6 +94,7 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
     std::string numbered[MOST_TITLE_FOLDERS];
     std::string devFolder;
     std::string deploy;
+    live_services::Service liveServices[live_services::MOST_SERVICES];
     DashSettings settings;
     for (const std::string &name : file.ListKeyNames("")) {
         std::string key = LowerCase(name);
@@ -109,6 +110,17 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
             }
         } else if (key == "ftp_passive_address") {
             settings.ftpPassiveAddress = IsIpv4Address(value) ? value : "";
+        } else if (key.rfind("live_service", 0) == 0) {
+            int number = std::atoi(key.c_str() + 12);
+            live_services::Service service;
+            settings.liveServicesListed = true;
+            std::string problem = number >= 1 && number <= live_services::MOST_SERVICES && key == "live_service" + std::to_string(number)
+                                      ? live_services::ParseService(value, &service)
+                                      : "its number is not 1 to " + std::to_string(live_services::MOST_SERVICES);
+            if (problem.empty())
+                liveServices[number - 1] = service;
+            else
+                settings.problems.push_back(name + " is ignored: " + problem);
         } else if (key.rfind("title_folder", 0) == 0 && IsDrivePath(value)) {
             int number = std::atoi(key.c_str() + 12);
             if (number >= 1 && number <= MOST_TITLE_FOLDERS && key == "title_folder" + std::to_string(number))
@@ -120,6 +132,10 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
             continue;
         settings.titleFolders.push_back(numbered[index]);
         settings.titleFolderNumbers.push_back(index + 1);
+    }
+    for (const live_services::Service &service : liveServices) {
+        if (!service.label.empty())
+            settings.liveServices.push_back(service);
     }
     if (settings.titleFolders.empty()) {
         settings.titleFolders.push_back(devFolder.empty() ? DEFAULT_DEV_FOLDER : devFolder);

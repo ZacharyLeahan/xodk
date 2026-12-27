@@ -30,19 +30,89 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
   left. Lamps: green working; amber waiting (for an address, the network or gdb); red an error with its reason under it
   (DHCP TIMED OUT, RETRYING, NO CABLE), back to amber or green when it recovers; dark not there. The dash's version, the
   XODK release it comes with, is at the bottom right.
-- **Tabs** (right; LOG is the short name at 480p):
+- **Tabs** (right; LIVE and LOG are the short names at 480p):
   - **TITLES:** a tree, as VS Code's XODK view shows it: each title folder (`xodk_dash.ini`) by its path, the deploy
     folder's with (DEPLOY TARGET) in yellow and open at start; in an open one its subfolders, then its titles' folders,
-    each A to Z (a development build's with its size and deploy time); in an open folder its XBEs, each with the title's
-    name in brackets when the XBE names one. Up and down move; right opens a folder (or goes into an open one), left closes it (or goes up to the
+    then the XBEs directly in it, each A to Z (a development build's with its size and deploy time); in an open folder
+    its XBEs, each with the title's name in brackets when the XBE names one. A title folder that cannot be listed (no
+    such drive, no such folder) is grey with (UNAVAILABLE) after its path and does not open; it is listed as any other
+    once it is there. Up and down move; right opens a folder (or goes into an open one), left closes it (or goes up to the
     folder it is in); A opens or closes a folder, and on an XBE asks (LAUNCH NAME?), then starts it. B on a
-    development build's folder or XBE deletes the folder after a red box asks (DELETE FOLDER?, its size and path; A
-    yes, B no), and the log says so. Titles in other title folders and the dash's own folder are never deleted. The
-    list is read again a moment after a client stops changing files.
+    development build's folder, or on an XBE in it, deletes the folder after a red box asks (DELETE FOLDER?, its size
+    and path; A yes, B no), and the log says so. B deletes nothing else: only a title's own folder under the deploy
+    folder, never an XBE directly in a title folder, a title in another title folder, a title folder, a drive's top
+    folder or the dash's own folder (the legend shows DELETE only where B deletes). The list is read again a moment
+    after a client stops changing files.
+  - **XBOX LIVE:** two panels side by side: the services left, the highlighted service's profiles right. The tab opens
+    with the focus on the services, on the active one. Right goes to the profiles, left comes back; the legend follows
+    the panel with the focus. While the dash's network is not up, both panels are greyed out, take no press and say
+    why in the console card's words (WAITING FOR DHCP, APPLYING STATIC ADDRESS, NO CABLE); the tab comes back, the
+    focus on the active service, when the network is up.
+    - **XBOX LIVE SERVICE** (left): the Xbox Live service the console signs in to. A sign-in finds its service through
+      the console's DNS servers ([`docs/live.md`](../../docs/live.md), "Which service"), so each row is a service, by
+      its name alone: Default (the network's own DNS servers, DHCP's), then the services of `xodk_dash.ini`. No
+      address is on the screen: Y opens the highlighted service's details (NAME, DNS 1, DNS 2, DOMAIN as the file has
+      them, NONE for what is left out, and ACTIVE or NOT ACTIVE; Default's read DEFAULT, and its domain `xbox.com`).
+      One radio button a row: green on the active service, the one the console's saved DNS servers are, and an empty
+      grey ring on the others. A on another row asks ENABLE XBOX LIVE SERVICE NAME? (a plain question, not a warning);
+      yes writes that service's DNS servers into the console's own network settings (Default: the network's own; DHCP
+      or the fixed address stays as it is), restarts the dash's network and clears the sign-in tickets the console
+      keeps on its hard disk (`xodk::live::ClearKeptTickets`), which name the old service's gateway, so the next
+      sign-in of any title goes to the new service; the ACTIVITY LOG says so. The sign-in times, friends and mute
+      lists and an accepted invitation kept beside them stay. IP ADDRESS shows the same servers as DNS 1 and DNS 2;
+      servers typed there that are no row's show here as CUSTOM DNS SERVERS, without the addresses, with no row green.
+      While the console's saved address is STATIC, Default is grey, says NEEDS DHCP at its row's right and cannot be
+      enabled (the network gives DNS servers only with DHCP).
+    - **NAME PROFILES** (right): the users stored on the console's hard disk that are the highlighted service's, by
+      the domain in each profile: a service with a domain in `xodk_dash.ini` lists the profiles holding it, Default
+      those of the original Xbox Live (`xbox.com`), and a service without a domain the rest, each with its domain in
+      brackets (`TheAngel (insignia.live)`). A row has the gamertag and PASS CODE SET or NO PASS CODE; NO PROFILES FOR
+      THIS SERVICE when there are none. Y opens the highlighted profile's details: user ID, domain, the service of
+      that domain when the table has one, realm, pass code (SET or NONE), account slot, the last sign-in on this
+      console and whether the record verifies; never the account's key or the pass code's inputs. A selects the
+      highlighted profile (its lamp turns green) for DELETE. Down past the list are three actions, ADD, RECOVER and
+      DELETE, which work only while the highlighted service is the active one (else ENABLE NAME TO ADD, TO RECOVER or
+      TO DELETE over the buttons, by the button highlighted). ADD and RECOVER are for the service whose domain is
+      `team-assembly.com` alone: for another service they are dim and say USE NAME TO ADD or USE NAME TO RECOVER (that
+      service's own dashboard or site does it), and for Default they are dim without a line. DELETE asks first, then
+      removes the selected profile from this console (`xodk::live::DeleteStoredUser`): its account slots are written
+      over and freed, and its sign-in time, friends list and mute list and every kept sign-in ticket are cleared; the
+      account stays at its service.
+    - **ADD** makes a profile at the active service, whose operator approves each account, and which takes a console
+      only with a key. It asks DO YOU HAVE A REGISTRATION KEY? (A yes, X no, B leaves). No: one page, REQUEST
+      REGISTRATION, with the E-MAIL address typed twice and a REQUEST button; the service answers REQUEST SENT, the
+      key is e-mailed when the operator approves, and ADD is used again with it. Yes: one page, CREATE PROFILE, with
+      the GAMERTAG and the REGISTRATION KEY (12 characters; the keyboard writes its dashes) and a CREATE button: the
+      console is registered at the service with the key (REGISTERING CONSOLE...), then the profile is created, stored
+      on the console, listed and highlighted. On a page, up and down move between the rows and the button, A on a row
+      types it on the keyboard, B leaves; the button is grey until the texts pass their checks. The line under the
+      rows says what a highlighted empty field looks like (NAME@DOMAIN; 12 CHARACTERS, AS E-MAILED), else why the
+      first text does not pass (GAMERTAG: NO DOUBLE SPACE; KEY: 7 OF 12 CHARACTERS; ADDRESSES DO NOT MATCH). A wait
+      that B cancels shows while the service is asked; a refusal is told in words (REGISTRATION KEY NOT VALID,
+      GAMERTAG TAKEN, TOO MANY REQUESTS, TRY LATER; any other as SERVICE REFUSED with its code) and goes back to the
+      page with its texts, so another name can be tried with the same key. The ACTIVITY LOG names the gamertag and the
+      user ID, never an address or a key.
+    - **RECOVER** brings a profile of the active service onto this console, on the same pages. It asks DO YOU HAVE A
+      RECOVERY KEY? No: SEND RECOVERY KEY, with the GAMERTAG (the selected profile's to start with) and a SEND KEY
+      button; the notice reads RECOVERY KEY SENT TO NAME EMAIL whatever the service knows (it never says whether the
+      name exists), and the next page follows. Yes: RECOVER PROFILE, with the GAMERTAG and the RECOVERY KEY (10
+      digits, valid 15 minutes) and a RECOVER button: the console is registered with them at once, then the profile is
+      recovered, stored on the console (in its slot when the console holds that user already), listed and highlighted.
+      A wrong key goes back to that page; an expired one to the page that sends a new one.
+    - The requests for a registration and for a recovery key, and the console's registration, go to the service's
+      sealed registration interface ([`docs/live.md`](../../docs/live.md)): the host is the first DNS server of the
+      service's `live_service` line, and its port, paths and public key are built into the dash for the service's
+      domain (`live_registration.cpp`).
+
+    At the tab's foot, under both panels, in the warning colour: XBOX LIVE REVIVAL SERVICES REQUIRES DNS REROUTING.
   - **IP ADDRESS:** FTP SERVER: DHCP or STATIC (left and right highlight one, A picks it), and for STATIC the address,
-    subnet mask, gateway and two DNS servers. A opens an address in a text box with the IPv4 keypad under it: A presses the
+    subnet mask, gateway and two DNS servers. A opens an address on the IPv4 keypad, centred on the screen with the
+    row's name and the address as typed over its keys (the keypad writes the dot after three digits, and its dot ends
+    a group early): A presses the
     selected key (DEL deletes), X types a dot, the triggers move the caret, START enters the address, and B or BACK
-    cancels and leaves it as it was; the legend names each. With changes pending, APPLY writes them as the console's own
+    cancels and leaves it as it was; the legend names each. On DHCP the DNS servers are the network's own, unless a
+    Live service set them (XBOX LIVE): then DNS 1 and DNS 2 can be typed here too. A DNS 1 that is a Live service's
+    first DNS server has the service's name after it in brackets. With changes pending, APPLY writes them as the console's own
     network settings (the hard disk's network config sector, signed as the dashboard expects, through
     `xodk::network::SaveNetworkSettings`), so titles get them too, and restarts the dash's network; RESET puts back the
     saved ones. Without changes the button is RESTART NETWORK. When oxos_gdb is installed, a DEBUGGER section
@@ -67,7 +137,7 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
 | LT, RT | the tab before or after |
 | D-pad | moves within the tab (left and right: between two choices or buttons, closing and opening folders on TITLES; in the log, by a page) |
 | A | selects: starts a build, picks a choice, opens an address, presses a button, exits |
-| B | deletes the selected build (asked first: A yes, B no); puts an address being edited back as it was |
+| B | deletes the selected build's folder in the deploy folder (asked first: A yes, B no); puts an address being edited back as it was |
 | START | launches the title disc in the DVD drive; shown only while one is in it |
 | BACK | reboots the console at once |
 
@@ -89,8 +159,9 @@ start is the debugger's setting (`wait_for_gdb` in `oxos_gdb.ini`, or gdb's `mon
 
 ## Settings: `xodk_dash.ini`
 
-Beside the XBE, read as `D:\xodk_dash.ini` (written with the default when missing). Other names are ignored; the network
-settings are the console's own (IP ADDRESS).
+Beside the XBE, read as `D:\xodk_dash.ini` (written with the default when missing: `E:\XODK-DEV` as the deploy folder, then
+the drives `C:\`, `E:\` and `F:\`, with `G:\` as a commented line, and the three Xbox Live services below). Other names
+are ignored; the network settings are the console's own (IP ADDRESS).
 
 ```ini
 title_folder1 = E:\XODK-DEV            ; folders of titles, each title in a folder of its own (its XBEs and data),
@@ -98,10 +169,27 @@ title_folder2 = F:\Games               ; listed on TITLES in their numbers' orde
 deploy_folder = title_folder1          ; the one deploy tools put development builds in (a title folder's name or path)
 ftp_passive_ports = 12200-12231        ; the FTP server's passive data ports (default: any free one)
 ftp_passive_address = 127.0.0.1        ; the address its PASV replies name (default: the console's own)
+live_service1 = "XB LIVE",152.42.145.249,1.1.1.1,xb.live            ; the Xbox Live services XBOX LIVE lists after Default,
+live_service2 = "Insignia",46.101.64.175,1.1.1.1,insignia.live      ; in their numbers' order (up to live_service16):
+live_service3 = "XODK Live",3.150.193.238,1.1.1.1,team-assembly.com ; "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN
 ```
 
+To add a service, add a line with the next number: `live_service4 = "My Service",192.0.2.10,192.0.2.11`. The name is
+the quoted text as written (the quotes may be left out when it holds no comma), spaces around the commas are ignored,
+and the second DNS server may be left out. The optional fourth field is the domain the service writes into its
+profiles (compared without regard to case), which tells the profiles panel whose a profile is. Numbers may have gaps,
+and two services may have one name. A line that is not a service (no address, an address that is not four numbers, a
+domain that is not a host name) is ignored and named on the ACTIVITY LOG. A file without any `live_service` line (one
+written before them) lists the three above. Default, the network's own DNS servers, is always the first row and is not
+in the file.
+
+An XBE directly in a title folder is a title too, listed after the folder's titles' folders: `title_folder3 = C:\` lists
+the XBEs in C:'s top folder. Such a title has no folder of its own: its size is the file's, and the dash's screen never
+deletes it (B deletes a title's own folder under the deploy folder, nothing else; FTP deletes what it is told to).
 A folder with no XBE of its own (in a drive's top folder, `E:\`, most are) shows as a folder to open: the dash reads what
-is in it when it is opened, one level at a time, never the whole drive. Without title folders, `dev_folder` (the first
+is in it when it is opened, one level at a time, never the whole drive. A title folder whose drive or folder is not
+there shows as (UNAVAILABLE) until it is: a deploy to a missing deploy folder makes the folder (on a drive that
+exists), and the next reading lists it. Without title folders, `dev_folder` (the first
 versions' name) is `title_folder1`; without `deploy_folder`, deploys go to
 `title_folder1`. `SITE DEPLOY-FOLDER` (VS Code's Set as Deploy Folder) rewrites `deploy_folder`, every other line kept.
 The two FTP settings are for a console behind NAT, as xemu's: `xodk xemu setup` writes them, and xemu forwards those ports
@@ -125,7 +213,7 @@ from the PC one to one, so an FTP client on the PC in passive mode (a file manag
 |---|---|
 | `SITE LAUNCH PATH` | starts an XBE, or a folder's `default.xbe`; the reply (`200 Launching PATH`) comes first |
 | `SITE INFO` | `200 ` and the facts below |
-| `SITE TITLES` | the title folders and their titles, one per line between `200-Titles` and `200 End`, fields separated by tabs: `folder PATH deploy\|other`, then `title FOLDER XBE NAME` for each XBE |
+| `SITE TITLES` | the title folders and their titles, one per line between `200-Titles` and `200 End`, fields separated by tabs: `folder PATH deploy\|other available\|unavailable`, then `title FOLDER XBE NAME` for each XBE (an XBE directly in a title folder has that folder as its own) |
 | `SITE EXTENSIONS` | OXOS's kernel extensions, one per line between `200-Extensions (reported\|files)` and `200 End`, fields separated by tabs: `NAME FILE STATE NEXT VERSION STATUS`. STATE is this start's (`installed,listed,enabled,loaded` or `failed:REASON`), NEXT is `on` or `off` as `oxos_extensions.ini` says now (the next start's) |
 | `SITE EXTENSION NAME ON\|OFF` | turns an installed extension (`oxos_gdb`, the debugger) on or off in `oxos_extensions.ini`, as the EXTENSIONS tab's APPLY does, every other line kept; it takes effect at the next start (`SITE REBOOT`) |
 | `SITE DEPLOY-FOLDER PATH` | makes the title folder PATH the deploy folder, in `xodk_dash.ini` and at once |

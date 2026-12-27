@@ -23,17 +23,29 @@ bool IsSet(const xodk::network::Ipv4Address &address)
 
 }  // namespace
 
+bool HasSameDns(const Editable &first, const Editable &second)
+{
+    if (first.manualDns != second.manualDns)
+        return false;
+    if (!first.manualDns)
+        return true;
+    return first.addresses[static_cast<int>(Address::PRIMARY_DNS)] == second.addresses[static_cast<int>(Address::PRIMARY_DNS)]
+           && first.addresses[static_cast<int>(Address::SECONDARY_DNS)] == second.addresses[static_cast<int>(Address::SECONDARY_DNS)];
+}
+
 Editable Load()
 {
-    Editable values{false, {}};
+    Editable values{false, false, {}};
     xodk::network::NetworkSettings saved{};
     if (!xodk::network::LoadNetworkSettings(&saved))
         return values;
     values.manual = (saved.flags & xodk::network::SETTINGS_MANUAL_ADDRESS) != 0;
+    values.manualDns = (saved.flags & xodk::network::SETTINGS_MANUAL_DNS) != 0;
     values.addresses = {saved.manual.address, saved.manual.subnetMask, saved.manual.gateway, saved.manual.primaryDns, saved.manual.secondaryDns};
     if (!values.manual && !IsSet(saved.manual.address) && xodk::network::IsStarted()) {
         xodk::network::InterfaceAddresses now = xodk::network::GetAddresses();
-        values.addresses = {now.address, now.subnetMask, now.gateway, now.primaryDns, now.secondaryDns};
+        values.addresses = {now.address, now.subnetMask, now.gateway, values.manualDns ? saved.manual.primaryDns : now.primaryDns,
+                            values.manualDns ? saved.manual.secondaryDns : now.secondaryDns};
     }
     return values;
 }
@@ -43,20 +55,24 @@ std::string Save(const Editable &values)
     xodk::network::NetworkSettings settings{};
     if (!xodk::network::LoadNetworkSettings(&settings))
         return "THE SETTINGS COULD NOT BE READ";
-    constexpr uint32_t MANUAL = xodk::network::SETTINGS_MANUAL_ADDRESS | xodk::network::SETTINGS_MANUAL_DNS;
+    const auto &addresses = values.addresses;
     if (values.manual) {
-        const auto &addresses = values.addresses;
         if (!IsSet(addresses[static_cast<int>(Address::ADDRESS)]) || !IsSet(addresses[static_cast<int>(Address::SUBNET_MASK)]))
             return "A FIXED ADDRESS NEEDS AN ADDRESS AND A MASK";
-        settings.flags |= MANUAL;
+        settings.flags |= xodk::network::SETTINGS_MANUAL_ADDRESS;
         settings.manual.address = addresses[static_cast<int>(Address::ADDRESS)];
         settings.manual.subnetMask = addresses[static_cast<int>(Address::SUBNET_MASK)];
         settings.manual.gateway = addresses[static_cast<int>(Address::GATEWAY)];
+    } else {
+        // The fixed address stays saved for the next switch to STATIC.
+        settings.flags &= ~xodk::network::SETTINGS_MANUAL_ADDRESS;
+    }
+    if (values.manualDns) {
+        settings.flags |= xodk::network::SETTINGS_MANUAL_DNS;
         settings.manual.primaryDns = addresses[static_cast<int>(Address::PRIMARY_DNS)];
         settings.manual.secondaryDns = addresses[static_cast<int>(Address::SECONDARY_DNS)];
     } else {
-        // DHCP gives the DNS servers too; the fixed addresses stay saved for the next switch to STATIC.
-        settings.flags &= ~MANUAL;
+        settings.flags &= ~xodk::network::SETTINGS_MANUAL_DNS;
     }
     if (!xodk::network::SaveNetworkSettings(settings))
         return "THE SETTINGS COULD NOT BE WRITTEN";

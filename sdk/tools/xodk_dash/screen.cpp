@@ -100,6 +100,9 @@ struct State {
     ui::TabsState tabs;
     ui::ListState titles;       // the TITLES tree's scroll and selection bar
     ui::ListState extensions;   // the EXTENSIONS list's
+    ui::ListState liveServices; // the XBOX LIVE services list's
+    ui::ListState liveProfiles; // the XBOX LIVE profiles list's
+    ui::FormState page;         // a form page's selection and scroll (View::page)
     xodk::network::InterfaceAddresses addresses{};  // NetworkAddresses' last reading
     Clock::time_point addressesReadAt{};            // and when it was read
     size_t logLinesShown = 20;
@@ -719,10 +722,21 @@ bool HasSubfolders(const View &view, const std::string &location)
     return false;
 }
 
+// Whether node's row shows a development build's size and deploy time: a title's folder in the deploy folder, and an
+// XBE there without a folder of its own.
+bool ShowsDeployInfo(const View &view, const TitleNode &node)
+{
+    if (!node.deploy)
+        return false;
+    if (node.kind == TitleNodeKind::FOLDER)
+        return true;
+    return node.kind == TitleNodeKind::XBE && !view.titleList.titles[static_cast<size_t>(node.title)].ownsFolder;
+}
+
 // A node of the title folders' tree as the tree widget draws it: title folders and subfolders by their names, titles'
 // folders as titles (the tree's large labels, which the theme draws in the text's colour at the text's size), XBEs by
 // their file names with their certificate's name after them; at the right a title folder's count, a development
-// build's size and deploy time.
+// build's size and deploy time. A title folder that cannot be listed is dim, says so and does not open.
 ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
 {
     ui::TreeNode tree;
@@ -732,6 +746,11 @@ ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
     case TitleNodeKind::TITLE_FOLDER:
         tree.label = node.label;
         tree.icon = ui::TreeIcon::FOLDER;
+        if (node.unavailable) {
+            tree.dimmed = true;
+            tree.note = node.deploy ? "(DEPLOY TARGET, UNAVAILABLE)" : "(UNAVAILABLE)";
+            break;
+        }
         tree.expandable = true;
         tree.highlighted = node.deploy;
         tree.note = node.deploy ? "(DEPLOY TARGET)" : "";
@@ -750,12 +769,6 @@ ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
         tree.labelScale = 1.5f;
         tree.icon = ui::TreeIcon::FOLDER;
         tree.expandable = true;
-        if (node.deploy) {
-            const titles::InstalledTitle &title = view.titleList.titles[static_cast<size_t>(node.title)];
-            char info[64];
-            tree.info = FormatDeployInfo(info, title);
-            tree.infoInAccent = true;
-        }
         break;
     }
     case TitleNodeKind::XBE: {
@@ -765,6 +778,11 @@ ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
         tree.detail = title.certificateName.empty() ? "" : "(" + title.certificateName + ")";
         break;
     }
+    }
+    if (ShowsDeployInfo(view, node)) {
+        char info[64];
+        tree.info = FormatDeployInfo(info, view.titleList.titles[static_cast<size_t>(node.title)]);
+        tree.infoInAccent = true;
     }
     return tree;
 }
@@ -804,7 +822,7 @@ const TitleTree &CurrentTitleTree(const View &view)
         tree.minute = minute;
         for (size_t index = 0; index < tree.nodes.size(); index++) {
             const TitleNode &node = tree.nodes[index];
-            if (node.kind != TitleNodeKind::FOLDER || !node.deploy)
+            if (!ShowsDeployInfo(view, node))
                 continue;
             char info[64];
             tree.rows[index].info.assign(FormatDeployInfo(info, view.titleList.titles[static_cast<size_t>(node.title)]));
@@ -848,7 +866,7 @@ void DrawDeleteConfirmation(const View &view)
         char bytes[32];
         dialog.kind = ui::DialogKind::WARNING;
         dialog.title = "DELETE " + ui::UpperCase(title.folder) + "?";
-        dialog.detail = std::string(FormatBytes(bytes, static_cast<double>(title.bytes))) + "  " + ui::UpperCase(title.parent + "\\" + title.folder);
+        dialog.detail = std::string(FormatBytes(bytes, static_cast<double>(title.bytes))) + "  " + ui::UpperCase(titles::GetOwnFolder(title));
         dialog.alert = view.deleteRefusal.empty() ? "THIS CANNOT BE UNDONE." : view.deleteRefusal;
         dialog.canConfirm = view.deleteRefusal.empty();
         madeFor = view.deleteTitle;
@@ -858,26 +876,49 @@ void DrawDeleteConfirmation(const View &view)
     ui::DrawDialog(TabPanel(), dialog);
 }
 
-// A question over the tab (EXIT's actions ask first): A YES and B NO; or a notice (why settings were not saved) with A
-// OK; or a wait (reading the disc) with PLEASE WAIT. Kept and made again only when it changes, as the delete question.
+// A question over the tab (EXIT's actions ask first): A YES and B NO; or a warning (deleting a profile), the same with
+// a line in the warning's colour; or a notice (why settings were not saved, a profile's details) with A OK; or a wait
+// (reading the disc) with PLEASE WAIT. Kept and made again only when it changes, as the delete question.
 void DrawQuestion(const View &view)
 {
     static ui::Dialog dialog;
     static std::string madeQuestion;
     static std::string madeDetail;
-    ui::DialogKind kind = view.questionIsWait ? ui::DialogKind::WAIT : view.questionIsNotice ? ui::DialogKind::NOTICE : ui::DialogKind::QUESTION;
-    if (dialog.kind != kind || madeQuestion != view.question || madeDetail != view.questionDetail) {
+    static std::string madeAlert;
+    static std::string madeAlternative;
+    static bool madeKeepsCase = false;
+    ui::DialogKind kind = view.questionIsWait      ? ui::DialogKind::WAIT
+                          : view.questionIsNotice  ? ui::DialogKind::NOTICE
+                          : view.questionIsWarning ? ui::DialogKind::WARNING
+                                                   : ui::DialogKind::QUESTION;
+    if (dialog.kind != kind || madeQuestion != view.question || madeDetail != view.questionDetail || madeAlert != view.questionAlert
+        || madeAlternative != view.questionAlternative || madeKeepsCase != view.questionKeepsCase || dialog.cancellable != view.questionCancellable) {
         dialog.kind = kind;
         dialog.title = ui::UpperCase(view.question);
-        dialog.detail = ui::UpperCase(view.questionDetail);
+        dialog.detail = view.questionKeepsCase ? view.questionDetail : ui::UpperCase(view.questionDetail);
+        dialog.alert = ui::UpperCase(view.questionAlert);
         dialog.body = "PLEASE WAIT";
+        // A third answer on X; B then leaves the question.
+        dialog.alternative = view.questionAlternative;
+        dialog.cancel = view.questionAlternative.empty() ? "NO" : "CANCEL";
+        // A wait that B cancels is of unknown length: a sweep, and the hint for B.
+        dialog.cancellable = view.questionCancellable;
+        dialog.sweep = view.questionCancellable;
+        madeAlternative = view.questionAlternative;
+        madeKeepsCase = view.questionKeepsCase;
         madeQuestion = view.question;
         madeDetail = view.questionDetail;
+        madeAlert = view.questionAlert;
     }
     ui::DrawDialog(TabPanel(), dialog);
 }
 
 // --- The subtitle, the tabs and the legend
+
+// Whether A enables the XBOX LIVE services panel's highlighted row (makes it the active service), and whether the highlighted
+// action of its profiles panel can be pressed (the XBOX LIVE tab's section has both).
+bool CanEnableLiveRow(const View &view);
+bool IsProfileActionUsable(const View &view);
 
 // The address panel's height: two lines in the large font.
 float GetAddressPanelHeight()
@@ -942,13 +983,15 @@ void DrawSubtitle(const console_status::ConsoleStatus &console, float t)
     }
 }
 
-// A tab's name; at 480p the shorter ones, so five fit.
+// A tab's name; at 480p the shorter ones, so six fit.
 std::string TabName(Tab tab)
 {
     bool wide = state.width > 700;
     switch (tab) {
     case Tab::TITLES:
         return "TITLES";
+    case Tab::LIVE:
+        return wide ? "XBOX LIVE" : "LIVE";
     case Tab::ADDRESS:
         return "IP ADDRESS";
     case Tab::EXTENSIONS:
@@ -1008,8 +1051,21 @@ void DrawLegend(const View &view)
         ui::GetKeyboardHints(view.address.keyboard, legend.hints);
         legend.count = legend.hints.size();
         legend.Add(triggers, "CARET");
+    } else if (view.entry.open) {
+        ui::GetKeyboardHints(view.entry.keyboard, legend.hints);
+        legend.count = legend.hints.size();
+        legend.Add(triggers, "CARET");
+    } else if (view.page.open && view.question.empty()) {
+        legend.Add(Button::A, "SELECT");
+        legend.Add(Button::B, "BACK");
     } else if (!view.question.empty() && view.questionIsWait) {
-        // A wait has no buttons.
+        // A wait has no buttons, but B where it can be cancelled.
+        if (view.questionCancellable)
+            legend.Add(Button::B, "CANCEL");
+    } else if (!view.question.empty() && !view.questionAlternative.empty()) {
+        legend.Add(Button::A, "YES");
+        legend.Add(Button::X, view.questionAlternative);
+        legend.Add(Button::B, "CANCEL");
     } else if (!view.question.empty() && view.questionIsNotice) {
         legend.Add(Button::A, "OK");
     } else if (!view.question.empty()) {
@@ -1025,10 +1081,32 @@ void DrawLegend(const View &view)
             const std::vector<TitleNode> &nodes = CurrentTitleTree(view).nodes;
             if (!nodes.empty()) {
                 const TitleNode &node = nodes[FindSelectedNode(view, nodes)];
-                legend.Add(Button::A, node.kind == TitleNodeKind::XBE ? "LAUNCH" : node.open ? "CLOSE" : "OPEN");
-                if (node.deploy && (node.kind == TitleNodeKind::FOLDER || node.kind == TitleNodeKind::XBE))
+                // A title folder that cannot be listed has no action; DELETE shows only where B deletes.
+                if (!node.unavailable)
+                    legend.Add(Button::A, node.kind == TitleNodeKind::XBE ? "LAUNCH" : node.open ? "CLOSE" : "OPEN");
+                if (node.deletable)
                     legend.Add(Button::B, "DELETE");
             }
+        } else if (view.tab == Tab::LIVE && !GetLiveAvailability().enabled) {
+            // Without a network the tab takes no press.
+        } else if (view.tab == Tab::LIVE && view.livePane == live_profiles::Pane::PROFILES) {
+            // A selects the highlighted profile for the actions, Y opens its details; an action is pressed only
+            // while it is enabled.
+            static const ui::ButtonGlyph left = ui::PillGlyph("LEFT");
+            if (!view.liveProfile.onActions) {
+                legend.Add(Button::A, "SELECT");
+                legend.Add(Button::Y, "DETAILS");
+            } else if (IsProfileActionUsable(view)) {
+                legend.Add(Button::A, "SELECT");
+            }
+            legend.Add(left, "SERVICES");
+        } else if (view.tab == Tab::LIVE) {
+            // A enables the highlighted service: nothing on the active one, or on one that cannot be.
+            static const ui::ButtonGlyph right = ui::PillGlyph("RIGHT");
+            if (CanEnableLiveRow(view))
+                legend.Add(Button::A, "ENABLE");
+            legend.Add(Button::Y, "DETAILS");
+            legend.Add(right, "PROFILES");
         } else {
             legend.Add(Button::A, "SELECT");
         }
@@ -1063,13 +1141,48 @@ float GetAddressValueX(float x)
     return x + 12 + ui::MeasureText("GATEWAY") + 12;
 }
 
-// An address in the editor's padded form, in the medium font, in the middle of row's height.
-void DrawAddressValue(const xodk::network::Ipv4Address &address, const Rect &row, bool manual, bool selected)
+// An address in the editor's padded form, in the medium font, in the middle of row's height. Returns where it ends.
+float DrawAddressValue(const xodk::network::Ipv4Address &address, const Rect &row, bool manual, bool selected)
 {
     LargerText medium = MediumText();
     char text[20];
-    medium.Draw(GetAddressValueX(row.x), ui::CentreIn(row, medium.GetHeight()), FormatPaddedAddress(text, address),
-                manual ? (selected ? PALE_GREEN : TEXT) : DIM_TEXT);
+    std::string_view padded = FormatPaddedAddress(text, address);
+    float x = GetAddressValueX(row.x);
+    medium.Draw(x, ui::CentreIn(row, medium.GetHeight()), padded, manual ? (selected ? PALE_GREEN : TEXT) : DIM_TEXT);
+    return x + medium.Measure(padded);
+}
+
+// After DNS 1's value, the Live service whose first DNS server it is, in brackets: "(Insignia)"; nothing for an address
+// that is no service's or while the DNS servers are the network's own. The text is made again only when the address,
+// whether it is set by hand or the services (xodk_dash.ini) change.
+void DrawDnsServiceName(const address_settings::Editable &values, const Rect &row, float valueEnd)
+{
+    struct Shown {
+        bool made = false;
+        uint32_t settingsRevision = 0;
+        bool manualDns = false;
+        xodk::network::Ipv4Address address{};
+        std::string name;  // in its brackets, or empty
+    };
+    static Shown shown;
+    const xodk::network::Ipv4Address &address = values.addresses[static_cast<size_t>(address_settings::Address::PRIMARY_DNS)];
+    uint32_t settingsRevision = settings::GetRevision();
+    if (!shown.made || shown.settingsRevision != settingsRevision || shown.manualDns != values.manualDns || shown.address != address) {
+        shown.made = true;
+        shown.settingsRevision = settingsRevision;
+        shown.manualDns = values.manualDns;
+        shown.address = address;
+        std::string name = FindDnsServiceName(values);
+        shown.name = name.empty() ? "" : "(" + name + ")";
+    }
+    if (shown.name.empty())
+        return;
+    constexpr float GAP = 10;
+    float room = row.x + row.w - valueEnd - GAP - 4;
+    if (room <= 0)
+        return;
+    static std::string shortened;
+    ui::DrawText(valueEnd + GAP, ui::CentreIn(row, ui::GetTextHeight()), ui::ShortenToWidth(shown.name, room, 1, shortened), DIM_TEXT);
 }
 
 // The address being typed: its text box in place of the value.
@@ -1121,10 +1234,16 @@ void DrawAddressRow(const AddressEditor &editor, int index, const Rect &row)
         DrawAddressBox(editor, row);
         return;
     }
-    if (debugger)
-        DrawAddressValue(editor.debugger.address, row, editor.debugger.manual, selected);
-    else
-        DrawAddressValue(editor.values.addresses[static_cast<size_t>(index - FIRST_ADDRESS_ROW)], row, editor.values.manual, selected);
+    if (debugger) {
+        static_cast<void>(DrawAddressValue(editor.debugger.address, row, editor.debugger.manual, selected));
+        return;
+    }
+    // A DNS server is the console's while the DNS servers are set by hand, whatever the address's mode.
+    auto address = static_cast<address_settings::Address>(index - FIRST_ADDRESS_ROW);
+    bool manual = address_settings::IsDnsServer(address) ? editor.values.manualDns : editor.values.manual;
+    float valueEnd = DrawAddressValue(editor.values.addresses[static_cast<size_t>(address)], row, manual, selected);
+    if (address == address_settings::Address::PRIMARY_DNS)
+        DrawDnsServiceName(editor.values, row, valueEnd);
 }
 
 }  // namespace
@@ -1146,9 +1265,11 @@ std::string TitleNodeKey(const std::string &location, const std::string &path)
 namespace {
 
 // Adds the nodes under the open folder container (a title folder or a subfolder) at depth: its subfolders first, then its
-// titles' folders, each followed by what is in it when it is open. Returns how many titles' folders container holds.
-int AddFolderNodes(const View &view, const std::string &location, const std::string &container, int depth, bool deploy,
-                   std::vector<TitleNode> &nodes)
+// titles' folders, each followed by its XBEs when it is open, then container's own XBEs: folders before files, as a
+// file manager lists them, each kind by name. Returns how many titles container holds: its titles' folders and its own
+// XBEs.
+int AddFolderNodes(const View &view, const settings::DashSettings &dashSettings, const std::string &location, const std::string &container,
+                   int depth, bool deploy, std::vector<TitleNode> &nodes)
 {
     const titles::TitleList &list = view.titleList;
     for (const titles::Subfolder &subfolder : list.subfolders) {
@@ -1156,34 +1277,40 @@ int AddFolderNodes(const View &view, const std::string &location, const std::str
             continue;
         std::string key = TitleNodeKey(location, subfolder.path);
         bool open = view.openFolders.contains(key);
-        nodes.push_back(TitleNode{TitleNodeKind::SUBFOLDER, depth, key, subfolder.name, -1, open, deploy, 0, subfolder.path, location});
+        nodes.push_back(TitleNode{TitleNodeKind::SUBFOLDER, depth, key, subfolder.name, -1, open, deploy, false, false, 0, subfolder.path, location});
         if (open)
-            AddFolderNodes(view, location, subfolder.path, depth + 1, deploy, nodes);
+            AddFolderNodes(view, dashSettings, location, subfolder.path, depth + 1, deploy, nodes);
     }
-    // A folder's XBEs come together (titles::ListFolder).
-    int titleFolders = 0;
+    // A folder's XBEs come together, and the XBEs without a folder after the folders (titles::ListFolder).
+    int titleCount = 0;
     for (size_t index = 0; index < list.titles.size();) {
         const titles::InstalledTitle &first = list.titles[index];
         size_t end = index + 1;
-        while (end < list.titles.size() && list.titles[end].location == first.location && list.titles[end].parent == first.parent &&
-               list.titles[end].folder == first.folder)
+        while (first.ownsFolder && end < list.titles.size() && list.titles[end].ownsFolder && list.titles[end].location == first.location &&
+               list.titles[end].parent == first.parent && list.titles[end].folder == first.folder)
             end++;
         if (first.location == location && settings::IsSameFolder(first.parent, container)) {
-            titleFolders++;
-            std::string folderPath = first.parent + "\\" + first.folder;
-            std::string folderKey = TitleNodeKey(location, folderPath);
-            bool folderOpen = view.openFolders.contains(folderKey);
-            nodes.push_back(TitleNode{TitleNodeKind::FOLDER, depth, folderKey, first.folder, static_cast<int>(index), folderOpen, deploy,
-                                      static_cast<int>(end - index), folderPath, location});
-            for (size_t xbe = index; folderOpen && xbe < end; xbe++) {
-                const titles::InstalledTitle &title = list.titles[xbe];
-                nodes.push_back(TitleNode{TitleNodeKind::XBE, depth + 1, TitleNodeKey(location, title.path), title.file, static_cast<int>(xbe),
-                                          false, deploy, 0, title.path, location});
+            titleCount++;
+            bool deletable = titles::CheckDelete(first, dashSettings.titleFolders) == titles::DeleteAnswer::FOLDER;
+            if (first.ownsFolder) {
+                std::string folderPath = titles::GetOwnFolder(first);
+                std::string folderKey = TitleNodeKey(location, folderPath);
+                bool folderOpen = view.openFolders.contains(folderKey);
+                nodes.push_back(TitleNode{TitleNodeKind::FOLDER, depth, folderKey, first.folder, static_cast<int>(index), folderOpen, deploy, deletable,
+                                          false, static_cast<int>(end - index), folderPath, location});
+                for (size_t xbe = index; folderOpen && xbe < end; xbe++) {
+                    const titles::InstalledTitle &title = list.titles[xbe];
+                    nodes.push_back(TitleNode{TitleNodeKind::XBE, depth + 1, TitleNodeKey(location, title.path), title.file, static_cast<int>(xbe),
+                                              false, deploy, deletable, false, 0, title.path, location});
+                }
+            } else {
+                nodes.push_back(TitleNode{TitleNodeKind::XBE, depth, TitleNodeKey(location, first.path), first.file, static_cast<int>(index), false,
+                                          deploy, deletable, false, 0, first.path, location});
             }
         }
         index = end;
     }
-    return titleFolders;
+    return titleCount;
 }
 
 }  // namespace
@@ -1195,11 +1322,14 @@ std::vector<TitleNode> ListTitleNodes(const View &view)
     for (const std::string &location : dashSettings.titleFolders) {
         bool deploy = dashSettings.IsDeployFolder(location);
         std::string locationKey = TitleNodeKey(location);
-        bool open = view.openFolders.contains(locationKey);
+        // A title folder that cannot be listed stays where it is in the list, closed.
+        bool unavailable = !titles::IsAvailable(view.titleList, location);
+        bool open = !unavailable && view.openFolders.contains(locationKey);
         size_t heading = nodes.size();
-        nodes.push_back(TitleNode{TitleNodeKind::TITLE_FOLDER, 0, locationKey, location, -1, open, deploy, 0, location, location});
+        nodes.push_back(TitleNode{TitleNodeKind::TITLE_FOLDER, 0, locationKey, titles::FormatTitleFolder(location), -1, open, deploy, false, unavailable,
+                                  0, location, location});
         // A closed title folder still counts its titles: its nodes are made, then dropped.
-        int count = AddFolderNodes(view, location, location, 1, deploy, nodes);
+        int count = AddFolderNodes(view, dashSettings, location, location, 1, deploy, nodes);
         nodes[heading].count = count;
         if (!open)
             nodes.resize(heading + 1);
@@ -1216,6 +1346,15 @@ std::vector<ExitAction> ListExitActions(const View &view)
     return actions;
 }
 
+const char *GetAddressRowLabel(int row)
+{
+    if (row == DEBUGGER_ADDRESS_ROW)
+        return "DEBUGGER ADDRESS";
+    if (row >= FIRST_ADDRESS_ROW && row < FIRST_ADDRESS_ROW + address_settings::ADDRESS_COUNT)
+        return ADDRESS_LABELS[row - FIRST_ADDRESS_ROW];
+    return "";
+}
+
 bool IsAddressRowShown(const AddressEditor &editor, int row)
 {
     return editor.showDebugger || (row != DEBUGGER_MODE_ROW && row != DEBUGGER_ADDRESS_ROW);
@@ -1227,9 +1366,66 @@ bool IsAddressRowSelectable(const AddressEditor &editor, int row)
         return false;
     if (row == DEBUGGER_ADDRESS_ROW)
         return editor.debugger.manual;
+    // The DNS servers can be typed with a fixed address, and on DHCP while they are set by hand (a Live service's).
     if (row >= FIRST_ADDRESS_ROW && row < FIRST_ADDRESS_ROW + address_settings::ADDRESS_COUNT)
-        return editor.values.manual;
+        return editor.values.manual
+               || (editor.values.manualDns && address_settings::IsDnsServer(static_cast<address_settings::Address>(row - FIRST_ADDRESS_ROW)));
     return true;
+}
+
+live_profiles::Availability GetLiveAvailability()
+{
+    // The network's status copied into the same object each time: its text keeps its room.
+    static ftp::NetworkStatus network;
+    ftp::ReadNetworkStatus(network);
+    bool running = network.state == ftp::NetworkState::RUNNING || network.state == ftp::NetworkState::SERVER_FAILED;
+    return live_profiles::GetAvailability(
+        live_profiles::NetworkFacts{running, network.state == ftp::NetworkState::STOPPED, IsCableOut(), network.manualAddress});
+}
+
+std::string DescribeLiveService(const AddressEditor &editor, int row)
+{
+    const std::vector<live_services::Service> services = ListLiveServices();
+    if (row < 0 || row >= static_cast<int>(services.size()))
+        return "";
+    return live_services::DescribeDetails(services[static_cast<size_t>(row)], row == FindActiveLiveService(editor));
+}
+
+int FindActiveLiveService(const AddressEditor &editor)
+{
+    return live_services::FindService(ListLiveServices(), GetDnsSetting(editor.saved), editor.saved.manual);
+}
+
+std::vector<live_services::Service> ListLiveServices()
+{
+    const settings::DashSettings dashSettings = settings::Get();
+    return live_services::ListServices(dashSettings.liveServices, dashSettings.liveServicesListed);
+}
+
+std::string FindDnsServiceName(const address_settings::Editable &values)
+{
+    if (!values.manualDns)
+        return "";
+    const xodk::network::Ipv4Address &primary = values.addresses[static_cast<size_t>(address_settings::Address::PRIMARY_DNS)];
+    return live_services::FindServiceName(ListLiveServices(), xodk::network::FormatAddress(primary));
+}
+
+live_services::DnsSetting GetDnsSetting(const address_settings::Editable &values)
+{
+    return live_services::DnsSetting{values.manualDns,
+                                     xodk::network::FormatAddress(values.addresses[static_cast<size_t>(address_settings::Address::PRIMARY_DNS)]),
+                                     xodk::network::FormatAddress(values.addresses[static_cast<size_t>(address_settings::Address::SECONDARY_DNS)])};
+}
+
+void SetDnsSetting(AddressEditor &editor, const live_services::DnsSetting &setting)
+{
+    constexpr size_t PRIMARY = static_cast<size_t>(address_settings::Address::PRIMARY_DNS);
+    constexpr size_t SECONDARY = static_cast<size_t>(address_settings::Address::SECONDARY_DNS);
+    std::optional<xodk::network::Ipv4Address> primary = xodk::network::ParseAddress(setting.primaryDns);
+    std::optional<xodk::network::Ipv4Address> secondary = xodk::network::ParseAddress(setting.secondaryDns);
+    editor.values.manualDns = setting.manual && primary && secondary;
+    editor.values.addresses[PRIMARY] = editor.values.manualDns ? *primary : editor.saved.addresses[PRIMARY];
+    editor.values.addresses[SECONDARY] = editor.values.manualDns ? *secondary : editor.saved.addresses[SECONDARY];
 }
 
 bool IsWantedOn(const View &view, const extensions::Extension &extension)
@@ -1260,7 +1456,6 @@ void DrawAddressTab(const View &view, const Rect &panel)
     float y = panel.y + 6;
     ui::DrawSectionHeading(inner, y, innerWidth, "FTP SERVER");
     y += sectionHeight + 2;
-    Rect edited{inner, y, innerWidth, ADDRESS_ROW_HEIGHT};
     for (int row = 0; row < ADDRESS_ROW_COUNT; row++) {
         if (!IsAddressRowShown(editor, row))
             continue;
@@ -1273,23 +1468,21 @@ void DrawAddressTab(const View &view, const Rect &panel)
         if (row == BUTTONS_ROW)
             y += 6;
         DrawAddressRow(editor, row, Rect{inner, y, innerWidth, ADDRESS_ROW_HEIGHT});
-        if (row == editor.row)
-            edited.y = y;
         y += ADDRESS_ROW_HEIGHT;
     }
-    // The keyboard under the row being typed, or over it when it is in the panel's lower half; the toast beside the
-    // text box, on its row.
-    if (editor.editing) {
-        Rect keyboard = ui::PlaceKeyboard(editor.keyboard, Rect{panel.x + 12, 0, panel.w - 24, 0}, 0, false);
-        keyboard.y = edited.y < panel.y + panel.h / 2 ? edited.y + edited.h + 6 : edited.y - keyboard.h - 6;
-        ui::DrawKeyboard(keyboard, editor.keyboard, false);
-        // The toast as flat as the rest: a plate with an edge in its text's colour, no glow.
-        const ui::ToastOptions flat{.fillTop = CONTROL_FILL, .edge = AMBER, .text = AMBER, .height = edited.h - 2, .sidePadding = 10,
-                                    .cornerRadius = ui::GetTheme().buttonRadius, .hideGlow = true};
-        float boxEnd = GetAddressValueX(edited.x) + ui::MeasureText("000.000.000.000") + 24;
-        float toastWidth = ui::MeasureText(editor.toast.text) + 2 * flat.sidePadding;
-        ui::DrawToast(editor.toast, boxEnd + 10 + toastWidth / 2, ui::CentreIn(edited, ui::GetToastHeight(flat)), flat);
-    }
+}
+
+// The keyboard an address is typed on, over the whole screen (the widgets' modal keyboard: the row's name, the
+// address as typed, the keypad; its hints are the legend's), and over it the toast that says why enter did not take
+// what was typed.
+void DrawAddressKeyboard(const AddressEditor &editor)
+{
+    ui::DrawModalKeyboard(editor.keyboard, editor.box, false);
+    // The toast as flat as the rest: a plate with an edge in its text's colour, no glow.
+    const ui::ToastOptions flat{.fillTop = CONTROL_FILL, .edge = AMBER, .text = AMBER, .height = ADDRESS_ROW_HEIGHT - 2, .sidePadding = 10,
+                                .cornerRadius = ui::GetTheme().buttonRadius, .hideGlow = true};
+    Rect keyboard = ui::PlaceModalKeyboard(editor.keyboard, false).box;
+    ui::DrawToast(editor.toast, keyboard.x + keyboard.w / 2, keyboard.y - ui::GetToastHeight(flat) - 6, flat);
 }
 
 // --- The EXTENSIONS tab
@@ -1467,6 +1660,315 @@ void DrawExtensionsTab(const View &view, const console_status::ConsoleStatus &co
         DrawButtonRow(inner + 8, bottom + 6, innerWidth - 8, "", true, selected == count ? view.extensionColumn : -1);
 }
 
+// --- The XBOX LIVE tab
+
+// What the XBOX LIVE tab shows of the services, made again only when the services (xodk_dash.ini) or the saved DNS
+// servers change: a steady frame draws from these and builds no strings.
+struct LiveRows {
+    struct Row {
+        std::string label;   // the service's name, in its own spelling
+        std::string reason;  // why it cannot be made active ("NEEDS DHCP"), else empty
+        bool usable = true;  // it can be made active: Default cannot with a fixed address, and is drawn dim
+    };
+
+    bool made = false;
+    uint32_t settingsRevision = 0;
+    address_settings::Editable madeForSaved{};     // the settings as saved
+    std::vector<live_services::Service> services;  // the rows' services, which the profiles and their actions go by
+    std::vector<Row> rows;
+    bool fixedAddress = false;  // the saved address is fixed
+    int active = -1;      // the row of the active service (the saved DNS servers'), -1 when they are no row's
+    std::string custom;   // what the saved DNS servers are while no row is active ("CUSTOM DNS SERVERS"), else empty
+};
+
+const LiveRows &CurrentLiveRows(const AddressEditor &editor)
+{
+    static LiveRows shown;
+    uint32_t settingsRevision = settings::GetRevision();
+    if (shown.made && shown.settingsRevision == settingsRevision && address_settings::HasSameDns(shown.madeForSaved, editor.saved)
+        && shown.fixedAddress == editor.saved.manual)
+        return shown;
+    shown.made = true;
+    shown.settingsRevision = settingsRevision;
+    shown.madeForSaved = editor.saved;
+    shown.services = ListLiveServices();
+    const std::vector<live_services::Service> &services = shown.services;
+    const live_services::DnsSetting setting = GetDnsSetting(editor.saved);
+    shown.fixedAddress = editor.saved.manual;
+    shown.active = live_services::FindService(services, setting, shown.fixedAddress);
+    // A fixed address without DNS servers set by hand has none: the network gives them only with DHCP.
+    shown.custom = shown.active >= 0 ? "" : setting.manual ? live_services::CUSTOM_LINE : "NO DNS SERVERS";
+    shown.rows.resize(services.size());
+    for (size_t index = 0; index < services.size(); index++) {
+        shown.rows[index].label = services[index].label;
+        shown.rows[index].reason = live_services::DescribeReason(services[index], shown.fixedAddress);
+        shown.rows[index].usable = live_services::CanChoose(services[index], shown.fixedAddress);
+    }
+    return shown;
+}
+
+// The highlighted service's row, inside the table.
+int GetHighlightedService(const View &view, const LiveRows &shown)
+{
+    return std::clamp(view.liveSelected, 0, std::max(0, static_cast<int>(shown.rows.size()) - 1));
+}
+
+bool CanEnableLiveRow(const View &view)
+{
+    const LiveRows &shown = CurrentLiveRows(view.address);
+    int row = GetHighlightedService(view, shown);
+    return !shown.rows.empty() && row != shown.active && shown.rows[static_cast<size_t>(row)].usable;
+}
+
+// The width of text in the theme's font, for live_profiles::FormatProfileRow.
+float MeasureRowText(std::string_view text)
+{
+    return ui::MeasureText(text);
+}
+
+// What the profiles panel shows for the highlighted service, made again only when the profiles were read again, the
+// services or the active one change, the highlight moves to another service, a profile is selected or the rows'
+// width changes (a list that starts to scroll): a steady frame draws from these and builds no strings.
+struct ProfileRows {
+    bool made = false;
+    uint32_t profilesRevision = 0;
+    uint32_t settingsRevision = 0;
+    int service = -1;             // the highlighted service's row
+    int active = -1;              // the active service's row
+    uint64_t selectedUser = 0;    // the profile selected for the actions
+    float width = 0;              // the rows' width the labels are fitted to
+    std::string heading;          // "XODK PROFILES"
+    std::vector<int> profiles;    // the listed profiles' places in View::profiles
+    std::vector<std::string> labels;  // each one's row: its gamertag, and its domain in brackets where domains are shown
+    int selected = -1;            // the selected profile's row in the list, -1 when it is not in it
+    live_profiles::ActionState actions[live_profiles::ACTION_COUNT];
+};
+
+const ProfileRows &CurrentProfileRows(const View &view, float width)
+{
+    static ProfileRows shown;
+    const LiveRows &services = CurrentLiveRows(view.address);
+    int service = GetHighlightedService(view, services);
+    if (shown.made && shown.profilesRevision == view.profilesRevision && shown.settingsRevision == services.settingsRevision && shown.service == service
+        && shown.active == services.active && shown.selectedUser == view.liveSelectedUser && shown.width == width)
+        return shown;
+    shown.made = true;
+    shown.profilesRevision = view.profilesRevision;
+    shown.settingsRevision = services.settingsRevision;
+    shown.service = service;
+    shown.active = services.active;
+    shown.selectedUser = view.liveSelectedUser;
+    shown.width = width;
+    shown.heading = live_profiles::FormatHeading(services.services, service);
+    shown.profiles = live_profiles::ListServiceProfiles(view.profiles, services.services, service);
+    bool domains = live_profiles::ShowsDomains(services.services, service);
+    shown.labels.clear();
+    shown.selected = -1;
+    for (size_t row = 0; row < shown.profiles.size(); row++) {
+        const live_profiles::Profile &profile = view.profiles[static_cast<size_t>(shown.profiles[row])];
+        shown.labels.push_back(live_profiles::FormatProfileRow(profile.gamertag, domains ? profile.domain : "", width, MeasureRowText));
+        if (view.liveSelectedUser != 0 && profile.id == view.liveSelectedUser)
+            shown.selected = static_cast<int>(row);
+    }
+    for (int index = 0; index < live_profiles::ACTION_COUNT; index++)
+        shown.actions[index] = live_profiles::GetActionState(static_cast<live_profiles::Action>(index), services.services, service, services.active,
+                                                              shown.selected >= 0);
+    return shown;
+}
+
+// Whether the tab's panels are drawn as in use: DrawLiveTab sets it for the frame from the network's state. Without
+// it nothing is highlighted, and the panels are veiled.
+bool livePanesEnabled = true;
+
+// The two panels' edge to what is in them, and the profiles panel's actions: their height and the space between two.
+constexpr float LIVE_PANE_PADDING = 8;
+constexpr float ACTION_BUTTON_HEIGHT = 22;
+constexpr float ACTION_BUTTON_GAP = 4;
+// A row's mark at its left (a service's radio button, a profile's lamp) and where its text starts.
+constexpr float LIVE_MARK_X = 8;
+constexpr float LIVE_TEXT_X = 28;
+
+// The width of a profile's row text in a panel whose list does not scroll: the rows' text is fitted to it.
+float GetProfileTextWidth(float paneWidth)
+{
+    return paneWidth - 2 * LIVE_PANE_PADDING - LIVE_TEXT_X - 4;
+}
+
+// The width the profiles panel fitted its rows to when it was drawn last.
+float profileTextWidth = 0;
+
+bool IsProfileActionUsable(const View &view)
+{
+    // With the width the panel draws with, so that the legend's asking does not make the rows again.
+    const ProfileRows &shown = CurrentProfileRows(view, profileTextWidth);
+    return shown.actions[std::clamp(view.liveProfile.action, 0, live_profiles::ACTION_COUNT - 1)].enabled;
+}
+
+// The note at the foot of the tab, under both panels, in the warning colour and in capitals as the rest of the screen:
+// a service is reached by its DNS servers.
+constexpr const char *LIVE_NOTE = "XBOX LIVE REVIVAL SERVICES REQUIRES DNS REROUTING";
+
+// One of the profiles panel's actions: a button in the text's font, which three of them side by side have room for in
+// the narrow panel of a 640-unit screen (a box button's larger font has not). Lit while highlighted; one that cannot
+// be pressed is dim, and keeps an edge in the accent while highlighted so the highlight stays visible.
+void DrawActionButton(const Rect &button, std::string_view label, bool highlighted, bool enabled)
+{
+    constexpr float RADIUS = 6;
+    static std::string shortened;
+    std::string_view shown = ui::ShortenToWidth(label, button.w - 4, 1, shortened);
+    Colour text = LIGHT_GREEN;
+    if (highlighted && enabled) {
+        ui::FillRounded(button, RADIUS, GREEN, GREEN);
+        text = BACKGROUND;
+    } else {
+        ui::FillRounded(button, RADIUS, CONTROL_FILL, CONTROL_FILL);
+        ui::StrokeRounded(button, RADIUS, 1, highlighted ? PALE_GREEN : PANEL_EDGE);
+        if (!enabled)
+            text = ui::FadeColour(DIM_TEXT, 0.5f);
+    }
+    ui::DrawCentredText(button.x + button.w / 2, ui::CentreIn(button, ui::GetTextHeight()), shown, text);
+}
+
+// The services panel: each service with one radio button (filled green on the active service, the one the saved DNS
+// servers are; an empty grey ring on the others; none filled while the servers set on IP ADDRESS are no service's,
+// which a line under the list says) and its name; no address is on the screen (Y opens a service's details). A row
+// that cannot be made active says why at its right, dim. The highlighted row has the bar
+// while the panel has the focus, and its name in the accent while the profiles panel, which lists its profiles, has it.
+void DrawServicePane(const View &view, const Rect &pane)
+{
+    bool focused = livePanesEnabled && view.livePane == live_profiles::Pane::SERVICE;
+    float inner = pane.x + LIVE_PANE_PADDING;
+    float innerWidth = pane.w - 2 * LIVE_PANE_PADDING;
+    float textHeight = ui::GetTextHeight();
+    const LiveRows &shown = CurrentLiveRows(view.address);
+    ui::DrawHeading(inner, pane.y + 4, innerWidth, "XBOX LIVE SERVICE");
+    float top = pane.y + 6 + ui::GetHeadingHeight() + 4;
+    int count = static_cast<int>(shown.rows.size());
+    int highlighted = GetHighlightedService(view, shown);
+    // The custom servers' line under the list.
+    float noteHeight = shown.custom.empty() ? 0 : textHeight + 6;
+    float bottom = pane.y + pane.h - LIVE_PANE_PADDING - noteHeight;
+    ui::ListView rows = ui::BeginList(Rect{inner, top, innerWidth, bottom - top}, count, ROW_H, focused ? highlighted : -1, state.liveServices);
+    static std::string shortened;
+    for (int index = 0; index < count; index++) {
+        if (!ui::IsRowVisible(rows, index))
+            continue;
+        const LiveRows::Row &text = shown.rows[static_cast<size_t>(index)];
+        Rect row = ui::ListRow(rows, index);
+        // A row that cannot be made active has its radio button greyed, as an extension without its file.
+        ui::DrawRadio(row.x + LIVE_MARK_X, ui::CentreIn(row, textHeight), "", index == shown.active, false, text.usable, true);
+        float textX = row.x + LIVE_TEXT_X;
+        float nameY = ui::CentreIn(row, textHeight);
+        // The reason keeps its room at the row's right; the name is shortened into what is left.
+        float reasonWidth = text.reason.empty() ? 0 : ui::MeasureText(text.reason) + 8;
+        float room = std::max(1.0f, row.w - LIVE_TEXT_X - 4 - reasonWidth);
+        Colour name = !text.usable ? DIM_TEXT : index == highlighted && !focused && livePanesEnabled ? LIGHT_GREEN : TEXT;
+        ui::DrawText(textX, nameY, ui::ShortenToWidth(text.label, room, 1, shortened), name);
+        if (!text.reason.empty())
+            ui::DrawText(row.x + row.w - 4 - ui::MeasureText(text.reason), nameY, text.reason, ui::FadeColour(DIM_TEXT, 0.7f));
+    }
+    ui::EndList(rows);
+    if (!shown.custom.empty())
+        ui::DrawText(inner, bottom + 6, ui::ShortenToWidth(shown.custom, innerWidth, 1, shortened), DIM_TEXT);
+}
+
+// The profiles panel: the stored users of the highlighted service, which its heading names, each with a lamp (green on
+// the one selected with A for the actions), its gamertag (and its domain in brackets, both as stored, in the list of a
+// service without a domain, which mixes domains) and whether it has a pass code; under the list ADD, RECOVER and
+// DELETE, and over them why the highlighted one cannot be pressed, where it gives a reason. The highlight shows only
+// while the panel has the focus.
+void DrawProfilesPane(const View &view, const Rect &pane)
+{
+    bool focused = livePanesEnabled && view.livePane == live_profiles::Pane::PROFILES;
+    float inner = pane.x + LIVE_PANE_PADDING;
+    float innerWidth = pane.w - 2 * LIVE_PANE_PADDING;
+    float textHeight = ui::GetTextHeight();
+    profileTextWidth = GetProfileTextWidth(pane.w);
+    const ProfileRows &shown = CurrentProfileRows(view, profileTextWidth);
+    ui::DrawHeading(inner, pane.y + 4, innerWidth, shown.heading);
+    float top = pane.y + 6 + ui::GetHeadingHeight() + 4;
+    // From the bottom up: the actions, the line that says why one cannot be pressed, the list.
+    float buttonsY = pane.y + pane.h - LIVE_PANE_PADDING - ACTION_BUTTON_HEIGHT;
+    float hintY = buttonsY - 4 - textHeight;
+    float bottom = hintY - 4;
+    int count = static_cast<int>(shown.profiles.size());
+    live_profiles::Selection selection = live_profiles::ClampSelection(view.liveProfile, count);
+    static std::string shortened;
+    if (count == 0) {
+        ui::DrawCentredText(pane.x + pane.w / 2, top + 8, ui::ShortenToWidth(live_profiles::NO_PROFILES, innerWidth, 1, shortened), DIM_TEXT);
+    } else {
+        ui::ListView rows = ui::BeginList(Rect{inner, top, innerWidth, bottom - top}, count, GetExtensionRowHeight(),
+                                          focused && !selection.onActions ? selection.profile : -1, state.liveProfiles);
+        for (int index = 0; index < count; index++) {
+            if (!ui::IsRowVisible(rows, index))
+                continue;
+            const live_profiles::Profile &profile = view.profiles[static_cast<size_t>(shown.profiles[static_cast<size_t>(index)])];
+            Rect row = ui::ListRow(rows, index);
+            ui::DrawLamp(row.x + LIVE_MARK_X + 6, row.y + row.h / 2, index == shown.selected ? Lamp::ON : Lamp::OFF);
+            float textX = row.x + LIVE_TEXT_X;
+            // A list that scrolls has narrower rows than the labels were fitted to: the end is then cut by width.
+            float room = std::max(1.0f, row.w - LIVE_TEXT_X - 4);
+            float nameY = ui::CentreIn(row, GetPairHeight());
+            ui::DrawText(textX, nameY, ui::ShortenToWidth(shown.labels[static_cast<size_t>(index)], room, 1, shortened), TEXT);
+            std::string_view detail = profile.verified ? live_profiles::DescribePasscode(profile.requiresPasscode) : "RECORD NOT VALID";
+            ui::DrawText(textX, nameY + textHeight - 1, ui::ShortenToWidth(detail, room, 1, shortened), DIM_TEXT);
+        }
+        ui::EndList(rows);
+    }
+    float buttonWidth = (innerWidth - (live_profiles::ACTION_COUNT - 1) * ACTION_BUTTON_GAP) / live_profiles::ACTION_COUNT;
+    for (int index = 0; index < live_profiles::ACTION_COUNT; index++) {
+        const live_profiles::ActionState &actionState = shown.actions[index];
+        bool highlighted = focused && selection.onActions && selection.action == index;
+        DrawActionButton(Rect{inner + static_cast<float>(index) * (buttonWidth + ACTION_BUTTON_GAP), buttonsY, buttonWidth, ACTION_BUTTON_HEIGHT},
+                         live_profiles::GetActionLabel(static_cast<live_profiles::Action>(index)), highlighted, actionState.enabled);
+        if (highlighted && !actionState.enabled)
+            ui::DrawCentredText(pane.x + pane.w / 2, hintY, ui::ShortenToWidth(actionState.hint, innerWidth, 1, shortened), DIM_TEXT);
+    }
+}
+
+// The two panels greyed out while the network is not up: a veil in the panels' own colour over each, as a dialog
+// veils the tab under it, and why on a plate across the middle.
+void DrawLiveVeil(const Rect &services, const Rect &profiles, std::string_view reason)
+{
+    constexpr float VEIL = 0.65f;
+    constexpr float PLATE_HEIGHT = 24;
+    for (const Rect &pane : {services, profiles})
+        ui::FillRounded(Rect{pane.x + 1, pane.y + 1, pane.w - 2, pane.h - 2}, 7, ui::FadeColour(PANEL_FILL, VEIL), ui::FadeColour(PANEL_FILL, VEIL));
+    float left = services.x;
+    float width = profiles.x + profiles.w - services.x;
+    static std::string shortened;
+    std::string_view shown = ui::ShortenToWidth(reason, width - 40, 1, shortened);
+    float plateWidth = ui::MeasureText(shown) + 32;
+    Rect plate{left + (width - plateWidth) / 2, services.y + (services.h - PLATE_HEIGHT) / 2, plateWidth, PLATE_HEIGHT};
+    ui::FillRounded(plate, 6, CONTROL_FILL, CONTROL_FILL);
+    ui::StrokeRounded(plate, 6, 1, PANEL_EDGE);
+    ui::DrawCentredText(plate.x + plate.w / 2, ui::CentreIn(plate, ui::GetTextHeight()), shown, AMBER);
+}
+
+// The tab's panel as two panels side by side, the services left and the highlighted service's profiles right, and
+// the note at its foot under both, which stays where it is whatever the panels show. While the network is not up
+// (no address yet, or no cable) the panels are greyed out and say why.
+void DrawLiveTab(const View &view, const Rect &panel)
+{
+    live_profiles::Availability availability = GetLiveAvailability();
+    livePanesEnabled = availability.enabled;
+    float textHeight = ui::GetTextHeight();
+    float noteY = panel.y + panel.h - 8 - textHeight;
+    live_profiles::Split split = live_profiles::SplitPanel(panel.x, panel.w, PANEL_GAP, PANEL_GAP);
+    float top = panel.y + PANEL_GAP;
+    float height = noteY - PANEL_GAP - top;
+    Rect services{split.leftX, top, split.leftWidth, height};
+    Rect profiles{split.rightX, top, split.rightWidth, height};
+    static_cast<void>(ui::DrawPanel(services));
+    static_cast<void>(ui::DrawPanel(profiles));
+    DrawServicePane(view, services);
+    DrawProfilesPane(view, profiles);
+    if (!availability.enabled)
+        DrawLiveVeil(services, profiles, availability.reason);
+    static std::string shortened;
+    ui::DrawCentredText(panel.x + panel.w / 2, noteY, ui::ShortenToWidth(LIVE_NOTE, panel.w - 28, 1, shortened), AMBER);
+}
+
 // --- The ACTIVITY LOG and EXIT tabs
 
 void DrawLogTab(const View &view, const Rect &panel)
@@ -1630,6 +2132,8 @@ void Draw(const View &view)
         ui::ClipScope clip(Rect{panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2});
         if (view.tab == Tab::TITLES)
             DrawBuilds(view, panel, ui::SmoothStep((t - state.tabSince) / 0.3f));
+        else if (view.tab == Tab::LIVE)
+            DrawLiveTab(view, panel);
         else if (view.tab == Tab::ADDRESS)
             DrawAddressTab(view, panel);
         else if (view.tab == Tab::EXTENSIONS)
@@ -1639,6 +2143,15 @@ void Draw(const View &view)
         else
             DrawExitTab(view, panel);
     }
+    if (view.tab == Tab::ADDRESS && view.address.editing)
+        DrawAddressKeyboard(view.address);
+    if (view.page.open) {
+        state.page.selected = view.page.selected;
+        ui::DrawFormPage(view.page.title, view.page.fields, state.page, view.page.line,
+                         view.page.lineIsHint ? ui::FormLine::HINT : ui::FormLine::REASON);
+    }
+    if (view.entry.open)
+        ui::DrawModalKeyboard(view.entry.keyboard, view.entry.box, false);
     if (view.tab == Tab::TITLES && view.confirmingDelete)
         DrawDeleteConfirmation(view);
     if (!view.question.empty())

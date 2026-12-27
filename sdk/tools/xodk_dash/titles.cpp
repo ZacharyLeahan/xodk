@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The titles in the title folders (titles.hpp), each named from its XBE's certificate (xodk::title::ReadTitleName).
+// The title list on the console (titles.hpp): the disk read through XODK's storage, each XBE named from its certificate
+// (xodk::title::ReadTitleName), and the list the FTP server answers SITE TITLES from.
 
 #include "titles.hpp"
 
-#include <algorithm>
-#include <cstdio>
-#include <cstring>
 #include <mutex>
-#include <strings.h>
-#include <sys/stat.h>
 #include <xodk.hpp>
 #include "dash_settings.hpp"
 
@@ -18,107 +14,48 @@ namespace dash::titles {
 
 namespace {
 
+namespace storage = xodk::console::storage;
+
 // Everything in folder and its subfolders, in bytes.
 uint64_t MeasureFolder(const std::string &folder)
 {
     uint64_t bytes = 0;
-    std::vector<xodk::console::storage::DirectoryEntry> entries;
-    if (xodk::console::storage::ListDirectory(folder.c_str(), &entries) != xodk::console::storage::ListResult::SUCCESS)
+    std::vector<storage::DirectoryEntry> entries;
+    if (storage::ListDirectory(folder.c_str(), &entries) != storage::ListResult::SUCCESS)
         return 0;
-    for (const xodk::console::storage::DirectoryEntry &entry : entries)
-        bytes += entry.isDirectory ? MeasureFolder(folder + "\\" + entry.name) : entry.size;
+    for (const storage::DirectoryEntry &entry : entries)
+        bytes += entry.isDirectory ? MeasureFolder(JoinPath(folder, entry.name)) : entry.size;
     return bytes;
 }
 
-bool IsXbe(const std::string &name)
+bool ListConsoleFolder(const std::string &folder, std::vector<FolderEntry> *entries)
 {
-    if (name.size() < 4)
+    entries->clear();
+    std::vector<storage::DirectoryEntry> found;
+    // A drive's top folder is listed by its letter and colon, "E:", as any other folder by its path.
+    if (storage::ListDirectory(folder.c_str(), &found) != storage::ListResult::SUCCESS)
         return false;
-    std::string ending = name.substr(name.size() - 4);
-    for (char &character : ending) {
-        if (character >= 'A' && character <= 'Z')
-            character = static_cast<char>(character - 'A' + 'a');
-    }
-    return ending == ".xbe";
+    for (const storage::DirectoryEntry &entry : found)
+        entries->push_back(FolderEntry{entry.name, entry.isDirectory, entry.size, static_cast<time_t>(entry.lastWriteTime)});
+    return true;
 }
 
-// Puts titles (one folder's) in the order the TITLES tab shows them: by folder name, a folder's XBEs together by file
-// name, letters in either case alike.
-void SortTitles(std::vector<InstalledTitle> &titles)
+std::string ReadCertificateName(const std::string &xbe)
 {
-    std::sort(titles.begin(), titles.end(), [](const InstalledTitle &left, const InstalledTitle &right) {
-        if (left.folder != right.folder)
-            return strcasecmp(left.folder.c_str(), right.folder.c_str()) < 0;
-        return strcasecmp(left.file.c_str(), right.file.c_str()) < 0;
-    });
+    return xodk::title::ReadTitleName(xbe.c_str());
 }
+
+// The console's disk, as the list reads it.
+const Disk CONSOLE_DISK{ListConsoleFolder, ReadCertificateName, MeasureFolder};
 
 std::mutex publishedLock;
-std::vector<InstalledTitle> published;
+TitleList published;
 
 }  // namespace
 
-std::optional<InstalledTitle> DescribeTitle(const std::string &path, bool measure)
-{
-    struct stat status{};
-    if (stat(path.c_str(), &status) != 0 || S_ISDIR(status.st_mode))
-        return std::nullopt;
-    size_t lastSeparator = path.find_last_of('\\');
-    std::string folderPath = lastSeparator == std::string::npos ? path : path.substr(0, lastSeparator);
-    std::string file = lastSeparator == std::string::npos ? path : path.substr(lastSeparator + 1);
-    size_t folderStart = folderPath.find_last_of('\\');
-    std::string location = folderStart == std::string::npos ? folderPath : folderPath.substr(0, folderStart);
-    std::string folder = folderStart == std::string::npos ? folderPath : folderPath.substr(folderStart + 1);
-    std::string certificateName = xodk::title::ReadTitleName(path.c_str());
-    std::string name = certificateName.empty() ? folder : certificateName;
-    return InstalledTitle{name, certificateName, folder, file, path, location, location, false, measure ? MeasureFolder(folderPath) : 0, status.st_mtime};
-}
-
 void ListFolder(const std::string &folder, const std::string &location, bool deployFolder, TitleList *list)
 {
-    list->listedFolders.push_back(ListedFolder{folder, location});
-    std::vector<xodk::console::storage::DirectoryEntry> folders;
-    if (xodk::console::storage::ListDirectory(folder.c_str(), &folders) != xodk::console::storage::ListResult::SUCCESS)
-        return;
-    std::vector<InstalledTitle> found;
-    std::vector<Subfolder> subfolders;
-    for (const xodk::console::storage::DirectoryEntry &entry : folders) {
-        if (!entry.isDirectory)
-            continue;
-        // A drive's top folder is "E:\", which keeps its backslash; any other folder has none at its end.
-        std::string folderPath = folder.back() == '\\' ? folder + entry.name : folder + "\\" + entry.name;
-        std::vector<xodk::console::storage::DirectoryEntry> files;
-        if (xodk::console::storage::ListDirectory(folderPath.c_str(), &files) != xodk::console::storage::ListResult::SUCCESS)
-            continue;
-        size_t firstTitle = found.size();
-        for (const xodk::console::storage::DirectoryEntry &file : files) {
-            if (file.isDirectory || !IsXbe(file.name))
-                continue;
-            std::optional<InstalledTitle> title = DescribeTitle(folderPath + "\\" + file.name, false);
-            if (title) {
-                title->location = location;
-                title->parent = folder;
-                title->inDeployFolder = deployFolder;
-                found.push_back(*title);
-            }
-        }
-        bool hasTitle = found.size() > firstTitle;
-        // A deploy folder's titles show their folder's size: the folder is walked once, however many XBEs it holds (a
-        // port's folder of thousands of files with many test XBEs was walked once for each).
-        if (hasTitle && deployFolder) {
-            uint64_t bytes = MeasureFolder(folderPath);
-            for (size_t index = firstTitle; index < found.size(); index++)
-                found[index].bytes = bytes;
-        }
-        if (!hasTitle)
-            subfolders.push_back(Subfolder{entry.name, folderPath, folder, location, deployFolder});
-    }
-    SortTitles(found);
-    std::sort(subfolders.begin(), subfolders.end(), [](const Subfolder &left, const Subfolder &right) {
-        return strcasecmp(left.name.c_str(), right.name.c_str()) < 0;
-    });
-    list->titles.insert(list->titles.end(), found.begin(), found.end());
-    list->subfolders.insert(list->subfolders.end(), subfolders.begin(), subfolders.end());
+    ListFolder(CONSOLE_DISK, folder, location, deployFolder, list);
 }
 
 TitleList FindTitles(const std::function<bool(const std::string &location, const std::string &path)> &isOpen)
@@ -139,25 +76,22 @@ TitleList FindTitles(const std::function<bool(const std::string &location, const
     return list;
 }
 
-bool IsListed(const TitleList &list, const std::string &location, const std::string &folder)
-{
-    for (const ListedFolder &listed : list.listedFolders) {
-        if (strcasecmp(listed.path.c_str(), folder.c_str()) == 0 && strcasecmp(listed.location.c_str(), location.c_str()) == 0)
-            return true;
-    }
-    return false;
-}
-
-void Publish(const std::vector<InstalledTitle> &titles)
+void Publish(const TitleList &list)
 {
     std::lock_guard lock(publishedLock);
-    published = titles;
+    published = list;
 }
 
-std::vector<InstalledTitle> GetPublished()
+TitleList GetPublished()
 {
     std::lock_guard lock(publishedLock);
     return published;
+}
+
+std::string ReadTitleName(const std::string &path)
+{
+    std::string certificateName = xodk::title::ReadTitleName(path.c_str());
+    return certificateName.empty() ? GetFallbackName(path) : certificateName;
 }
 
 }  // namespace dash::titles

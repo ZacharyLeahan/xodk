@@ -54,7 +54,6 @@ These came into XODK and are now XODK code in C++23; their authors stay in the S
 |---|---|---|
 | XboxDev/nxdk (kooscode `oxos` 65c9816): Win32 subset, kernel headers, pbkit, hal | MIT (CC0 for a few files) | `src/runtime`, `src/console`, `src/title`, `src/debug`, `src/graphics/gpu`, `src/graphics/video` |
 | XboxDev/nxdk's samples (same commit): hello, led, usb, gamma and gamma-fade, winapi_drivelist and winapi_filefind, httpd and httpd_bsd, triangle, mesh | MIT, nxdk's project licence (`LICENSES/MIT.txt` in nxdk); the sample files carry no notice of their own, and XODK takes them as nxdk's. XODK's rewrites credit the authors nxdk's git history names | rewritten as the samples `hello`, `led`, `usb`, `gamma`, `files`, `http_server`, `gpu_triangle` and `gpu_mesh` (each one's README.md) |
-| nxdk-pdclib's Xbox layer (kooscode 2f63a15) | MIT / CC0 | `src/runtime/c` (pdclib itself is replaced by picolibc) |
 | Ryzee119/nxdk-sdl3 (11aeba8): SDL backends, and its example | MIT / Zlib | `src/engines/sdl3`; the example is `tests/sdl_renderer_compare` |
 | Ryzee119/nxdk-gles11 (5a726e6): OpenGL ES 1.1 | MIT | replaced by the OpenGL core (`src/engines/opengl`, ES 1.1 as aliases) |
 | Ryzee119/nxdk-audio (fc2deca): APU driver, and its examples midi_player, stream_test and spatial_test | MIT | `src/audio/apu`; the examples rewritten as the samples `audio_midi`, `audio_stream` and `audio_spatial` |

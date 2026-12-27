@@ -78,6 +78,10 @@ static_assert(XODK_UI_LAMP_FAILED == static_cast<int>(ui::Lamp::FAILED));
 static_assert(sizeof(xodk_ui_keyboard_state) == sizeof(ui::KeyboardState) && offsetof(xodk_ui_keyboard_state, shifted) == offsetof(ui::KeyboardState, shifted));
 static_assert(offsetof(xodk_ui_keyboard_state, enter_label) == offsetof(ui::KeyboardState, enterLabel));
 static_assert(offsetof(xodk_ui_keyboard_state, cancel_with_b) == offsetof(ui::KeyboardState, cancelWithB));
+static_assert(offsetof(xodk_ui_keyboard_state, title) == offsetof(ui::KeyboardState, title));
+static_assert(offsetof(xodk_ui_keyboard_state, password) == offsetof(ui::KeyboardState, password));
+static_assert(offsetof(xodk_ui_keyboard_state, pattern) == offsetof(ui::KeyboardState, pattern));
+static_assert(offsetof(xodk_ui_keyboard_state, pattern_short_groups) == offsetof(ui::KeyboardState, patternShortGroups));
 static_assert(XODK_UI_KEYBOARD_ALPHANUMERIC == static_cast<int>(ui::KeyboardLayout::ALPHANUMERIC));
 static_assert(XODK_UI_KEYBOARD_IPV4 == static_cast<int>(ui::KeyboardLayout::IPV4) && XODK_UI_KEYBOARD_CANCEL == static_cast<int>(ui::KeyboardResult::CANCEL));
 static_assert(XODK_UI_DIALOG_WARNING == static_cast<int>(ui::DialogKind::WARNING));
@@ -763,6 +767,7 @@ extern "C" void xodk_ui_draw_tree(xodk_ui_rect area, const xodk_ui_tree_node *no
         tree.note = ToString(node.note);
         tree.info = ToString(node.info);
         tree.infoInAccent = node.info_in_accent;
+        tree.dimmed = node.dimmed;
         converted.push_back(tree);
     }
     ui::DrawTree(ToRect(area), converted, selected, *reinterpret_cast<ui::ListState *>(state));
@@ -1193,6 +1198,11 @@ extern "C" xodk_ui_form_result xodk_ui_press_form(const xodk_ui_field *fields, i
 extern "C" void xodk_ui_draw_keyboard(xodk_ui_rect area, const xodk_ui_keyboard_state *keyboard, bool hints)
 {
     ui::DrawKeyboard(ToRect(area), *reinterpret_cast<const ui::KeyboardState *>(keyboard), hints);
+}
+
+extern "C" void xodk_ui_draw_modal_keyboard(const xodk_ui_keyboard_state *keyboard, const xodk_ui_text_box *box, bool hints)
+{
+    ui::DrawModalKeyboard(*reinterpret_cast<const ui::KeyboardState *>(keyboard), ToTextBox(*box), hints);
 }
 
 extern "C" void xodk_ui_show_toast(xodk_ui_toast *toast, const char *text, float seconds)

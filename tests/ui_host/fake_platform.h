@@ -38,12 +38,13 @@ struct DrawnText {
 // frames that drew the same shapes in the same colours have the same one.
 [[nodiscard]] uint32_t GetDrawnChecksum();
 
-// The canvas::DrawGeometry calls since ResetDrawnBounds, their vertices, and how many of the calls were shaded: given
-// vertices of more than one colour (a gradient, a fading rule).
+// The canvas::DrawGeometry calls since ResetDrawnBounds, their vertices, how many of the calls were shaded (given
+// vertices of more than one colour: a gradient, a fading rule) and how many were made while a clip was set.
 struct DrawnCounts {
     int draws;
     int vertices;
     int shadedDraws;
+    int clippedDraws;
 };
 [[nodiscard]] DrawnCounts GetDrawnCounts();
 

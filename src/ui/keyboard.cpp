@@ -27,6 +27,16 @@ constexpr float KEY_HEIGHT = 24;
 constexpr float KEY_GAP = 4;
 constexpr float KEYBOARD_PADDING = 10;
 constexpr float HINTS_ROW_ROOM = 6;
+// The modal keyboard: the room between it and the screen's edges at the least, its preview's height at the least and
+// the room round the preview's text, the room under its title, and how dark the screen under it goes.
+constexpr float MODAL_SCREEN_MARGIN = 16;
+constexpr float MODAL_PREVIEW_HEIGHT = 22;
+constexpr float MODAL_PREVIEW_TEXT_ROOM = 8;
+constexpr float MODAL_TITLE_ROOM = 6;
+constexpr float MODAL_VEIL = 0.6f;
+// Where a text box's text starts in it (DrawTextBox), and the room the caret takes before the rest of a pattern.
+constexpr float PREVIEW_TEXT_X = 8;
+constexpr float PREVIEW_CARET_ROOM = 3;
 // How wide the keyboard is at most, in canvas units: the letters and the keypads, as SDL's are.
 constexpr float LETTERS_WIDTH = 620;
 constexpr float KEYPAD_WIDTH = 280;
@@ -92,9 +102,82 @@ std::vector<std::vector<Hint>> WrapHints(const std::vector<Hint> &hints, float w
     return rows;
 }
 
-// Types text into box at its caret, as far as its maximum length allows.
-void Type(TextBoxState &box, std::string_view text)
+// --- Input patterns
+
+constexpr char PATTERN_POSITION = '_';
+
+bool IsPatternSeparator(std::string_view pattern, std::string_view character)
 {
+    return character.size() == 1 && character[0] != PATTERN_POSITION && pattern.find(character[0]) != std::string_view::npos;
+}
+
+// Where the end of a text in a pattern's form is in the pattern.
+struct PatternPlace {
+    size_t groupStart = 0;  // the current group's first position in the pattern
+    size_t groupSize = 0;   // its positions; 0 past the pattern's last group
+    size_t typed = 0;       // the characters the text has in it
+    char separator = '\0';  // the separator after the group, 0 after the last
+};
+
+PatternPlace LocatePattern(std::string_view pattern, std::string_view text)
+{
+    // The group is the one after the text's last separator; its characters are the text's after that.
+    size_t group = 0;
+    PatternPlace place;
+    for (size_t index = 0; index < text.size(); index = NextCharacter(text, index)) {
+        if (IsPatternSeparator(pattern, text.substr(index, NextCharacter(text, index) - index))) {
+            group++;
+            place.typed = 0;
+        } else {
+            place.typed++;
+        }
+    }
+    size_t start = 0;
+    for (size_t current = 0; start <= pattern.size(); current++) {
+        size_t end = start;
+        while (end < pattern.size() && pattern[end] == PATTERN_POSITION)
+            end++;
+        if (current == group) {
+            place.groupStart = start;
+            place.groupSize = end - start;
+            place.separator = end < pattern.size() ? pattern[end] : '\0';
+            return place;
+        }
+        start = end + 1;
+    }
+    place.groupStart = pattern.size();
+    return place;
+}
+
+// One character typed at the end of text; false when the pattern does not take it there.
+bool TypePatternCharacter(std::string_view pattern, bool shortGroups, std::string &text, std::string_view character)
+{
+    PatternPlace place = LocatePattern(pattern, text);
+    if (IsPatternSeparator(pattern, character)) {
+        // The group's own separator ends it early; one typed after a full group, which has its separator, is ignored.
+        if (!shortGroups || character[0] != place.separator || place.typed == 0)
+            return false;
+        text += character;
+        return true;
+    }
+    if (character == " " || place.typed >= place.groupSize)
+        return false;
+    text += character;
+    if (place.typed + 1 == place.groupSize && place.separator != '\0')
+        text += place.separator;
+    return true;
+}
+
+// Types text into box at its caret, as far as its maximum length allows; with a pattern, at the text's end in the
+// pattern's form.
+void Type(const KeyboardState &keyboard, TextBoxState &box, std::string_view text)
+{
+    if (keyboard.pattern != nullptr) {
+        box.text = FormatPatternText(keyboard.pattern, keyboard.patternShortGroups, box.text);
+        static_cast<void>(TypePatternText(keyboard.pattern, keyboard.patternShortGroups, box.text, text));
+        box.caret = box.text.size();
+        return;
+    }
     box.caret = std::min(box.caret, box.text.size());
     std::string typed(text);
     if (box.maximumLength != 0 && CountCharacters(box.text) + CountCharacters(typed) > box.maximumLength)
@@ -103,8 +186,14 @@ void Type(TextBoxState &box, std::string_view text)
     box.caret += typed.size();
 }
 
-void Backspace(TextBoxState &box)
+void Backspace(const KeyboardState &keyboard, TextBoxState &box)
 {
+    if (keyboard.pattern != nullptr) {
+        box.text = FormatPatternText(keyboard.pattern, keyboard.patternShortGroups, box.text);
+        DeletePatternText(keyboard.pattern, box.text);
+        box.caret = box.text.size();
+        return;
+    }
     box.caret = std::min(box.caret, box.text.size());
     if (box.caret == 0)
         return;
@@ -132,7 +221,7 @@ void DrawTextBox(const Rect &box, const TextBoxState &state, bool focused, std::
     }
     float textHeight = GetTextHeight();
     float textY = box.y + (box.h - textHeight) / 2;
-    float textX = box.x + 8;
+    float textX = box.x + PREVIEW_TEXT_X;
     float room = box.w - 16;
     // A password shows a star a character; the caret counts characters there.
     size_t textCaret = std::min(state.caret, state.text.size());
@@ -177,6 +266,43 @@ void OpenKeyboard(KeyboardState &keyboard, KeyboardLayout layout, bool capitals)
     keyboard.row = keys.startRow;
     keyboard.column = 0;
     keyboard.shifted = keys.shifts && capitals;
+    // The layout's own pattern: an address's on the IPv4 keypad, none on the others.
+    keyboard.pattern = layout == KeyboardLayout::IPV4 ? IPV4_PATTERN : nullptr;
+    keyboard.patternShortGroups = layout == KeyboardLayout::IPV4;
+}
+
+// --- Input patterns
+
+std::string FormatPatternText(std::string_view pattern, bool shortGroups, std::string_view text)
+{
+    std::string formatted;
+    static_cast<void>(TypePatternText(pattern, shortGroups, formatted, text));
+    return formatted;
+}
+
+bool TypePatternText(std::string_view pattern, bool shortGroups, std::string &text, std::string_view typed)
+{
+    bool taken = false;
+    for (size_t index = 0; index < typed.size(); index = NextCharacter(typed, index))
+        taken = TypePatternCharacter(pattern, shortGroups, text, typed.substr(index, NextCharacter(typed, index) - index)) || taken;
+    return taken;
+}
+
+void DeletePatternText(std::string_view pattern, std::string &text)
+{
+    if (text.empty())
+        return;
+    size_t last = PreviousCharacter(text, text.size());
+    bool separator = IsPatternSeparator(pattern, std::string_view(text).substr(last));
+    text.erase(last);
+    if (separator && !text.empty())
+        text.erase(PreviousCharacter(text, text.size()));
+}
+
+std::string_view GetPatternRest(std::string_view pattern, std::string_view text)
+{
+    PatternPlace place = LocatePattern(pattern, text);
+    return pattern.substr(std::min(pattern.size(), place.groupStart + std::min(place.typed, place.groupSize)));
 }
 
 KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button button)
@@ -208,13 +334,13 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
         const layouts::Key &key = *layouts::KeyAt(keys, keyboard.row, keyboard.column).key;
         switch (key.action) {
         case layouts::KeyAction::TYPE:
-            Type(box, keyboard.shifted ? key.shiftedText : key.text);
+            Type(keyboard, box, keyboard.shifted ? key.shiftedText : key.text);
             break;
         case layouts::KeyAction::SHIFT:
             keyboard.shifted = !keyboard.shifted;
             break;
         case layouts::KeyAction::BACKSPACE:
-            Backspace(box);
+            Backspace(keyboard, box);
             break;
         case layouts::KeyAction::ENTER:
             return KeyboardResult::ENTER;
@@ -232,11 +358,11 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
     case Button::B:
         if (keyboard.cancelWithB)
             return KeyboardResult::CANCEL;
-        Backspace(box);
+        Backspace(keyboard, box);
         break;
     case Button::X:
         if (!keys.spaceText.empty())
-            Type(box, keys.spaceText);
+            Type(keyboard, box, keys.spaceText);
         break;
     case Button::Y:
         if (keys.shifts)
@@ -247,10 +373,13 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
     case Button::BACK:
         return KeyboardResult::CANCEL;
     case Button::LEFT_TRIGGER:
-        box.caret = PreviousCharacter(box.text, std::min(box.caret, box.text.size()));
+        // A pattern is typed at its end: the caret stays there.
+        if (keyboard.pattern == nullptr)
+            box.caret = PreviousCharacter(box.text, std::min(box.caret, box.text.size()));
         break;
     case Button::RIGHT_TRIGGER:
-        box.caret = NextCharacter(box.text, std::min(box.caret, box.text.size()));
+        if (keyboard.pattern == nullptr)
+            box.caret = NextCharacter(box.text, std::min(box.caret, box.text.size()));
         break;
     default:
         break;
@@ -321,13 +450,22 @@ Rect PlaceKeyboard(const KeyboardState &keyboard, const Rect &within, float y, b
     return Rect{within.x + (within.w - width) / 2, y, width, height};
 }
 
-void DrawKeyboard(const Rect &area, const KeyboardState &keyboard, bool hints)
+namespace {
+
+// The keyboard's panel: the theme's panel darkened, with an edge in the accent.
+void DrawKeyboardPanel(const Rect &area)
 {
     const Theme &theme = GetTheme();
-    const layouts::Layout &keys = LayoutOf(keyboard);
     Colour areaTop = MixColours(theme.panelTop, MakeColour(0x000000, 1), 0.2f);
     FillRounded(area, theme.panelRadius, areaTop, ShadeTo(areaTop, theme.panelBottom));
     StrokeRounded(area, theme.panelRadius, 1, FadeColour(theme.accent, 0.6f));
+}
+
+// The keys in area (as PlaceKeyboard gives it), the selected one lit, and with hints the hints under them.
+void DrawKeys(const Rect &area, const KeyboardState &keyboard, bool hints)
+{
+    const Theme &theme = GetTheme();
+    const layouts::Layout &keys = LayoutOf(keyboard);
     float inner = area.w - 2 * KEYBOARD_PADDING;
     float keyWidth = (inner - static_cast<float>(keys.columns - 1) * KEY_GAP) / static_cast<float>(keys.columns);
     layouts::PlacedKey selected = layouts::KeyAt(keys, keyboard.row, keyboard.column);
@@ -380,6 +518,68 @@ void DrawKeyboard(const Rect &area, const KeyboardState &keyboard, bool hints)
         DrawHints(area.x + (area.w - MeasureHints(row)) / 2, hintsY + 3, row);
         hintsY += HintsRowHeight();
     }
+}
+
+}  // namespace
+
+void DrawKeyboard(const Rect &area, const KeyboardState &keyboard, bool hints)
+{
+    DrawKeyboardPanel(area);
+    DrawKeys(area, keyboard, hints);
+}
+
+ModalKeyboard PlaceModalKeyboard(const KeyboardState &keyboard, bool hints)
+{
+    Rect screen = GetScreenArea();
+    Rect safe{screen.x + MODAL_SCREEN_MARGIN, screen.y + MODAL_SCREEN_MARGIN, screen.w - 2 * MODAL_SCREEN_MARGIN, screen.h - 2 * MODAL_SCREEN_MARGIN};
+    ModalKeyboard modal{};
+    modal.keys = PlaceKeyboard(keyboard, safe, 0, hints);
+    bool titled = keyboard.title != nullptr && keyboard.title[0] != '\0';
+    float titleHeight = titled ? GetTextHeight() + MODAL_TITLE_ROOM : 0;
+    float previewHeight = std::max(MODAL_PREVIEW_HEIGHT, GetTextHeight() + MODAL_PREVIEW_TEXT_ROOM);
+    // The keys' area has the keyboard's padding round it, which is also the room between the preview and the keys.
+    float height = KEYBOARD_PADDING + titleHeight + previewHeight + modal.keys.h;
+    modal.box = Rect{modal.keys.x, safe.y + std::max(0.0f, (safe.h - height) / 2), modal.keys.w, height};
+    modal.title = Rect{modal.box.x + KEYBOARD_PADDING, modal.box.y + KEYBOARD_PADDING, modal.box.w - 2 * KEYBOARD_PADDING, titleHeight};
+    modal.preview = Rect{modal.title.x, modal.title.y + titleHeight, modal.title.w, previewHeight};
+    modal.keys.y = modal.preview.y + previewHeight;
+    return modal;
+}
+
+void DrawModalKeyboard(const KeyboardState &keyboard, const TextBoxState &box, bool hints)
+{
+    // Over the whole screen whatever the caller's clip and offset are: both are put back at the end.
+    graphics::canvas::ClipRect clipBefore{};
+    bool hadClip = graphics::canvas::GetClip(&clipBefore);
+    graphics::canvas::Point offsetBefore = graphics::canvas::GetOffset();
+    graphics::canvas::SetClip(nullptr);
+    graphics::canvas::SetOffset(0, 0);
+    const Theme &theme = GetTheme();
+    ModalKeyboard modal = PlaceModalKeyboard(keyboard, hints);
+    FillDown(GetScreenArea(), MakeColour(0x000000, MODAL_VEIL), MakeColour(0x000000, MODAL_VEIL));
+    DrawKeyboardPanel(modal.box);
+    if (modal.title.h > 0) {
+        static std::string shortened;
+        std::string_view title = ShortenInto(Translate(keyboard.title), modal.title.w, 1, shortened);
+        DrawText(modal.title.x + (modal.title.w - MeasureText(title)) / 2, modal.title.y, title, theme.accentLight);
+    }
+    if (keyboard.pattern != nullptr) {
+        // The text in the pattern's form, then the rest of the pattern dim; both in buffers kept between frames.
+        static TextBoxState typed;
+        typed.text.clear();
+        static_cast<void>(TypePatternText(keyboard.pattern, keyboard.patternShortGroups, typed.text, box.text));
+        typed.caret = typed.text.size();
+        DrawTextBox(modal.preview, typed, true);
+        static std::string rest;
+        rest.assign(GetPatternRest(keyboard.pattern, typed.text));
+        float restX = modal.preview.x + PREVIEW_TEXT_X + graphics::canvas::MeasureText(typed.text.c_str(), theme.font) + PREVIEW_CARET_ROOM;
+        DrawTextInFont(restX, modal.preview.y + (modal.preview.h - GetTextHeight()) / 2, rest, FadeColour(theme.dimText, 0.7f), 1, theme.font);
+    } else {
+        DrawTextBox(modal.preview, box, true, {}, keyboard.password);
+    }
+    DrawKeys(modal.keys, keyboard, hints);
+    graphics::canvas::SetOffset(offsetBefore.x, offsetBefore.y);
+    graphics::canvas::SetClip(hadClip ? &clipBefore : nullptr);
 }
 
 // --- Toasts

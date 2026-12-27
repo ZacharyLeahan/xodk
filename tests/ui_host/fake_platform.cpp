@@ -145,6 +145,8 @@ void DrawGeometry(const Texture *, const Vertex *vertices, int vertexCount, cons
         shaded = shaded || std::memcmp(&vertices[index].colour, &vertices[0].colour, sizeof(Colour)) != 0;
     if (shaded)
         drawnCounts.shadedDraws++;
+    if (clipped)
+        drawnCounts.clippedDraws++;
     for (int index = 0; index < vertexCount; index++) {
         Point position{vertices[index].position.x + offset.x, vertices[index].position.y + offset.y};
         drawnLow = drawn ? Point{std::min(drawnLow.x, position.x), std::min(drawnLow.y, position.y)} : position;

@@ -376,6 +376,7 @@ void PressList(Manager &manager, Button button)
         manager.name.text = selectedName;
         manager.name.caret = selectedName.size();
         ui::OpenKeyboard(manager.keyboard, ui::KeyboardLayout::TEXT);
+        manager.keyboard.title = "RENAME SAVE";
         manager.mode = Mode::RENAMING;
     } else if (button == Button::X) {
         StartWork(manager, Work::COPY, selectedName + " COPY");
@@ -453,20 +454,6 @@ void DrawSavesPanel(Manager &manager, ui::Panel panel)
     ui::EndList(list);
 }
 
-// The rename box over the screen: the name in a text box and the keyboard under it, the box as tall as they need.
-void DrawRenameBox(const Manager &manager)
-{
-    constexpr float BOX_WIDTH = 660;
-    constexpr float KEYBOARD_TOP = 12 + ui::HEADING_HEIGHT + 40;
-    ui::Rect keyboardArea = ui::PlaceKeyboard(manager.keyboard, ui::Rect{0, 0, BOX_WIDTH, 0}, 0);
-    float boxHeight = KEYBOARD_TOP + keyboardArea.h + 12;
-    ui::FillDown(ui::Rect{0, 0, WIDTH, HEIGHT}, ui::MakeColour(0x000000, 0.6f), ui::MakeColour(0x000000, 0.6f));
-    ui::Panel panel = ui::DrawPanel(ui::Rect{(WIDTH - BOX_WIDTH) / 2, (HINTS_Y - boxHeight) / 2, BOX_WIDTH, boxHeight});
-    ui::DrawPanelHeading(panel, "RENAME SAVE");
-    ui::DrawTextBox(ui::Rect{panel.x, panel.y + 4, panel.width, 22}, manager.name, true, "NAME");
-    ui::DrawKeyboard(ui::PlaceKeyboard(manager.keyboard, panel.rect, panel.rect.y + KEYBOARD_TOP), manager.keyboard);
-}
-
 void Draw(Manager &manager)
 {
     const ui::Theme &theme = ui::GetTheme();
@@ -490,7 +477,7 @@ void Draw(Manager &manager)
         ui::DrawHints(30, HINTS_Y, hints);
     } else if (manager.mode == Mode::RENAMING) {
         // The keyboard draws its own hints; the legend adds the caret's.
-        DrawRenameBox(manager);
+        ui::DrawModalKeyboard(manager.keyboard, manager.name);
         ui::DrawHints(30, HINTS_Y, {{ui::PillGlyph("LT RT"), "CARET"}});
     }
     const std::optional<ui::Dialog> &dialog = FindDialog(manager);

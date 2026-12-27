@@ -877,6 +877,7 @@ struct TreeNode {
     std::string note;           // after the label, in the warning colour
     std::string info;           // at the right, dim (or in the accent when infoInAccent)
     bool infoInAccent = false;
+    bool dimmed = false;        // its icon, label and note dim, selected or not (what the row names is not there)
 };
 
 // The height of a tree's rows, at the least: a tree whose tallest label (the font's height times its labelScale, or
@@ -1255,6 +1256,29 @@ void DrawForm(const Rect &area, std::span<const Field> fields, FormState &state,
 // What button does in the form: up and down move between the usable fields, left, right and A change the selected one.
 [[nodiscard]] FormPress PressForm(std::span<const Field> fields, FormState &state, input::gamepad::Button button);
 
+// A form as a modal page, for a few fields answered together (a name and a key, then a button): a panel centred on
+// the screen (GetScreenArea), 16 units inside its edges at the least, with a heading, the fields as DrawForm's rows
+// and a line under them for why the form cannot be sent yet, or for what the selected field takes. Where its parts go:
+struct FormPage {
+    Rect box;     // the whole panel
+    Rect rows;    // the fields: what DrawForm is given
+    Rect reason;  // the line under them
+};
+[[nodiscard]] FormPage PlaceFormPage(size_t fieldCount, float rowHeight = 30);
+
+// What the line under a form page's fields says, which sets its colour.
+enum class FormLine : uint8_t {
+    REASON,  // why the form cannot be sent yet: the theme's warning colour
+    HINT,    // what the selected field takes ("NAME@DOMAIN"): the theme's dim text
+};
+
+// Draws the page over everything drawn before it: the screen under it is dimmed, and the clip and the offset set
+// where it is called do not apply to it and are as they were afterwards. line is drawn under the fields in its
+// kind's colour, shortened to the page; empty for none. The title gives the page's presses to PressForm; a text
+// field's keyboard (DrawModalKeyboard) is drawn after the page.
+void DrawFormPage(std::string_view title, std::span<const Field> fields, FormState &state, std::string_view line,
+                  FormLine lineKind = FormLine::REASON, float rowHeight = 30);
+
 // --- The on-screen keyboard
 
 // The keyboard's layouts, the same as SDL's on-screen keyboard's (sdk/docs/sdl3.md).
@@ -1282,7 +1306,47 @@ struct KeyboardState {
     // B cancels, as BACK does, in place of deleting: for a short entry on a keypad, where a player expects B to leave.
     // Deleting is then the DEL key's, and the hints show B CANCEL in place of B DELETE and BACK CANCEL.
     bool cancelWithB = false;
+    // The modal keyboard's prompt over its preview ("GAMERTAG", "DNS 1"), through the translator; null for none. It
+    // must stay valid while the keyboard is used.
+    const char *title = nullptr;
+    // The modal keyboard's preview shows a star a character, as a password's text box does.
+    bool password = false;
+    // An input pattern (below): "___.___.___.___" or "____-____-____", where '_' is a position to type and any other
+    // character a separator the keyboard writes by itself; null for none. It must stay valid while the keyboard is
+    // used. OpenKeyboard sets it to the layout's own: IPV4_PATTERN with short groups on the IPV4 layout, none on the
+    // others; a title sets its own after OpenKeyboard.
+    const char *pattern = nullptr;
+    // A group of the pattern may be ended before it is full by typing its separator (an address's "10.").
+    bool patternShortGroups = false;
 };
+
+// --- Input patterns
+
+// A pattern gives typed text its form: groups of positions ('_') with a separator between two (any other character,
+// one byte). The keyboard types into it at the text's end only (the caret stays there, and the triggers do not move
+// it):
+// - when a group is full its separator is written at once, so the next key goes into the next group;
+// - with short groups, the separator's own key ends a group that has a character or more; any other separator typed,
+//   a space, and a key after the pattern's last position are ignored;
+// - deleting after a separator removes the separator and the character before it.
+// The text a title gets back holds the separators as shown ("192.168.1.10", "ABCD-EFGH-JKMN"); whether it is a
+// valid address or key stays the title's to check. The modal keyboard's preview shows the text followed by the rest
+// of the pattern, dim: "192.16_.___.___".
+inline constexpr const char *IPV4_PATTERN = "___.___.___.___";
+
+// text in the form of pattern, as if its characters were typed in order: for a text handed to the keyboard that was
+// written with its separators or without (an address, a key). What does not fit the pattern is left out.
+[[nodiscard]] std::string FormatPatternText(std::string_view pattern, bool shortGroups, std::string_view text);
+
+// Types typed (a key's text, UTF-8) at the end of text, which is in the pattern's form, character by character.
+// False when none of it was taken.
+bool TypePatternText(std::string_view pattern, bool shortGroups, std::string &text, std::string_view typed);
+
+// Deletes at the end of text: its last character, and with a separator the character before it as well.
+void DeletePatternText(std::string_view pattern, std::string &text);
+
+// The rest of pattern after text, which is in its form: what the preview shows dim after the text.
+[[nodiscard]] std::string_view GetPatternRest(std::string_view pattern, std::string_view text);
 
 // Opens the keyboard on layout: the layout's first key selected, shifted when capitals is true (on the layouts with
 // shift).
@@ -1300,13 +1364,33 @@ enum class KeyboardResult : uint8_t {
 // enters, BACK cancels, the triggers move the caret. With the keyboard's cancelWithB, B cancels and deletes nothing.
 KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, input::gamepad::Button button);
 
-// Where the keyboard goes: centred in within with its top at y, as wide as its layout needs (620 units for letters, 280
-// for a keypad) but never wider than within, and as tall as its keys (and hints, with hints) are.
+// The keyboard's keys alone, for a screen that lays the keyboard out itself (a panel of its own with the keyboard in
+// it); DrawModalKeyboard is the whole of it for every other. Where the keys go: centred in within with its top at y,
+// as wide as its layout needs (620 units for letters, 280 for a keypad) but never wider than within, and as tall as
+// its keys (and hints, with hints) are.
 [[nodiscard]] Rect PlaceKeyboard(const KeyboardState &keyboard, const Rect &within, float y, bool hints = true);
 
 // Draws the keyboard in area (as PlaceKeyboard gives it): its keys, the selected one lit, and with hints its hints under
 // them. A title whose legend shows the keyboard's hints (GetKeyboardHints) passes false to both.
 void DrawKeyboard(const Rect &area, const KeyboardState &keyboard, bool hints = true);
+
+// The keyboard as a modal layer, which is how a title shows it: a panel centred on the screen (GetScreenArea), 16
+// units inside its edges at the least, with the keyboard's title when it has one, a preview of the text being typed
+// (a text box with the caret, scrolled so the caret stays in view: of a text longer than the box the end being typed
+// shows; stars for a password) and the keys under it. Where its parts go:
+struct ModalKeyboard {
+    Rect box;      // the whole panel
+    Rect title;    // the title's line; no height without a title
+    Rect preview;  // the text being typed
+    Rect keys;     // the keys and, with hints, the hints under them: what DrawKeyboard would be given
+};
+[[nodiscard]] ModalKeyboard PlaceModalKeyboard(const KeyboardState &keyboard, bool hints = true);
+
+// Draws the modal keyboard typing into box over everything drawn before it: the screen under it is dimmed, and the
+// clip and the offset set where it is called (a tab's panel, a list, a view that slides in) do not apply to it and
+// are as they were afterwards. Call it last in the frame, while the title gives the keyboard every press
+// (PressKeyboard). hints as DrawKeyboard takes it.
+void DrawModalKeyboard(const KeyboardState &keyboard, const TextBoxState &box, bool hints = true);
 
 // The hints the keyboard draws under its keys, for a legend elsewhere.
 [[nodiscard]] std::vector<Hint> GetKeyboardHints(const KeyboardState &keyboard);

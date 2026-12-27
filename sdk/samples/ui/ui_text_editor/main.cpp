@@ -153,6 +153,7 @@ struct Editor {
     Prompt prompt = Prompt::NONE;
     ui::TextBoxState line;
     ui::KeyboardState keyboard;
+    std::string lineTitle;  // the keyboard's title while a line is typed: "LINE 12"
     ui::Toast toast;
     bool running = true;
 };
@@ -214,6 +215,8 @@ void PressEditor(Editor &editor, Button button)
         const std::string &line = lines[static_cast<size_t>(editor.selectedLine)];
         editor.line = ui::TextBoxState{line, line.size(), 0};
         ui::OpenKeyboard(editor.keyboard, ui::KeyboardLayout::TEXT);
+        editor.lineTitle = "LINE " + std::to_string(editor.selectedLine + 1);
+        editor.keyboard.title = editor.lineTitle.c_str();
         editor.prompt = Prompt::TYPING;
     } else if (button == Button::X) {
         int below = count == 0 ? 0 : editor.selectedLine + 1;
@@ -358,20 +361,6 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
     ui::EndList(list);
 }
 
-// The line's text box and the keyboard over the screen, the box as tall as they need.
-void DrawLineBox(const Editor &editor)
-{
-    constexpr float BOX_WIDTH = 660;
-    constexpr float KEYBOARD_TOP = 12 + ui::HEADING_HEIGHT + 40;
-    ui::Rect keyboardArea = ui::PlaceKeyboard(editor.keyboard, ui::Rect{0, 0, BOX_WIDTH, 0}, 0);
-    float boxHeight = KEYBOARD_TOP + keyboardArea.h + 12;
-    ui::FillDown(ui::Rect{0, 0, WIDTH, HEIGHT}, ui::MakeColour(0x000000, 0.6f), ui::MakeColour(0x000000, 0.6f));
-    ui::Panel panel = ui::DrawPanel(ui::Rect{(WIDTH - BOX_WIDTH) / 2, (HINTS_Y - boxHeight) / 2, BOX_WIDTH, boxHeight});
-    ui::DrawPanelHeading(panel, "LINE " + std::to_string(editor.selectedLine + 1));
-    ui::DrawTextBox(ui::Rect{panel.x, panel.y + 4, panel.width, 22}, editor.line, true);
-    ui::DrawKeyboard(ui::PlaceKeyboard(editor.keyboard, panel.rect, panel.rect.y + KEYBOARD_TOP), editor.keyboard);
-}
-
 // The dialog shown over the panel, if any.
 void DrawPrompt(const Editor &editor, const ui::Rect &area)
 {
@@ -426,7 +415,7 @@ void Draw(Editor &editor)
     if (editor.prompt == Prompt::NONE || editor.prompt == Prompt::TYPING)
         ui::DrawHints(30, HINTS_Y, FindHints(editor));
     if (editor.prompt == Prompt::TYPING)
-        DrawLineBox(editor);
+        ui::DrawModalKeyboard(editor.keyboard, editor.line);
     DrawPrompt(editor, PANEL_AREA);
     ui::EndFrame();
 }

@@ -144,13 +144,13 @@ std::vector<uint8_t> MakeXbe(size_t size, size_t certificateOffset, uint32_t tit
 std::string ReadXbe(const std::filesystem::path &folder, const std::vector<uint8_t> &bytes)
 {
     const std::filesystem::path path = folder / "default.xbe";
-    std::FILE *file = std::fopen(path.c_str(), "wb");
+    std::FILE *file = std::fopen(path.string().c_str(), "wb");
     if (file == nullptr)
         return "(not written)";
     std::fwrite(bytes.data(), 1, bytes.size(), file);
     std::fclose(file);
     xodk::title::XbeTitle title;
-    if (!xodk::title::ReadXbeTitle(path.c_str(), &title))
+    if (!xodk::title::ReadXbeTitle(path.string().c_str(), &title))
         return "(none)";
     char id[16];
     std::snprintf(id, sizeof(id), "%08X ", static_cast<unsigned>(title.id));
@@ -160,12 +160,13 @@ std::string ReadXbe(const std::filesystem::path &folder, const std::vector<uint8
 // The title ID and the name of an XBE's certificate, in the first 4 KB and past them.
 void TestXbeTitle()
 {
-    char pattern[] = "/tmp/title_names_host_XXXXXX";
-    const char *made = mkdtemp(pattern);
-    Check("a temporary folder for the XBEs", made != nullptr);
-    if (made == nullptr)
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("title_names_host_" + std::to_string(getpid()));
+    std::error_code error;
+    std::filesystem::remove_all(folder, error);
+    const bool made = std::filesystem::create_directories(folder, error);
+    Check("a temporary folder for the XBEs", made);
+    if (!made)
         return;
-    const std::filesystem::path folder = made;
     Check("the title ID and the name", ReadXbe(folder, MakeXbe(0x1000, 0x178, 0x584F0064, u"Kart Racer")), "584F0064 Kart Racer");
     Check("a certificate that names no title has its ID", ReadXbe(folder, MakeXbe(0x1000, 0x178, 0x4D530004, u"")), "4D530004 ");
     Check("a certificate past the first 4 KB", ReadXbe(folder, MakeXbe(0x3000, 0x2000, 0xABCD0001, u"Far")), "ABCD0001 Far");
@@ -178,10 +179,10 @@ void TestXbeTitle()
     Check("a file that ends before its certificate", ReadXbe(folder, cut), "(none)");
     xodk::title::XbeTitle untouched{7, "kept"};
     Check("a missing file leaves the caller's title alone",
-          !xodk::title::ReadXbeTitle((folder / "missing.xbe").c_str(), &untouched) && untouched.id == 7 && untouched.name == "kept");
+          !xodk::title::ReadXbeTitle((folder / "missing.xbe").string().c_str(), &untouched) && untouched.id == 7 && untouched.name == "kept");
     Check("the file read for its name alone", ReadXbe(folder, MakeXbe(0x1000, 0x178, 2, u"Kart Racer")) == "00000002 Kart Racer" &&
-                                                  xodk::title::ReadTitleName((folder / "default.xbe").c_str()) == "Kart Racer");
-    Check("no name from a missing file", xodk::title::ReadTitleName((folder / "missing.xbe").c_str()), "");
+                                                  xodk::title::ReadTitleName((folder / "default.xbe").string().c_str()) == "Kart Racer");
+    Check("no name from a missing file", xodk::title::ReadTitleName((folder / "missing.xbe").string().c_str()), "");
     std::filesystem::remove_all(folder);
 }
 

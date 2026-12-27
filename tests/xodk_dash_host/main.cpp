@@ -18,6 +18,7 @@
 #include "debugger_line.hpp"
 #include "extensions.hpp"
 #include "extension_settings.hpp"
+#include "live_friends.hpp"
 #include "live_profiles.hpp"
 #include "live_registration.hpp"
 #include "live_services.hpp"
@@ -428,6 +429,7 @@ void CheckOxosVersion()
 struct TestDisk {
     std::map<std::string, std::vector<dash::titles::FolderEntry>> folders;
     std::map<std::string, std::string> certificateNames;  // by XBE path
+    std::map<std::string, uint32_t> titleIds;             // by XBE path
     std::vector<std::string> listed;
     std::vector<std::string> measured;
 
@@ -443,9 +445,13 @@ struct TestDisk {
             *entries = found->second;
             return true;
         };
-        disk.readTitleName = [this](const std::string &xbe) {
-            auto found = certificateNames.find(xbe);
-            return found == certificateNames.end() ? std::string() : found->second;
+        disk.readCertificate = [this](const std::string &xbe) {
+            dash::titles::Certificate certificate;
+            if (auto found = certificateNames.find(xbe); found != certificateNames.end())
+                certificate.name = found->second;
+            if (auto found = titleIds.find(xbe); found != titleIds.end())
+                certificate.titleId = found->second;
+            return certificate;
         };
         disk.measureFolder = [this](const std::string &folder) {
             measured.push_back(folder);
@@ -667,11 +673,9 @@ void CheckProfileSelection()
     Check("down on the last profile goes to the actions",
           !MoveSelection(selection, Direction::DOWN, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
     Check("down on the actions stays", !MoveSelection(selection, Direction::DOWN, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
-    Check("right goes to the next action", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 1 (profile 2)");
-    Check("and to the last", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 2 (profile 2)");
-    Check("right on the last action stays", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 2 (profile 2)");
-    Check("left goes back along the actions", !MoveSelection(selection, Direction::LEFT, 3) && DescribeSelection(selection) == "action 1 (profile 2)");
-    static_cast<void>(MoveSelection(selection, Direction::LEFT, 3));
+    Check("right goes to the next action, the last", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 1 (profile 2)");
+    Check("right on the last action stays", !MoveSelection(selection, Direction::RIGHT, 3) && DescribeSelection(selection) == "action 1 (profile 2)");
+    Check("left goes back along the actions", !MoveSelection(selection, Direction::LEFT, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
     Check("left on the first action leaves for the services",
           MoveSelection(selection, Direction::LEFT, 3) && DescribeSelection(selection) == "action 0 (profile 2)");
     Check("up goes back to the profile that was highlighted", !MoveSelection(selection, Direction::UP, 3) && DescribeSelection(selection) == "profile 2");
@@ -681,61 +685,63 @@ void CheckProfileSelection()
     Check("and up stays on them", !MoveSelection(none, Direction::UP, 0) && DescribeSelection(none) == "action 0 (profile 0)");
 }
 
-std::string DescribeActions(const std::vector<dash::live_services::Service> &services, int highlighted, int active, bool profileSelected)
+std::string DescribeActions(const std::vector<dash::live_services::Service> &services, int highlighted, int active)
 {
     using namespace dash::live_profiles;
     std::string text;
-    for (int index = 0; index < ACTION_COUNT; index++) {
-        Action action = static_cast<Action>(index);
-        ActionState state = GetActionState(action, services, highlighted, active, profileSelected);
-        text += std::string(index > 0 ? "; " : "") + GetActionLabel(action) + (state.enabled ? " on" : " off (" + state.hint + ")");
+    for (Action action : {Action::ADD, Action::RECOVER, Action::DELETE_PROFILE}) {
+        ActionState state = GetActionState(action, services, highlighted, active);
+        text += std::string(action != Action::ADD ? "; " : "") + GetActionLabel(action) + (state.enabled ? " on" : " off (" + state.hint + ")");
     }
     return text;
 }
 
-// The actions stand as ADD, RECOVER, DELETE and act for the highlighted service, only while it is the active one. ADD
-// and RECOVER are for the service with XODK's domain alone; another service's own dashboard or site does them.
+// ADD and RECOVER stand under the list, DELETE in the profile dialog; all act for the highlighted service, only
+// while it is the active one. ADD and RECOVER are for the service with XODK's domain alone; another service's own
+// dashboard or site does them.
 void CheckProfileActions()
 {
     std::vector<dash::live_services::Service> services = dash::live_services::ListServices({}, false);
     Check("the built-in services: Default, then three", services.size() == 4 && services[3].label == "XODK Live");
-    Check("the order under the list", DescribeActions(services, 3, 3, true), "ADD on; RECOVER on; DELETE on");
-    Check("XODK Live highlighted and active, none selected", DescribeActions(services, 3, 3, false), "ADD on; RECOVER on; DELETE off (SELECT A PROFILE)");
+    Check("two actions under the list: ADD, then RECOVER",
+          dash::live_profiles::ACTION_COUNT == 2 && static_cast<int>(dash::live_profiles::Action::ADD) == 0 &&
+              static_cast<int>(dash::live_profiles::Action::RECOVER) == 1);
+    Check("XODK Live highlighted and active", DescribeActions(services, 3, 3), "ADD on; RECOVER on; DELETE on");
     // A reason names the action of its own button.
-    Check("XODK Live highlighted, another service active", DescribeActions(services, 3, 2, true),
+    Check("XODK Live highlighted, another service active", DescribeActions(services, 3, 2),
           "ADD off (ENABLE XODK LIVE TO ADD); RECOVER off (ENABLE XODK LIVE TO RECOVER); DELETE off (ENABLE XODK LIVE TO DELETE)");
-    Check("XODK Live highlighted, another service active, none selected", DescribeActions(services, 3, 2, false),
-          "ADD off (ENABLE XODK LIVE TO ADD); RECOVER off (ENABLE XODK LIVE TO RECOVER); DELETE off (ENABLE XODK LIVE TO DELETE)");
-    Check("another service highlighted and active", DescribeActions(services, 2, 2, true),
+    Check("another service highlighted and active", DescribeActions(services, 2, 2),
           "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE on");
-    Check("another service highlighted and active, none selected", DescribeActions(services, 2, 2, false),
-          "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE off (SELECT A PROFILE)");
-    Check("another service highlighted, XODK active", DescribeActions(services, 1, 3, true),
+    Check("another service highlighted, XODK active", DescribeActions(services, 1, 3),
           "ADD off (USE XB LIVE TO ADD); RECOVER off (USE XB LIVE TO RECOVER); DELETE off (ENABLE XB LIVE TO DELETE)");
     // Default's ADD and RECOVER are dim without a reason line.
-    Check("Default highlighted and active, a profile selected", DescribeActions(services, 0, 0, true), "ADD off (); RECOVER off (); DELETE on");
-    Check("Default highlighted and active, none selected", DescribeActions(services, 0, 0, false),
-          "ADD off (); RECOVER off (); DELETE off (SELECT A PROFILE)");
-    Check("Default highlighted, a service active", DescribeActions(services, 0, 3, true),
-          "ADD off (); RECOVER off (); DELETE off (ENABLE DEFAULT TO DELETE)");
-    Check("custom DNS servers saved: no active service", DescribeActions(services, 3, -1, true),
+    Check("Default highlighted and active", DescribeActions(services, 0, 0), "ADD off (); RECOVER off (); DELETE on");
+    Check("Default highlighted, a service active", DescribeActions(services, 0, 3), "ADD off (); RECOVER off (); DELETE off (ENABLE DEFAULT TO DELETE)");
+    Check("custom DNS servers saved: no active service", DescribeActions(services, 3, -1),
           "ADD off (NO ACTIVE SERVICE); RECOVER off (NO ACTIVE SERVICE); DELETE off (NO ACTIVE SERVICE)");
-    Check("custom DNS servers saved, another service highlighted", DescribeActions(services, 2, -1, true),
+    Check("custom DNS servers saved, another service highlighted", DescribeActions(services, 2, -1),
           "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE off (NO ACTIVE SERVICE)");
-    Check("custom DNS servers saved, Default highlighted", DescribeActions(services, 0, -1, true),
-          "ADD off (); RECOVER off (); DELETE off (NO ACTIVE SERVICE)");
-    Check("a row beyond the table is no service", DescribeActions(services, 9, 9, true),
-          "ADD off (NO SERVICE); RECOVER off (NO SERVICE); DELETE off (NO SERVICE)");
+    Check("custom DNS servers saved, Default highlighted", DescribeActions(services, 0, -1), "ADD off (); RECOVER off (); DELETE off (NO ACTIVE SERVICE)");
+    Check("a row beyond the table is no service", DescribeActions(services, 9, 9), "ADD off (NO SERVICE); RECOVER off (NO SERVICE); DELETE off (NO SERVICE)");
     std::vector<dash::live_services::Service> own = dash::live_services::ListServices(
         {{"Renamed", "192.0.2.1", "0.0.0.0", "Team-Assembly.COM"}, {"XODK", "192.0.2.2", "0.0.0.0", ""}}, true);
-    Check("a renamed line with the domain, in other capitals, is the service", DescribeActions(own, 1, 1, true), "ADD on; RECOVER on; DELETE on");
-    Check("the name without the domain is not", DescribeActions(own, 2, 2, true), "ADD off (USE XODK TO ADD); RECOVER off (USE XODK TO RECOVER); DELETE on");
+    Check("a renamed line with the domain, in other capitals, is the service", DescribeActions(own, 1, 1), "ADD on; RECOVER on; DELETE on");
+    Check("the name without the domain is not", DescribeActions(own, 2, 2), "ADD off (USE XODK TO ADD); RECOVER off (USE XODK TO RECOVER); DELETE on");
     Check("the question before a service is enabled names it", dash::live_profiles::FormatEnableQuestion("Xb Live"),
           "ENABLE XBOX LIVE SERVICE XB LIVE?");
     Check("and says the network restarts", std::string(dash::live_profiles::ENABLE_DETAIL), "THE NETWORK RESTARTS.");
 }
 
-// What a row and the details dialog say of a profile: never the key or the pass code's inputs, which a Profile does
+// A profile's facts as the profile dialog lists them, a fact a line.
+std::string DescribeFacts(const dash::live_profiles::Profile &profile, const std::vector<dash::live_services::Service> &services)
+{
+    std::string lines;
+    for (const dash::live_profiles::Fact &fact : dash::live_profiles::ListProfileFacts(profile, services))
+        lines += (lines.empty() ? "" : "\n") + fact.label + "  " + fact.value;
+    return lines;
+}
+
+// What a row and the profile dialog say of a profile: never the key or the pass code's inputs, which a Profile does
 // not hold.
 void CheckProfileDetails()
 {
@@ -757,17 +763,18 @@ void CheckProfileDetails()
     profile.lastSignInTime = 133536853450000000ULL;
     const std::vector<dash::live_services::Service> services = dash::live_services::ListServices(
         {{"No Domain", "192.0.2.1", "0.0.0.0", ""}, {"Example Live", "192.0.2.2", "0.0.0.0", "EXAMPLE.net"}}, true);
-    Check("the details of a profile", DescribeProfile(profile, services),
-          "USER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nSERVICE  EXAMPLE LIVE\nREALM  EXAMPLE.NET\nPASS CODE  SET\nACCOUNT SLOT  3 OF 8\n"
-          "LAST SIGN-IN  2024-02-29 13:02 UTC\nRECORD  VALID");
+    Check("the facts of a profile, its gamertag as stored", DescribeFacts(profile, services),
+          "GAMERTAG  Test Pilot\nUSER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nSERVICE  EXAMPLE LIVE\nREALM  EXAMPLE.NET\nPASS CODE  SET\n"
+          "ACCOUNT SLOT  3 OF 8\nLAST SIGN-IN  2024-02-29 13:02 UTC\nRECORD  VALID");
     profile.requiresPasscode = false;
     profile.lastSignInTime = 0;
     profile.slot = 7;
-    Check("without a pass code and a sign-in, of no service in the table", DescribeProfile(profile, {}),
-          "USER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nREALM  EXAMPLE.NET\nPASS CODE  NONE\nACCOUNT SLOT  8 OF 8\n"
+    Check("without a pass code and a sign-in, of no service in the table", DescribeFacts(profile, {}),
+          "GAMERTAG  Test Pilot\nUSER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nREALM  EXAMPLE.NET\nPASS CODE  NONE\nACCOUNT SLOT  8 OF 8\n"
           "LAST SIGN-IN  NEVER\nRECORD  VALID");
     profile.verified = false;
-    Check("a profile whose record could not be read", DescribeProfile(profile, services), "USER ID  0009000000000ABC\nRECORD  NOT VALID");
+    Check("a profile whose record could not be read", DescribeFacts(profile, services),
+          "GAMERTAG  Test Pilot\nUSER ID  0009000000000ABC\nRECORD  NOT VALID");
     Check("the delete question names the gamertag", FormatDeleteQuestion("Test Pilot"), "DELETE TEST PILOT?");
     Check("and has one line under it", std::string(DELETE_DETAIL), "REMOVES THE PROFILE FROM THIS CONSOLE.");
 }
@@ -857,8 +864,7 @@ void CheckServiceProfiles()
     Check("no profiles, none listed", ListGamertags({}, services, 0).empty());
     Check("only the list of a service without a domain shows domains",
           !ShowsDomains(services, 0) && ShowsDomains(services, 1) && !ShowsDomains(services, 2) && !ShowsDomains(services, 9));
-    Check("the heading names the highlighted service", FormatHeading(services, 2), "EXAMPLE LIVE PROFILES");
-    Check("Default's heading", FormatHeading(services, 0), "DEFAULT PROFILES");
+    Check("the panel's heading names no service", std::string(HEADING), "REGISTERED GAMERTAGS");
     Check("the list's text without profiles", std::string(NO_PROFILES), "NO PROFILES");
 }
 
@@ -1370,8 +1376,509 @@ void CheckProfileRecoverySteps()
           "SEND RECOVERY KEY / SEND KEY / RECOVER PROFILE / RECOVER");
 }
 
+// A list entry of the profile dialog's friends pane.
+dash::live_friends::Entry MakeFriend(uint64_t id, bool online, bool requestSent, bool requestReceived)
+{
+    dash::live_friends::Entry entry;
+    entry.id = id;
+    entry.online = online;
+    entry.requestSent = requestSent;
+    entry.requestReceived = requestReceived;
+    return entry;
+}
+
+std::string DescribeFriendRow(const dash::live_friends::Entry &entry)
+{
+    using namespace dash::live_friends;
+    Row row = DescribeRow(entry);
+    std::string text = std::string(row.status) + (row.lit ? " (lit)" : "") + ":";
+    for (int index = 0; index < row.actionCount; index++)
+        text += std::string(" ") + GetRowActionLabel(row.actions[static_cast<size_t>(index)]);
+    return text;
+}
+
+// What a friend's row says and offers, by what the entry is: a friend, a request received, a request sent.
+void CheckFriendRows()
+{
+    using namespace dash::live_friends;
+    Check("a friend who is offline", DescribeFriendRow(MakeFriend(1, false, false, false)), "OFFLINE: REMOVE");
+    Check("a friend who is online, in the accent", DescribeFriendRow(MakeFriend(1, true, false, false)), "ONLINE (lit): REMOVE");
+    Entry inTitle = MakeFriend(1, true, false, false);
+    inTitle.titleId = 0x4D530004;
+    Check("a friend in a title: the pattern the title's name goes into", DescribeFriendRow(inTitle), "PLAYING %s (lit): REMOVE");
+    Check("which the row says", DescribeRow(inTitle).playing && !DescribeRow(MakeFriend(1, true, false, false)).playing);
+    Entry stale = MakeFriend(1, false, false, false);
+    stale.titleId = 0x4D530004;
+    Check("a title ID of a friend who is offline names no title", DescribeFriendRow(stale), "OFFLINE: REMOVE");
+    Entry asking = MakeFriend(2, true, false, true);
+    asking.titleId = 0x4D530004;
+    Check("a request from a user in a title stays a request", DescribeFriendRow(asking), "REQUEST RECEIVED: ACCEPT DECLINE");
+    Check("only a friend who is online with a title ID is in a title", IsInTitle(inTitle) && !IsInTitle(stale) && !IsInTitle(asking) &&
+                                                                        !IsInTitle(MakeFriend(1, true, false, false)));
+    Check("a request received", DescribeFriendRow(MakeFriend(2, false, false, true)), "REQUEST RECEIVED: ACCEPT DECLINE");
+    Check("a request sent", DescribeFriendRow(MakeFriend(3, false, true, false)), "REQUEST SENT: CANCEL");
+    Check("a request received from a user who is online stays a request", DescribeFriendRow(MakeFriend(2, true, false, true)),
+          "REQUEST RECEIVED: ACCEPT DECLINE");
+    Check("the question before a friend is removed", FormatRemoveQuestion("Test Pilot"), "REMOVE TEST PILOT?");
+    Check("an empty list", std::string(NO_FRIENDS), "NO FRIENDS");
+    Check("each action is a change of its own",
+          GetChange(RowAction::REMOVE) == Change::REMOVE && GetChange(RowAction::ACCEPT) == Change::ACCEPT &&
+              GetChange(RowAction::DECLINE) == Change::DECLINE && GetChange(RowAction::CANCEL) == Change::CANCEL);
+    Check("the list holds what Live's does", MOST_FRIENDS == 100);
+}
+
+std::string DescribeFriendsAvailability(const std::vector<dash::live_services::Service> &services, int highlighted, int active, bool recordValid,
+                                        const dash::live_profiles::NetworkFacts &network)
+{
+    dash::live_friends::Availability availability =
+        dash::live_friends::GetAvailability(services, highlighted, active, recordValid, dash::live_profiles::GetAvailability(network));
+    return availability.enabled ? "on" : "off (" + availability.reason + ")";
+}
+
+// The friends pane signs the profile in at the service that lists it, so it needs that service active and a network.
+void CheckFriendsAvailability()
+{
+    using namespace dash::live_friends;
+    const std::vector<dash::live_services::Service> services = dash::live_services::ListServices({}, false);
+    const dash::live_profiles::NetworkFacts up{true, false, false, false};
+    Check("a profile of the active service", DescribeFriendsAvailability(services, 3, 3, true, up), "on");
+    Check("another service's, not XODK's, while it is active", DescribeFriendsAvailability(services, 2, 2, true, up), "on");
+    Check("a profile of a service that is not the active one", DescribeFriendsAvailability(services, 2, 3, true, up),
+          "off (ENABLE INSIGNIA TO MANAGE FRIENDS)");
+    Check("Default, also while active", DescribeFriendsAvailability(services, 0, 0, true, up), "off (NO FRIENDS SERVICE ON DEFAULT)");
+    Check("custom DNS servers saved", DescribeFriendsAvailability(services, 3, -1, true, up), "off (NO ACTIVE SERVICE)");
+    Check("a row beyond the table", DescribeFriendsAvailability(services, 9, 9, true, up), "off (NO SERVICE)");
+    Check("a record that could not be read", DescribeFriendsAvailability(services, 3, 3, false, up), "off (RECORD NOT VALID)");
+    Check("no cable", DescribeFriendsAvailability(services, 3, 3, true, dash::live_profiles::NetworkFacts{true, false, true, false}), "off (NO CABLE)");
+    Check("a stopped network", DescribeFriendsAvailability(services, 3, 3, true, dash::live_profiles::NetworkFacts{false, true, false, false}),
+          "off (NO NETWORK)");
+    Check("the service's reason comes before the network's",
+          DescribeFriendsAvailability(services, 2, 3, true, dash::live_profiles::NetworkFacts{true, false, true, false}),
+          "off (ENABLE INSIGNIA TO MANAGE FRIENDS)");
+    Check("the pane opens unavailable", GetOpeningPhase(false, false) == Phase::UNAVAILABLE && GetOpeningPhase(false, true) == Phase::UNAVAILABLE);
+    Check("it opens signing in", GetOpeningPhase(true, false) == Phase::SIGNING_IN);
+    Check("a profile with a pass code is asked for it first", GetOpeningPhase(true, true) == Phase::NEEDS_PASSCODE);
+}
+
+const char *NameCommand(dash::live_friends::Command command)
+{
+    using dash::live_friends::Command;
+    switch (command) {
+    case Command::NONE:
+        return "nothing";
+    case Command::WATCH:
+        return "watch";
+    case Command::READ_LIST:
+        return "read";
+    case Command::END_SESSION:
+        return "end";
+    }
+    return "?";
+}
+
+const char *NamePhase(dash::live_friends::Phase phase)
+{
+    using dash::live_friends::Phase;
+    switch (phase) {
+    case Phase::UNAVAILABLE:
+        return "unavailable";
+    case Phase::NEEDS_PASSCODE:
+        return "needs pass code";
+    case Phase::ENTERING_PASSCODE:
+        return "entering pass code";
+    case Phase::SIGNING_IN:
+        return "signing in";
+    case Phase::LOADING:
+        return "loading";
+    case Phase::READY:
+        return "ready";
+    case Phase::FAILED:
+        return "failed";
+    }
+    return "?";
+}
+
+std::string DescribeStep(dash::live_friends::Phase phase, xodk::live::SignInState signIn, bool listChanged = false, uint64_t loadingMilliseconds = 0)
+{
+    dash::live_friends::Step step = dash::live_friends::GetNextStep(phase, dash::live_friends::SessionFacts{signIn, listChanged, loadingMilliseconds});
+    return std::string(NamePhase(step.phase)) + ", " + NameCommand(step.command);
+}
+
+// The dialog's sign-in from its start to the list, and its end: every phase that holds a sign-in ends it when the
+// sign-in fails or is gone, and the phases without one ask nothing of Live.
+void CheckFriendsSession()
+{
+    using namespace dash::live_friends;
+    using xodk::live::SignInState;
+    Check("signing in waits", DescribeStep(Phase::SIGNING_IN, SignInState::SIGNING_IN), "signing in, nothing");
+    Check("signed in: the list is watched and loads", DescribeStep(Phase::SIGNING_IN, SignInState::SIGNED_IN), "loading, watch");
+    Check("a sign-in that failed ends", DescribeStep(Phase::SIGNING_IN, SignInState::FAILED), "failed, end");
+    Check("loading waits for the list's first change", DescribeStep(Phase::LOADING, SignInState::SIGNED_IN, false, 2999), "loading, nothing");
+    Check("which shows the list", DescribeStep(Phase::LOADING, SignInState::SIGNED_IN, true, 10), "ready, read");
+    Check("a list that is current already shows after the wait", DescribeStep(Phase::LOADING, SignInState::SIGNED_IN, false, LOAD_WAIT_MILLISECONDS),
+          "ready, read");
+    Check("the list stays while nothing changes", DescribeStep(Phase::READY, SignInState::SIGNED_IN), "ready, nothing");
+    Check("and is read again at each change", DescribeStep(Phase::READY, SignInState::SIGNED_IN, true), "ready, read");
+    Check("a connection Live makes again keeps the list", DescribeStep(Phase::READY, SignInState::SIGNING_IN, true), "ready, nothing");
+    Check("a sign-in that ended while loading ends", DescribeStep(Phase::LOADING, SignInState::FAILED), "failed, end");
+    Check("and while the list shows", DescribeStep(Phase::READY, SignInState::FAILED, true), "failed, end");
+    Check("a sign-in that is gone ends too", DescribeStep(Phase::READY, SignInState::SIGNED_OUT), "failed, end");
+    bool quiet = true;
+    bool held = true;
+    for (Phase phase : {Phase::UNAVAILABLE, Phase::NEEDS_PASSCODE, Phase::ENTERING_PASSCODE, Phase::FAILED}) {
+        for (SignInState signIn : {SignInState::SIGNED_OUT, SignInState::SIGNING_IN, SignInState::SIGNED_IN, SignInState::FAILED}) {
+            Step step = GetNextStep(phase, SessionFacts{signIn, true, LOAD_WAIT_MILLISECONDS});
+            quiet = quiet && step.phase == phase && step.command == Command::NONE;
+        }
+        held = held && !HoldsSignIn(phase);
+    }
+    Check("the phases without a sign-in stay and ask nothing of Live", quiet);
+    Check("and have none to sign out as the dialog closes", held);
+    Check("the three others have", HoldsSignIn(Phase::SIGNING_IN) && HoldsSignIn(Phase::LOADING) && HoldsSignIn(Phase::READY));
+    Check("the pane's lines",
+          std::string(GetPhaseLine(Phase::SIGNING_IN)) + " | " + GetPhaseLine(Phase::LOADING) + " | " + GetPhaseLine(Phase::NEEDS_PASSCODE) + " | " +
+              GetPhaseLine(Phase::ENTERING_PASSCODE) + " | " + GetPhaseLine(Phase::READY),
+          "SIGNING IN... | LOADING FRIENDS... | PASS CODE NEEDED | ENTER PASS CODE | ");
+    Check("the pane's button", std::string(GetPaneButton(Phase::READY)) + " | " + GetPaneButton(Phase::NEEDS_PASSCODE) + " | " + GetPaneButton(Phase::FAILED),
+          "ADD FRIEND | ENTER PASS CODE | TRY AGAIN");
+    Check("no button while it waits or cannot be used",
+          GetPaneButton(Phase::UNAVAILABLE) == nullptr && GetPaneButton(Phase::SIGNING_IN) == nullptr && GetPaneButton(Phase::LOADING) == nullptr &&
+              GetPaneButton(Phase::ENTERING_PASSCODE) == nullptr);
+    Check("the line over the button", std::string(GetStatusLine(false, Change::NONE)) + " | " + GetStatusLine(false, Change::REMOVE) + " | " +
+                                          GetStatusLine(true, Change::NONE) + " | " + GetStatusLine(true, Change::ACCEPT),
+          " | UPDATING... | SENDING REQUEST... | SENDING REQUEST...");
+}
+
+std::string DescribeFocus(const dash::live_friends::Focus &focus)
+{
+    using dash::live_friends::Area;
+    if (focus.area == Area::PROFILE)
+        return "delete";
+    if (focus.area == Area::BUTTON)
+        return "button";
+    return "row " + std::to_string(focus.row) + " action " + std::to_string(focus.action);
+}
+
+// The dialog's highlight: DELETE at the left; at the right the rows, each one's actions, and the pane's button.
+void CheckFriendsFocus()
+{
+    using namespace dash::live_friends;
+    using dash::live_profiles::Direction;
+    // A request received (two actions), a friend, a request sent.
+    const std::array<Entry, 3> friends{MakeFriend(10, false, false, true), MakeFriend(11, true, false, false), MakeFriend(12, false, true, false)};
+    Focus focus;
+    Check("the highlight starts on DELETE", DescribeFocus(focus), "delete");
+    MoveFocus(focus, Direction::UP, friends, true);
+    MoveFocus(focus, Direction::DOWN, friends, true);
+    MoveFocus(focus, Direction::LEFT, friends, true);
+    Check("which up, down and left leave it on", DescribeFocus(focus), "delete");
+    MoveFocus(focus, Direction::RIGHT, friends, true);
+    Check("right goes to the first row's first action", DescribeFocus(focus), "row 0 action 0");
+    MoveFocus(focus, Direction::RIGHT, friends, true);
+    Check("right goes along a row's actions", DescribeFocus(focus), "row 0 action 1");
+    MoveFocus(focus, Direction::RIGHT, friends, true);
+    Check("and stays on the last", DescribeFocus(focus), "row 0 action 1");
+    MoveFocus(focus, Direction::DOWN, friends, true);
+    Check("down to a row with one action lands on it", DescribeFocus(focus), "row 1 action 0");
+    MoveFocus(focus, Direction::LEFT, friends, true);
+    Check("left from a row's first action goes to DELETE", DescribeFocus(focus), "delete");
+    MoveFocus(focus, Direction::RIGHT, friends, true);
+    Check("and right comes back to the row it left", DescribeFocus(focus), "row 1 action 0");
+    MoveFocus(focus, Direction::DOWN, friends, true);
+    MoveFocus(focus, Direction::DOWN, friends, true);
+    Check("down from the last row goes to the button", DescribeFocus(focus), "button");
+    MoveFocus(focus, Direction::DOWN, friends, true);
+    MoveFocus(focus, Direction::RIGHT, friends, true);
+    Check("where down and right stay", DescribeFocus(focus), "button");
+    MoveFocus(focus, Direction::UP, friends, true);
+    Check("up goes back to the last row", DescribeFocus(focus), "row 2 action 0");
+    MoveFocus(focus, Direction::UP, friends, true);
+    MoveFocus(focus, Direction::UP, friends, true);
+    MoveFocus(focus, Direction::UP, friends, true);
+    Check("up on the first row stays", DescribeFocus(focus), "row 0 action 0");
+    Focus onButton{Area::BUTTON, 0, 0};
+    MoveFocus(onButton, Direction::LEFT, friends, true);
+    Check("left from the button goes to DELETE", DescribeFocus(onButton), "delete");
+    Focus empty;
+    MoveFocus(empty, Direction::RIGHT, {}, true);
+    Check("an empty list: right goes to the button", DescribeFocus(empty), "button");
+    MoveFocus(empty, Direction::UP, {}, true);
+    Check("and up stays on it", DescribeFocus(empty), "button");
+    Focus alone;
+    MoveFocus(alone, Direction::RIGHT, {}, false);
+    Check("a pane with nothing to press keeps the highlight on DELETE", DescribeFocus(alone), "delete");
+    Check("a pane that lost its button and its rows gives the highlight back", DescribeFocus(ClampFocus(Focus{Area::BUTTON, 0, 0}, {}, false)), "delete");
+    Check("a row that is gone leaves the highlight on the button", DescribeFocus(ClampFocus(Focus{Area::ROW, 2, 0}, {}, true)), "button");
+    // The list read again: the request received was accepted and sorts after the friend who is online.
+    const std::array<Entry, 3> changed{MakeFriend(11, true, false, false), MakeFriend(10, false, false, false), MakeFriend(12, false, true, false)};
+    Check("the highlight follows its user to another row, onto an action the row has",
+          DescribeFocus(KeepFocus(Focus{Area::ROW, 0, 1}, 10, changed, true)), "row 1 action 0");
+    Check("a user who left the list leaves the highlight on the row's place", DescribeFocus(KeepFocus(Focus{Area::ROW, 2, 0}, 99, changed, true)),
+          "row 2 action 0");
+    Check("a list that became shorter keeps the highlight inside it",
+          DescribeFocus(KeepFocus(Focus{Area::ROW, 2, 0}, 99, std::span<const Entry>(changed.data(), 1), true)), "row 0 action 0");
+}
+
+std::string DescribeFriendsFailure(dash::live_friends::Change change, xodk::live::Result result, uint32_t serviceCode = 0)
+{
+    return dash::live_friends::DescribeFailure(change, result, serviceCode, "words of the SDK");
+}
+
+// What a sign-in or a change that failed reads as: the friends list's own cases, the words ADD and RECOVER use for
+// what a sign-in shares with them, and Live's own for the rest.
+void CheckFriendsFailures()
+{
+    using namespace dash::live_friends;
+    using xodk::live::Result;
+    Check("a gamertag the service does not know", DescribeFriendsFailure(Change::REQUEST, Result::NOT_IN_LIST), "UNKNOWN GAMERTAG");
+    Check("an entry that left the list before its change", DescribeFriendsFailure(Change::ACCEPT, Result::NOT_IN_LIST), "NO LONGER IN FRIENDS LIST");
+    Check("a full list", DescribeFriendsFailure(Change::REQUEST, Result::TABLE_FULL), "FRIENDS LIST FULL");
+    Check("a friend or a request the list has", DescribeFriendsFailure(Change::REQUEST, Result::ALREADY_IN_LIST), "ALREADY IN FRIENDS LIST");
+    Check("the profile's own gamertag", DescribeFriendsFailure(Change::REQUEST, Result::INVALID_ARGUMENT), "OWN GAMERTAG");
+    Check("a change while another runs", DescribeFriendsFailure(Change::REMOVE, Result::BUSY), "BUSY, TRY AGAIN");
+    Check("the service not reached", DescribeFriendsFailure(Change::REQUEST, Result::SERVICE_UNREACHABLE), "SERVICE NOT REACHABLE");
+    Check("a connection that was lost", DescribeFriendsFailure(Change::NONE, Result::CONNECTION_LOST), "SERVICE NOT REACHABLE");
+    Check("no verdict in time", DescribeFriendsFailure(Change::REQUEST, Result::TIMED_OUT), "TIMED OUT");
+    Check("the console's clock", DescribeFriendsFailure(Change::NONE, Result::CLOCK_SKEW), "CONSOLE CLOCK WRONG");
+    Check("a console the service does not know", DescribeFriendsFailure(Change::NONE, Result::CONSOLE_NOT_REGISTERED),
+          "CONSOLE NOT REGISTERED OR KEYS REFUSED");
+    Check("no network", DescribeFriendsFailure(Change::NONE, Result::NO_NETWORK), "NO NETWORK");
+    Check("a wrong pass code", DescribeFriendsFailure(Change::NONE, Result::WRONG_PASSCODE), "WRONG PASS CODE");
+    Check("a profile the service refuses", DescribeFriendsFailure(Change::NONE, Result::USER_REFUSED), "PROFILE REFUSED BY THE SERVICE");
+    Check("a profile signed in on another console", DescribeFriendsFailure(Change::NONE, Result::SIGNED_IN_ELSEWHERE), "SIGNED IN ON ANOTHER CONSOLE");
+    Check("a profile that is not stored", DescribeFriendsFailure(Change::NONE, Result::NO_ACCOUNT), "PROFILE NOT ON THIS CONSOLE");
+    Check("the service's own refusal, with its code", DescribeFriendsFailure(Change::REMOVE, Result::SERVICE_FAILED, 0x80151234),
+          "SERVICE REFUSED (0x80151234)");
+    Check("any other result in Live's words", DescribeFriendsFailure(Change::NONE, Result::UPDATE_REQUIRED), "FAILED: WORDS OF THE SDK");
+    bool told = true;
+    for (int value = 0; value <= static_cast<int>(Result::CLOCK_SKEW); value++) {
+        for (Change change : {Change::NONE, Change::REMOVE, Change::ACCEPT, Change::DECLINE, Change::CANCEL, Change::REQUEST})
+            told = told && !DescribeFriendsFailure(change, static_cast<Result>(value)).empty();
+    }
+    Check("every result of Live's has words", told);
+    Check("the notices' titles",
+          std::string(GetFailureTitle(Change::REMOVE)) + " | " + GetFailureTitle(Change::ACCEPT) + " | " + GetFailureTitle(Change::DECLINE) + " | " +
+              GetFailureTitle(Change::CANCEL) + " | " + GetFailureTitle(Change::REQUEST),
+          "NOT REMOVED | NOT ACCEPTED | NOT DECLINED | NOT CANCELLED | REQUEST NOT SENT");
+    Check("the pane's failure titles", std::string(SIGN_IN_FAILED) + " | " + SIGNED_OUT + " | " + FRIENDS_NOT_LOADED,
+          "SIGN-IN FAILED | SIGNED OUT | FRIENDS NOT LOADED");
+}
+
+// The widest text a row must hold at a width of 7 units a character, about the dash's text font with its letter
+// spacing: a gamertag of 15 characters, and the longest status.
+constexpr float TEST_CHARACTER_WIDTH = 7;
+
+std::string DescribeLayoutFit(float screenWidth)
+{
+    using namespace dash::live_friends;
+    // The dialog as the screen places it: from 20 units down to the legend, with a title 22 units high.
+    Layout layout = PlaceDialog(screenWidth, 20, 442, 22);
+    std::string problems;
+    if (layout.frame.x < 0 || layout.frame.x + layout.frame.width > screenWidth)
+        problems += " frame off the screen;";
+    if (layout.frame.width < 0.9f * screenWidth || layout.frame.height < 0.85f * 480)
+        problems += " frame not most of the screen;";
+    if (layout.profile.x < layout.frame.x + PANE_PADDING || layout.friends.x + layout.friends.width > layout.frame.x + layout.frame.width - PANE_PADDING)
+        problems += " panes outside the frame;";
+    if (layout.friends.x - (layout.profile.x + layout.profile.width) != PANE_GAP)
+        problems += " panes not a gap apart;";
+    if (layout.profile.y < layout.frame.y + 22 || layout.profile.y + layout.profile.height > layout.frame.y + layout.frame.height - PANE_PADDING)
+        problems += " panes over the title or the frame's foot;";
+    if (layout.friends.width <= layout.profile.width)
+        problems += " friends pane not the wider one;";
+    // The left pane's widest fact value: a sign-in time, "2026-03-09 17:42 UTC".
+    if (layout.profile.width - 2 * PANE_PADDING < 20 * TEST_CHARACTER_WIDTH)
+        problems += " a sign-in time does not fit the profile pane;";
+    if (layout.rowTextWidth < 16 * TEST_CHARACTER_WIDTH)
+        problems += " REQUEST RECEIVED does not fit beside two actions;";
+    if (ROW_ACTION_WIDTH - 4 < 7 * TEST_CHARACTER_WIDTH)
+        problems += " DECLINE does not fit its button;";
+    // The reason under the facts and the pane's lines: the longest fixed ones.
+    if (layout.friends.width - 2 * PANE_PADDING < 39 * TEST_CHARACTER_WIDTH)
+        problems += " CONSOLE NOT REGISTERED OR KEYS REFUSED does not fit the friends pane;";
+    return problems.empty() ? "fits" : problems;
+}
+
+// A row's status as the screen makes it for a friend in a title, with the name the dash chose for the title.
+std::string DescribePlaying(uint32_t titleId, std::string_view scanned, std::string_view saved)
+{
+    constexpr uint32_t OWN_TITLE_ID = 0x584F0064;
+    std::string status;
+    dash::live_friends::FillPattern(dash::live_friends::PLAYING_PATTERN,
+                                      dash::live_friends::ChooseTitleName(titleId, scanned, saved, OWN_TITLE_ID), status);
+    return status;
+}
+
+// How the title a friend is in is named: from the title folders, else the saved data, else as the dash itself, else
+// by its ID; and the names kept for the dialog's life.
+void CheckFriendTitles()
+{
+    using namespace dash::live_friends;
+    Check("a title in the title folders", DescribePlaying(0x4D530004, "Kart Racer", "Kart Racer (saved)"), "PLAYING Kart Racer");
+    Check("a title that left saved data", DescribePlaying(0x4D530004, "", "Kart Racer"), "PLAYING Kart Racer");
+    Check("a title this console cannot name: its ID", DescribePlaying(0x4D530004, "", ""), "PLAYING 4D530004");
+    Check("an ID with leading zeros keeps eight digits", DescribePlaying(0x00000ABC, "", ""), "PLAYING 00000ABC");
+    Check("the dash's own ID", DescribePlaying(0x584F0064, "", ""), "PLAYING XODK DASH");
+    Check("the dash found in a title folder has its certificate's name", DescribePlaying(0x584F0064, "XODK Dash", ""), "PLAYING XODK Dash");
+    std::string status = "a text that was here before";
+    FillPattern("JOUE A %s MAINTENANT", "KART", status);
+    Check("a translated pattern keeps its words around the name", status, "JOUE A KART MAINTENANT");
+    FillPattern("SPIELT", "KART", status);
+    Check("a pattern without a place has the name after it", status, "SPIELT KART");
+    FillPattern(HEADING_PATTERN, "Test Pilot", status);
+    Check("the dialog's heading: one word, a colon, a space, the gamertag as stored", status, "GAMERTAG: Test Pilot");
+    Check("the left pane's button", std::string(DELETE_BUTTON), "DELETE GAMERTAG");
+    Check("its reason line keeps the action's own word", std::string(dash::live_profiles::GetActionLabel(dash::live_profiles::Action::DELETE_PROFILE)),
+          "DELETE");
+    // The dash's title folders as scanned: two titles with IDs, one XBE that names none.
+    TestDisk disk;
+    disk.folders["E:\\Games"] = {Folder("Kart"), Folder("Plain")};
+    disk.folders["E:\\Games\\Kart"] = {File("default.xbe")};
+    disk.folders["E:\\Games\\Plain"] = {File("default.xbe")};
+    disk.certificateNames["E:\\Games\\Kart\\default.xbe"] = "Kart Racer";
+    disk.titleIds["E:\\Games\\Kart\\default.xbe"] = 0x4D530004;
+    disk.titleIds["E:\\Games\\Plain\\default.xbe"] = 0x4D530005;
+    dash::titles::TitleList list;
+    dash::titles::ListFolder(disk.Open(), "E:\\Games", "E:\\Games", false, &list);
+    Check("the scan keeps each XBE's title ID", list.titles.size() == 2 && list.titles[0].titleId == 0x4D530004 && list.titles[1].titleId == 0x4D530005);
+    Check("a scanned title is found by its ID", std::string(dash::titles::FindTitleName(list, 0x4D530004)), "Kart Racer");
+    Check("one whose certificate names none is not", dash::titles::FindTitleName(list, 0x4D530005).empty());
+    Check("nor a title that is not there, nor ID 0", dash::titles::FindTitleName(list, 0x4D530099).empty() && dash::titles::FindTitleName(list, 0).empty());
+    // The names kept for the dialog's life.
+    static TitleNames names;
+    Check("no name before a title was seen", FindTitleName(names, 0x4D530004) == -1 && GetTitleName(names, -1).empty());
+    int kart = AddTitleName(names, 0x4D530004, "KART RACER");
+    Check("a name is kept and found by its ID", kart == 0 && FindTitleName(names, 0x4D530004) == 0 && GetTitleName(names, kart) == "KART RACER");
+    // 62 characters of two bytes, one of one and one of three, at bytes 125 to 127: the cut at 127 bytes falls inside
+    // the last and goes back to its start.
+    std::string wide;
+    for (int index = 0; index < 62; index++)
+        wide += "\xC3\x89";
+    wide += "a\xE3\x82\xB2tail";
+    int place = AddTitleName(names, 0x4D530006, wide);
+    Check("a name too long for its buffer is cut between two characters", GetTitleName(names, place) == wide.substr(0, 125));
+    bool kept = true;
+    for (uint32_t id = 1; names.count < MOST_TITLE_NAMES; id++)
+        kept = kept && AddTitleName(names, id, "N") >= 0;
+    Check("the names fill up", kept && names.count == MOST_TITLE_NAMES);
+    Check("and a full set refuses another", AddTitleName(names, 0x99990000, "LATE") == -1);
+    names.count = 0;
+    Check("emptied, it starts over", AddTitleName(names, 0x99990000, "LATE") == 0 && FindTitleName(names, 0x4D530004) == -1);
+}
+
+// A status of a friend in a title in a row with one action, at 7 units a character: what has room, and what the
+// screen cuts with an ellipsis (ui::ShortenToWidth, tested in tests/ui_host).
+void CheckPlayingFit()
+{
+    using namespace dash::live_friends;
+    Layout narrow = PlaceDialog(640, 20, 442, 22);
+    Layout wide = PlaceDialog(854, 20, 442, 22);
+    float narrowRoom = GetRowTextWidth(narrow.friends, 1);
+    float wideRoom = GetRowTextWidth(wide.friends, 1);
+    Check("a row with one action has more room for text than one with two",
+          narrowRoom == 250 && wideRoom == 402 && GetRowTextWidth(narrow.friends, 2) == narrow.rowTextWidth);
+    // "PLAYING " and eight hex digits; "PLAYING " and a name of 40 characters, the longest a certificate holds.
+    float unknown = (8 + 8) * TEST_CHARACTER_WIDTH;
+    float longest = (8 + 40) * TEST_CHARACTER_WIDTH;
+    Check("640 wide: a title's ID fits", unknown <= narrowRoom);
+    Check("640 wide: a name of 27 characters fits, the longest is cut", (8 + 27) * TEST_CHARACTER_WIDTH <= narrowRoom && longest > narrowRoom);
+    Check("854 wide: the longest name fits", longest <= wideRoom);
+    Check("a gamertag has its own line in either", 15 * TEST_CHARACTER_WIDTH <= narrow.rowTextWidth);
+    // The heading in the large font, 18 units high against the text's 11: about 12 units a character. The longest
+    // is "GAMERTAG: " and a gamertag of 15 characters; the screen gives it the frame's width less 24 units.
+    constexpr float LARGE_CHARACTER_WIDTH = 12;
+    float heading = (10 + 15) * LARGE_CHARACTER_WIDTH;
+    Check("the heading with a gamertag of 15 characters fits at both widths", heading <= narrow.frame.width - 24 && heading <= wide.frame.width - 24);
+    // The button spans the left pane.
+    float button = 15 * TEST_CHARACTER_WIDTH;
+    Check("DELETE GAMERTAG fits its button at both widths",
+          button <= narrow.profile.width - 2 * PANE_PADDING - 4 && button <= wide.profile.width - 2 * PANE_PADDING - 4);
+}
+
+// The tab's texts name the gamertag in one word, and the longest field check has room under a form page's rows: XODK
+// UI's form page is 480 units wide at both screen widths with 12 units of padding at each side (ui::PlaceFormPage),
+// and cuts a line that is wider.
+void CheckGamertagTexts()
+{
+    using namespace dash::profile_creation;
+    constexpr float FORM_PAGE_LINE_WIDTH = 480 - 2 * 12;
+    std::string texts;
+    size_t longest = 0;
+    for (const char *typed : {"", "ABCDEFGHIJKLMNOP", "Test-Pilot", "_pilot", "Pilot ", "Test  Pilot"}) {
+        const std::string problem = GetFieldProblem(FieldKind::GAMERTAG, typed);
+        longest = std::max(longest, problem.size());
+        texts += problem + "\n";
+    }
+    Check("the longest field check is the one of its characters, 49 characters",
+          longest == std::string("GAMERTAG: LETTERS, DIGITS, SPACE, UNDERSCORE ONLY").size() && longest == 49);
+    Check("which fits a form page's line at 7 units a character", static_cast<float>(longest) * TEST_CHARACTER_WIDTH <= FORM_PAGE_LINE_WIDTH);
+    // Every text of the tab and its dialogs that names the gamertag.
+    texts += std::string(dash::live_profiles::HEADING) + "\n" + dash::live_friends::HEADING_PATTERN + "\n" + dash::live_friends::DELETE_BUTTON + "\n";
+    texts += dash::live_profiles::ListProfileFacts(dash::live_profiles::Profile{}, {}).front().label + "\n";
+    texts += dash::live_friends::DescribeFailure(dash::live_friends::Change::REQUEST, xodk::live::Result::NOT_IN_LIST, 0, "") + "\n";
+    texts += dash::live_friends::DescribeFailure(dash::live_friends::Change::REQUEST, xodk::live::Result::INVALID_ARGUMENT, 0, "") + "\n";
+    texts += DescribeOutcome(Request::CREATION, Outcome::SERVICE_REFUSED, CODE_GAMERTAG_TAKEN, "") + "\n";
+    texts += DescribeOutcome(Request::CREATION, Outcome::SERVICE_REFUSED, CODE_GAMERTAG_NOT_ALLOWED, "") + "\n";
+    texts += DescribeOutcome(Request::RECOVERY_KEY_REQUEST, Outcome::FIELD_REFUSED, 0, "") + "\n";
+    Check("the texts that name the gamertag, each in one word", texts,
+          "GAMERTAG NEEDED\nGAMERTAG: MAX 15 CHARACTERS\nGAMERTAG: LETTERS, DIGITS, SPACE, UNDERSCORE ONLY\nGAMERTAG: START WITH A LETTER OR DIGIT\n"
+          "GAMERTAG: NO SPACE AT THE END\nGAMERTAG: NO DOUBLE SPACE\nREGISTERED GAMERTAGS\nGAMERTAG: %s\nDELETE GAMERTAG\nGAMERTAG\n"
+          "UNKNOWN GAMERTAG\nOWN GAMERTAG\nGAMERTAG TAKEN\nGAMERTAG NOT ALLOWED\nGAMERTAG NOT VALID\n");
+}
+
+// A question or a notice over the profile dialog stands in the middle of the screen and dims all of it; over a tab,
+// in the tab's panel.
+void CheckQuestionArea()
+{
+    using namespace dash::live_friends;
+    for (float screenWidth : {640.0f, 854.0f}) {
+        const std::string width = std::to_string(static_cast<int>(screenWidth)) + " wide: ";
+        const Box screen{0, 0, screenWidth, 480};
+        // The tab's panel, right of the console card: 214 to 632 at 640 units, 276 to 846 at 854.
+        const Box tabPanel = screenWidth < 700 ? Box{214, 160, 418, 288} : Box{276, 160, 570, 288};
+        Box over = GetQuestionArea(true, screen, tabPanel);
+        Check(width + "over the profile dialog the area is the screen", over.x == 0 && over.y == 0 && over.width == screenWidth && over.height == 480);
+        Check(width + "so the notice's middle is the screen's", over.x + over.width / 2 == screenWidth / 2 && over.y + over.height / 2 == 240);
+        Layout layout = PlaceDialog(screenWidth, 20, 442, 22);
+        Check(width + "and the whole profile dialog is dimmed", over.x <= layout.frame.x && over.y <= layout.frame.y &&
+                                                                     over.x + over.width >= layout.frame.x + layout.frame.width &&
+                                                                     over.y + over.height >= layout.frame.y + layout.frame.height);
+        Box tab = GetQuestionArea(false, screen, tabPanel);
+        Check(width + "over a tab the area is the tab's panel", tab.x == tabPanel.x && tab.y == tabPanel.y && tab.width == tabPanel.width &&
+                                                                    tab.height == tabPanel.height);
+        Check(width + "whose middle is right of the screen's", tab.x + tab.width / 2 > screenWidth / 2);
+    }
+}
+
+// The dialog at both screen widths: most of the screen, its panes inside it, and the texts with room.
+void CheckProfileDialogLayout()
+{
+    using namespace dash::live_friends;
+    Layout narrow = PlaceDialog(640, 20, 442, 22);
+    Check("640 wide: the dialog", narrow.frame.x == 12 && narrow.frame.width == 616 && narrow.frame.y == 20 && narrow.frame.height == 422);
+    Check("640 wide: the panes", narrow.profile.x == 20 && narrow.profile.width == 238 && narrow.friends.x == 264 && narrow.friends.width == 356);
+    Check("640 wide: a row's text beside two actions", narrow.rowTextWidth == 180);
+    Check("640 wide: everything fits", DescribeLayoutFit(640), "fits");
+    Layout wide = PlaceDialog(854, 20, 442, 22);
+    Check("854 wide: the dialog", wide.frame.x == 12 && wide.frame.width == 830);
+    Check("854 wide: the profile pane is at most 300 units", wide.profile.width == 300 && wide.friends.x == 326 && wide.friends.width == 508);
+    Check("854 wide: everything fits", DescribeLayoutFit(854), "fits");
+    Check("the panes stand under the title, down to the frame's foot",
+          narrow.profile.y == 50 && narrow.profile.height == 384 && narrow.friends.y == 50 && narrow.friends.height == 384);
+}
+
 int main()
 {
+    CheckFriendRows();
+    CheckFriendsAvailability();
+    CheckFriendsSession();
+    CheckFriendsFocus();
+    CheckFriendsFailures();
+    CheckProfileDialogLayout();
+    CheckFriendTitles();
+    CheckPlayingFit();
+    CheckQuestionArea();
+    CheckGamertagTexts();
     CheckProfileRecoverySteps();
     CheckProfileCreationSteps();
     CheckRegistrationEndpoints();

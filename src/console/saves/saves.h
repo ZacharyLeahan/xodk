@@ -42,6 +42,9 @@ xodk_console_save_result xodk_console_prepare_title_folder(char *path, size_t si
 xodk_console_save_result xodk_console_open_save(const char *name, char *path, size_t size);
 xodk_console_save_result xodk_console_list_saves(xodk_console_save_visitor visit, void *context);
 xodk_console_save_result xodk_console_delete_save(const char *name);
+// ReadTitleName: the name of the title with an ID, from its saved data on this console, as UTF-8 in name (size bytes,
+// NUL-terminated); false when the console holds none or the name does not fit.
+bool xodk_console_read_title_name(uint32_t title_id, char *name, size_t size);
 
 #ifdef __cplusplus
 }

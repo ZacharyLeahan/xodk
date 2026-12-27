@@ -86,6 +86,8 @@ bool xodk_title_relaunch_with_page(const uint8_t *page);
 __attribute__((noreturn)) void xodk_title_launch_disc(void);
 // The XBE's title name as UTF-8 in name (size bytes, NUL-terminated); false when it names none.
 bool xodk_title_read_title_name(const char *xbe_path, char *name, size_t size);
+// The title ID in the XBE's certificate; false when the file is not an XBE.
+bool xodk_title_read_title_id(const char *xbe_path, uint32_t *title_id);
 // LaunchTitleAndReturn: the launch with the caller's path noted for xodk_title_return_to_caller.
 bool xodk_title_launch_title_and_return(const char *path, const void *data);
 // The caller's kernel path in path (size bytes); false when this title has no caller.

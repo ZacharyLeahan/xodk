@@ -106,6 +106,10 @@ E:\UDATA\<title ID>\           eight hexadecimal digits: XODK_TITLE_ID in the Ma
         ...                    the title's files
 ```
 
+`saves::ReadTitleName(titleId, &name)` reads any title's name from the `TitleMeta.xbx` this console holds of it
+(`E:\UDATA`, else `E:\TDATA`), and `title::ReadXbeTitle(path, &title)` an XBE's title ID and name: how a dashboard
+names the title a friend is in (`live::Friend::titleId`).
+
 - `XODK_TITLE_ID := XO-001`: two letters and a number, or eight hexadecimal digits.
 - Titles without one share FFFF0002; the build warns.
 - The samples use XO-001 to XO-099, XODK's tests XO-901 and up: pick other IDs.

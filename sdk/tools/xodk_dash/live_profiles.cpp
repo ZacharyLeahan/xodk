@@ -75,13 +75,6 @@ bool ShowsDomains(const std::vector<live_services::Service> &services, int row)
     return !live_services::IsAutomatic(service) && service.domain.empty();
 }
 
-std::string FormatHeading(const std::vector<live_services::Service> &services, int row)
-{
-    if (row < 0 || row >= static_cast<int>(services.size()))
-        return "PROFILES";
-    return UpperCase(services[static_cast<size_t>(row)].label) + " PROFILES";
-}
-
 // --- The actions
 
 const char *GetActionLabel(Action action)
@@ -97,7 +90,7 @@ const char *GetActionLabel(Action action)
     return "";
 }
 
-ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active, bool profileSelected)
+ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active)
 {
     const live_services::Service *service =
         highlighted >= 0 && highlighted < static_cast<int>(services.size()) ? &services[static_cast<size_t>(highlighted)] : nullptr;
@@ -114,8 +107,6 @@ ActionState GetActionState(Action action, const std::vector<live_services::Servi
         return ActionState{false, "NO ACTIVE SERVICE"};
     if (highlighted != active)
         return ActionState{false, "ENABLE " + UpperCase(service->label) + " TO " + GetActionLabel(action)};
-    if (action == Action::DELETE_PROFILE && !profileSelected)
-        return ActionState{false, "SELECT A PROFILE"};
     return ActionState{true, ""};
 }
 
@@ -212,21 +203,25 @@ std::string FormatSignInTime(uint64_t time)
     return text;
 }
 
-std::string DescribeProfile(const Profile &profile, const std::vector<live_services::Service> &services)
+std::vector<Fact> ListProfileFacts(const Profile &profile, const std::vector<live_services::Service> &services)
 {
-    std::string lines = "USER ID  " + FormatUserId(profile.id);
-    if (!profile.verified)
-        return lines + "\nRECORD  NOT VALID";
-    lines += "\nDOMAIN  " + UpperCase(profile.domain);
+    std::vector<Fact> facts;
+    facts.push_back(Fact{"GAMERTAG", profile.gamertag});
+    facts.push_back(Fact{"USER ID", FormatUserId(profile.id)});
+    if (!profile.verified) {
+        facts.push_back(Fact{"RECORD", "NOT VALID"});
+        return facts;
+    }
+    facts.push_back(Fact{"DOMAIN", UpperCase(profile.domain)});
     int service = live_services::FindDomainService(services, profile.domain);
     if (service >= 0)
-        lines += "\nSERVICE  " + UpperCase(services[static_cast<size_t>(service)].label);
-    lines += "\nREALM  " + UpperCase(profile.realm);
-    lines += std::string("\nPASS CODE  ") + (profile.requiresPasscode ? "SET" : "NONE");
-    lines += "\nACCOUNT SLOT  " + std::to_string(profile.slot + 1) + " OF " + std::to_string(SLOT_COUNT);
-    lines += "\nLAST SIGN-IN  " + FormatSignInTime(profile.lastSignInTime);
-    lines += "\nRECORD  VALID";
-    return lines;
+        facts.push_back(Fact{"SERVICE", UpperCase(services[static_cast<size_t>(service)].label)});
+    facts.push_back(Fact{"REALM", UpperCase(profile.realm)});
+    facts.push_back(Fact{"PASS CODE", profile.requiresPasscode ? "SET" : "NONE"});
+    facts.push_back(Fact{"ACCOUNT SLOT", std::to_string(profile.slot + 1) + " OF " + std::to_string(SLOT_COUNT)});
+    facts.push_back(Fact{"LAST SIGN-IN", FormatSignInTime(profile.lastSignInTime)});
+    facts.push_back(Fact{"RECORD", "VALID"});
+    return facts;
 }
 
 std::string FormatDeleteQuestion(std::string_view gamertag)

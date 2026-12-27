@@ -1,5 +1,5 @@
 # XODK Dash's settings-file editing, debugger line, title folders, Live services and title list
-# (sdk/tools/xodk_dash/extension_settings.cpp, debugger_line.cpp, dash_settings_text.cpp, live_profiles.cpp,
+# (sdk/tools/xodk_dash/extension_settings.cpp, debugger_line.cpp, dash_settings_text.cpp, live_friends.cpp, live_profiles.cpp,
 # live_registration.cpp, live_services.cpp, profile_creation.cpp, profile_recovery.cpp, title_list.cpp, on XODK's INI documents from
 # src/runtime/files), built and
 # run on the build machine:
@@ -19,6 +19,7 @@ SOURCES := \
     $(XODK)/sdk/tools/xodk_dash/extension_settings.cpp \
     $(XODK)/sdk/tools/xodk_dash/debugger_line.cpp \
     $(XODK)/sdk/tools/xodk_dash/dash_settings_text.cpp \
+    $(XODK)/sdk/tools/xodk_dash/live_friends.cpp \
     $(XODK)/sdk/tools/xodk_dash/live_profiles.cpp \
     $(XODK)/sdk/tools/xodk_dash/live_registration.cpp \
     $(XODK)/sdk/tools/xodk_dash/live_services.cpp \
@@ -28,6 +29,7 @@ SOURCES := \
     $(XODK)/tests/xodk_dash_host/main.cpp
 HEADERS := $(XODK)/sdk/tools/xodk_dash/extension_settings.hpp $(FILES)/ini/ini.hpp $(FILES)/safe_save/safe_save.hpp $(XODK)/sdk/tools/xodk_dash/debugger_line.hpp \
     $(XODK)/sdk/tools/xodk_dash/dash_settings.hpp $(XODK)/sdk/tools/xodk_dash/live_services.hpp \
+    $(XODK)/sdk/tools/xodk_dash/live_friends.hpp $(XODK)/sdk/tools/xodk_dash/live_profiles.hpp \
     $(XODK)/sdk/tools/xodk_dash/titles.hpp $(XODK)/sdk/tools/xodk_dash/profile_creation.hpp $(XODK)/src/live/live.hpp \
     $(XODK)/src/live/registration.hpp
 FLAGS := -std=c++23 -O1 -g -Wall -Wextra -Werror -I$(XODK)/sdk/tools/xodk_dash -I$(XODK)/src -I$(BUILD)/include

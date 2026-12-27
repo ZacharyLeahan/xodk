@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The XBOX LIVE tab's profiles panel, right of its services (live_services.hpp): the console's stored Xbox Live users
-// that are the highlighted service's (by the domain in each profile), a details dialog, a selected profile, and three
-// actions under the list, ADD, RECOVER and DELETE, which act for the highlighted service. Everything here is the
-// panel's logic on plain values: whether the network lets the tab be used, which profiles a service lists, where a press of the D-pad takes the selection,
-// which actions the highlighted and the active service allow, what a row, the heading and the dialogs say, and how
-// the tab's panel is split in two, so it is tested on the PC (tests/xodk_dash_host). The disk is read and written
-// through <xodk/live/live.hpp> by main.cpp, and screen.cpp draws.
+// that are the highlighted service's (by the domain in each profile), and two actions under the list, ADD and RECOVER,
+// which act for the highlighted service. A on a profile's row opens the profile dialog (live_friends.hpp), which
+// shows the profile's facts and has its DELETE. Everything here is the panel's logic on plain values: whether the
+// network lets the tab be used, which profiles a service lists, where a press of the D-pad takes the highlight, which
+// actions the highlighted and the active service allow, what a row and the dialogs say, and how the
+// tab's panel is split in two, so it is tested on the PC (tests/xodk_dash_host). The disk is read and written through
+// <xodk/live/live.hpp> by main.cpp, and screen.cpp draws.
 
 #pragma once
 
@@ -83,21 +84,22 @@ struct Profile {
 // domain, where the domains differ.
 [[nodiscard]] bool ShowsDomains(const std::vector<live_services::Service> &services, int row);
 
-// The panel's heading for the service on row: its name in capitals and "PROFILES" ("XODK PROFILES").
-[[nodiscard]] std::string FormatHeading(const std::vector<live_services::Service> &services, int row);
+// The panel's heading, whichever service is highlighted.
+inline constexpr const char *HEADING = "REGISTERED GAMERTAGS";
 
 // The list's text while the highlighted service has no profile on the console.
 inline constexpr const char *NO_PROFILES = "NO PROFILES";
 
 // --- The actions
 
-// The actions under the list, in the order they stand in.
+// A profile's actions: ADD and RECOVER under the list, in the order they stand in, and the profile dialog's DELETE.
 enum class Action : uint8_t {
     ADD,
     RECOVER,
     DELETE_PROFILE,
 };
-inline constexpr int ACTION_COUNT = 3;
+// The actions under the list.
+inline constexpr int ACTION_COUNT = 2;
 
 // The domain of the service ADD and RECOVER work at: the one XODK's own service writes into its profiles. The
 // service is known by this domain in xodk_dash.ini's table (case ignored), not by its name, so a renamed line keeps
@@ -118,9 +120,8 @@ struct ActionState {
 // highlighted service to be the one whose domain is ADD_SERVICE_DOMAIN ("USE NAME TO ADD", "USE NAME TO RECOVER" with
 // another service's name; no line for Default, the original service, which is gone); all three need an active
 // service ("NO ACTIVE SERVICE") and the highlighted one to be it ("ENABLE NAME TO ADD", "... TO RECOVER", "... TO
-// DELETE"); DELETE needs a selected profile ("SELECT A PROFILE").
-[[nodiscard]] ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active,
-                                         bool profileSelected);
+// DELETE").
+[[nodiscard]] ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active);
 
 // The question before a service is enabled (made the console's active one), and the line under it.
 [[nodiscard]] std::string FormatEnableQuestion(std::string_view serviceName);
@@ -129,7 +130,7 @@ inline constexpr const char *ENABLE_DETAIL = "THE NETWORK RESTARTS.";
 // --- The selection
 
 // Where the profiles panel's highlight is: a profile's row (its place in the highlighted service's list), which keeps
-// its place while the actions are highlighted, or one of the actions under the list.
+// its place while the actions are highlighted, or one of the actions under the list (ADD, RECOVER).
 struct Selection {
     int profile = 0;
     bool onActions = false;
@@ -176,16 +177,20 @@ enum class Direction : uint8_t {
 // A sign-in time as "2026-03-09 17:42 UTC" (the console's clock keeps UTC); "NEVER" for 0.
 [[nodiscard]] std::string FormatSignInTime(uint64_t time);
 
-// The details dialog's lines, one fact a line ("USER ID  0009000000000ABC"), separated by "\n": the user's id, domain,
-// the service of services whose domain that is ("SERVICE  INSIGNIA"; no line when it is no service's), realm, pass
-// code (SET or NONE, never its inputs), account slot (counted from 1, as "ACCOUNT SLOT  3 OF 8"), last sign-in and
-// whether the record is valid. A profile whose record could not be read has its id and "RECORD  NOT VALID"
-// only.
-[[nodiscard]] std::string DescribeProfile(const Profile &profile, const std::vector<live_services::Service> &services);
+// A fact of a profile as the profile dialog lists it: its name and its value ("USER ID", "0009000000000ABC").
+struct Fact {
+    std::string label;
+    std::string value;
+};
+
+// The profile dialog's facts, in the order shown: the gamertag as stored, the user's id, domain, the service of
+// services whose domain that is ("SERVICE", "INSIGNIA"; none when it is no service's), realm, pass code (SET or NONE,
+// never its inputs), account slot (counted from 1, as "3 OF 8"), last sign-in and whether the record is valid. A
+// profile whose record could not be read has its gamertag, its id and "RECORD", "NOT VALID" only.
+[[nodiscard]] std::vector<Fact> ListProfileFacts(const Profile &profile, const std::vector<live_services::Service> &services);
 
 // The delete question's lines: the title "DELETE GAMERTAG?" and what is said under it.
 [[nodiscard]] std::string FormatDeleteQuestion(std::string_view gamertag);
 inline constexpr const char *DELETE_DETAIL = "REMOVES THE PROFILE FROM THIS CONSOLE.";
-
 
 }  // namespace dash::live_profiles

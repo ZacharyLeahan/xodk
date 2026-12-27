@@ -170,6 +170,16 @@ enum class DiscState : uint32_t {
 
 // --- XBE files
 
+// What an XBE's certificate says of its title.
+struct XbeTitle {
+    uint32_t id = 0;   // the title ID: the name of its folders under E:\UDATA and E:\TDATA, and what an online service knows it by
+    std::string name;  // as UTF-8; empty when the certificate names none
+};
+
+// The title ID and the title name in the certificate of the XBE at xbePath. False, with title left as it is, when the
+// file cannot be read or is not an XBE. One read of the XBE's first 4 KB (64 KB for a certificate beyond them).
+[[nodiscard]] bool ReadXbeTitle(const char *xbePath, XbeTitle *title);
+
 // The title name in the XBE at xbePath (its certificate's), as UTF-8; empty when the file is not an XBE or names no
 // title.
 [[nodiscard]] std::string ReadTitleName(const char *xbePath);

@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 XODK contributors
+
+// The XBOX LIVE tab's profile dialog on plain values (live_friends.hpp).
+
+#include "live_friends.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include "profile_creation.hpp"
+
+namespace dash::live_friends {
+
+namespace {
+
+std::string UpperCase(std::string_view text)
+{
+    std::string upper(text);
+    for (char &character : upper)
+        character = static_cast<char>(std::toupper(static_cast<unsigned char>(character)));
+    return upper;
+}
+
+int CountRows(std::span<const Entry> friends)
+{
+    return static_cast<int>(friends.size());
+}
+
+}  // namespace
+
+// --- Where the dialog stands
+
+Layout PlaceDialog(float screenWidth, float top, float bottom, float titleHeight)
+{
+    constexpr float SCREEN_MARGIN = 12;
+    constexpr float PROFILE_SHARE = 0.4f;
+    constexpr float MOST_PROFILE_WIDTH = 300;
+    Layout layout{};
+    layout.frame = Box{SCREEN_MARGIN, top, screenWidth - 2 * SCREEN_MARGIN, bottom - top};
+    float inner = layout.frame.width - 2 * PANE_PADDING;
+    float paneTop = top + PANE_PADDING + titleHeight;
+    float paneHeight = bottom - PANE_PADDING - paneTop;
+    float profileWidth = std::min(MOST_PROFILE_WIDTH, std::round((inner - PANE_GAP) * PROFILE_SHARE));
+    layout.profile = Box{layout.frame.x + PANE_PADDING, paneTop, profileWidth, paneHeight};
+    layout.friends = Box{layout.profile.x + profileWidth + PANE_GAP, paneTop, inner - PANE_GAP - profileWidth, paneHeight};
+    layout.rowTextWidth = GetRowTextWidth(layout.friends, MOST_ROW_ACTIONS);
+    return layout;
+}
+
+float GetRowTextWidth(const Box &friendsPane, int actionCount)
+{
+    // A row's text starts this far inside the row and ends this far before its actions.
+    constexpr float ROW_TEXT_MARGIN = 8;
+    float actions = static_cast<float>(actionCount) * ROW_ACTION_WIDTH + static_cast<float>(actionCount - 1) * ROW_ACTION_GAP;
+    return friendsPane.width - 2 * PANE_PADDING - SCROLLBAR_ROOM - 2 * ROW_TEXT_MARGIN - actions;
+}
+
+Box GetQuestionArea(bool profileDialogOpen, const Box &screen, const Box &tabPanel)
+{
+    return profileDialogOpen ? screen : tabPanel;
+}
+
+// --- A friend's row
+
+const char *GetRowActionLabel(RowAction action)
+{
+    switch (action) {
+    case RowAction::REMOVE:
+        return "REMOVE";
+    case RowAction::ACCEPT:
+        return "ACCEPT";
+    case RowAction::DECLINE:
+        return "DECLINE";
+    case RowAction::CANCEL:
+        return "CANCEL";
+    }
+    return "";
+}
+
+bool IsInTitle(const Entry &entry)
+{
+    return !entry.requestReceived && !entry.requestSent && entry.online && entry.titleId != 0;
+}
+
+Row DescribeRow(const Entry &entry)
+{
+    if (entry.requestReceived)
+        return Row{"REQUEST RECEIVED", false, false, 2, {RowAction::ACCEPT, RowAction::DECLINE}};
+    if (entry.requestSent)
+        return Row{"REQUEST SENT", false, false, 1, {RowAction::CANCEL, RowAction::CANCEL}};
+    if (IsInTitle(entry))
+        return Row{PLAYING_PATTERN, true, true, 1, {RowAction::REMOVE, RowAction::REMOVE}};
+    return Row{entry.online ? "ONLINE" : "OFFLINE", entry.online, false, 1, {RowAction::REMOVE, RowAction::REMOVE}};
+}
+
+// --- The titles friends are in
+
+void FillPattern(std::string_view pattern, std::string_view name, std::string &text)
+{
+    constexpr std::string_view PLACE = "%s";
+    size_t place = pattern.find(PLACE);
+    if (place == std::string_view::npos) {
+        text.assign(pattern);
+        text.push_back(' ');
+        text.append(name);
+        return;
+    }
+    text.assign(pattern.substr(0, place));
+    text.append(name);
+    text.append(pattern.substr(place + PLACE.size()));
+}
+
+std::string_view FormatTitleId(uint32_t titleId, std::span<char, TITLE_ID_DIGITS + 1> text)
+{
+    std::snprintf(text.data(), text.size(), "%08lX", static_cast<unsigned long>(titleId));
+    return std::string_view(text.data(), TITLE_ID_DIGITS);
+}
+
+std::string ChooseTitleName(uint32_t titleId, std::string_view scanned, std::string_view saved, uint32_t ownTitleId)
+{
+    if (!scanned.empty())
+        return std::string(scanned);
+    if (!saved.empty())
+        return std::string(saved);
+    if (titleId == ownTitleId)
+        return OWN_TITLE_NAME;
+    char digits[TITLE_ID_DIGITS + 1];
+    return std::string(FormatTitleId(titleId, digits));
+}
+
+int FindTitleName(const TitleNames &names, uint32_t titleId)
+{
+    for (size_t place = 0; place < names.count; place++) {
+        if (names.slots[place].titleId == titleId)
+            return static_cast<int>(place);
+    }
+    return -1;
+}
+
+int AddTitleName(TitleNames &names, uint32_t titleId, std::string_view name)
+{
+    if (names.count >= names.slots.size())
+        return -1;
+    size_t length = std::min(name.size(), TITLE_NAME_BYTES - 1);
+    // A cut inside a UTF-8 character goes back to the character's first byte.
+    while (length < name.size() && length > 0 && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80)
+        length--;
+    TitleNames::Slot &slot = names.slots[names.count];
+    slot.titleId = titleId;
+    std::copy_n(name.data(), length, slot.name.data());
+    slot.name[length] = '\0';
+    return static_cast<int>(names.count++);
+}
+
+std::string_view GetTitleName(const TitleNames &names, int place)
+{
+    if (place < 0 || static_cast<size_t>(place) >= names.count)
+        return {};
+    return names.slots[static_cast<size_t>(place)].name.data();
+}
+
+std::string FormatRemoveQuestion(std::string_view gamertag)
+{
+    return "REMOVE " + UpperCase(gamertag) + "?";
+}
+
+// --- The friends pane
+
+Availability GetAvailability(const std::vector<live_services::Service> &services, int highlighted, int active, bool recordValid,
+                             const live_profiles::Availability &network)
+{
+    if (!recordValid)
+        return Availability{false, "RECORD NOT VALID"};
+    if (highlighted < 0 || highlighted >= static_cast<int>(services.size()))
+        return Availability{false, "NO SERVICE"};
+    const live_services::Service &service = services[static_cast<size_t>(highlighted)];
+    if (live_services::IsAutomatic(service))
+        return Availability{false, "NO FRIENDS SERVICE ON DEFAULT"};
+    if (active < 0)
+        return Availability{false, "NO ACTIVE SERVICE"};
+    if (highlighted != active)
+        return Availability{false, "ENABLE " + UpperCase(service.label) + " TO MANAGE FRIENDS"};
+    if (!network.enabled)
+        return Availability{false, network.reason};
+    return Availability{true, ""};
+}
+
+Phase GetOpeningPhase(bool available, bool requiresPasscode)
+{
+    if (!available)
+        return Phase::UNAVAILABLE;
+    return requiresPasscode ? Phase::NEEDS_PASSCODE : Phase::SIGNING_IN;
+}
+
+bool HoldsSignIn(Phase phase)
+{
+    return phase == Phase::SIGNING_IN || phase == Phase::LOADING || phase == Phase::READY;
+}
+
+const char *GetPhaseLine(Phase phase)
+{
+    switch (phase) {
+    case Phase::NEEDS_PASSCODE:
+        return "PASS CODE NEEDED";
+    case Phase::ENTERING_PASSCODE:
+        return "ENTER PASS CODE";
+    case Phase::SIGNING_IN:
+        return "SIGNING IN...";
+    case Phase::LOADING:
+        return "LOADING FRIENDS...";
+    case Phase::UNAVAILABLE:
+    case Phase::READY:
+    case Phase::FAILED:
+        break;
+    }
+    return "";
+}
+
+const char *GetPaneButton(Phase phase)
+{
+    switch (phase) {
+    case Phase::READY:
+        return "ADD FRIEND";
+    case Phase::NEEDS_PASSCODE:
+        return "ENTER PASS CODE";
+    case Phase::FAILED:
+        return "TRY AGAIN";
+    case Phase::UNAVAILABLE:
+    case Phase::ENTERING_PASSCODE:
+    case Phase::SIGNING_IN:
+    case Phase::LOADING:
+        break;
+    }
+    return nullptr;
+}
+
+Step GetNextStep(Phase phase, const SessionFacts &facts)
+{
+    using xodk::live::SignInState;
+    if (!HoldsSignIn(phase))
+        return Step{phase, Command::NONE};
+    if (facts.signIn == SignInState::FAILED || facts.signIn == SignInState::SIGNED_OUT)
+        return Step{Phase::FAILED, Command::END_SESSION};
+    if (phase == Phase::SIGNING_IN)
+        return facts.signIn == SignInState::SIGNED_IN ? Step{Phase::LOADING, Command::WATCH} : Step{phase, Command::NONE};
+    // A sign-in that Live starts again by itself shows as signing in: the list stays as it is meanwhile.
+    if (facts.signIn != SignInState::SIGNED_IN)
+        return Step{phase, Command::NONE};
+    if (phase == Phase::LOADING) {
+        bool loaded = facts.listChanged || facts.loadingMilliseconds >= LOAD_WAIT_MILLISECONDS;
+        return loaded ? Step{Phase::READY, Command::READ_LIST} : Step{phase, Command::NONE};
+    }
+    return Step{Phase::READY, facts.listChanged ? Command::READ_LIST : Command::NONE};
+}
+
+// --- The focus
+
+Focus ClampFocus(Focus focus, std::span<const Entry> friends, bool hasButton)
+{
+    int rows = CountRows(friends);
+    focus.row = std::clamp(focus.row, 0, std::max(0, rows - 1));
+    if (focus.area == Area::ROW && rows == 0)
+        focus.area = Area::BUTTON;
+    if (focus.area == Area::BUTTON && !hasButton)
+        focus.area = rows > 0 ? Area::ROW : Area::PROFILE;
+    int actions = rows > 0 ? DescribeRow(friends[static_cast<size_t>(focus.row)]).actionCount : 1;
+    focus.action = std::clamp(focus.action, 0, actions - 1);
+    return focus;
+}
+
+void MoveFocus(Focus &focus, live_profiles::Direction direction, std::span<const Entry> friends, bool hasButton)
+{
+    using live_profiles::Direction;
+    int rows = CountRows(friends);
+    focus = ClampFocus(focus, friends, hasButton);
+    switch (focus.area) {
+    case Area::PROFILE:
+        if (direction == Direction::RIGHT && rows > 0)
+            focus.area = Area::ROW;
+        else if (direction == Direction::RIGHT && hasButton)
+            focus.area = Area::BUTTON;
+        break;
+    case Area::ROW:
+        if (direction == Direction::UP) {
+            focus.row = std::max(0, focus.row - 1);
+        } else if (direction == Direction::DOWN) {
+            if (focus.row < rows - 1)
+                focus.row++;
+            else if (hasButton)
+                focus.area = Area::BUTTON;
+        } else if (direction == Direction::RIGHT) {
+            focus.action++;
+        } else if (focus.action > 0) {
+            focus.action--;
+        } else {
+            focus.area = Area::PROFILE;
+        }
+        break;
+    case Area::BUTTON:
+        if (direction == Direction::UP && rows > 0)
+            focus.area = Area::ROW;
+        else if (direction == Direction::LEFT)
+            focus.area = Area::PROFILE;
+        break;
+    }
+    focus = ClampFocus(focus, friends, hasButton);
+}
+
+Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friends, bool hasButton)
+{
+    for (size_t row = 0; focusedUser != 0 && row < friends.size(); row++) {
+        if (friends[row].id == focusedUser) {
+            focus.row = static_cast<int>(row);
+            break;
+        }
+    }
+    return ClampFocus(focus, friends, hasButton);
+}
+
+// --- Changes and failures
+
+Change GetChange(RowAction action)
+{
+    switch (action) {
+    case RowAction::REMOVE:
+        return Change::REMOVE;
+    case RowAction::ACCEPT:
+        return Change::ACCEPT;
+    case RowAction::DECLINE:
+        return Change::DECLINE;
+    case RowAction::CANCEL:
+        return Change::CANCEL;
+    }
+    return Change::NONE;
+}
+
+const char *GetStatusLine(bool requesting, Change running)
+{
+    if (requesting)
+        return "SENDING REQUEST...";
+    return running != Change::NONE ? "UPDATING..." : "";
+}
+
+const char *GetFailureTitle(Change change)
+{
+    switch (change) {
+    case Change::REMOVE:
+        return "NOT REMOVED";
+    case Change::ACCEPT:
+        return "NOT ACCEPTED";
+    case Change::DECLINE:
+        return "NOT DECLINED";
+    case Change::CANCEL:
+        return "NOT CANCELLED";
+    case Change::REQUEST:
+        return "REQUEST NOT SENT";
+    case Change::NONE:
+        break;
+    }
+    return "FRIENDS LIST NOT CHANGED";
+}
+
+std::string DescribeFailure(Change change, xodk::live::Result result, uint32_t serviceCode, std::string_view description)
+{
+    using profile_creation::Outcome;
+    using xodk::live::Result;
+    switch (result) {
+    case Result::NOT_IN_LIST:
+        // A request by gamertag: the service knows no such user. Any other change: the entry has left the list.
+        return change == Change::REQUEST ? "UNKNOWN GAMERTAG" : "NO LONGER IN FRIENDS LIST";
+    case Result::ALREADY_IN_LIST:
+        return "ALREADY IN FRIENDS LIST";
+    case Result::TABLE_FULL:
+        return "FRIENDS LIST FULL";
+    case Result::INVALID_ARGUMENT:
+        // The page's check has passed the name: what Live still refuses is the profile's own.
+        if (change == Change::REQUEST)
+            return "OWN GAMERTAG";
+        break;
+    case Result::BUSY:
+        return "BUSY, TRY AGAIN";
+    case Result::WRONG_PASSCODE:
+        return WRONG_PASSCODE;
+    case Result::NO_ACCOUNT:
+        return "PROFILE NOT ON THIS CONSOLE";
+    case Result::USER_REFUSED:
+        return "PROFILE REFUSED BY THE SERVICE";
+    case Result::SIGNED_IN_ELSEWHERE:
+        return "SIGNED IN ON ANOTHER CONSOLE";
+    case Result::NOT_SIGNED_IN:
+        return "NOT SIGNED IN";
+    case Result::SERVICE_FAILED: {
+        char text[48];
+        std::snprintf(text, sizeof(text), "SERVICE REFUSED (0x%08lX)", static_cast<unsigned long>(serviceCode));
+        return text;
+    }
+    default:
+        break;
+    }
+    // What a sign-in shares with ADD's and RECOVER's requests reads as it does there.
+    Outcome outcome = profile_creation::FindOutcome(profile_creation::Request::CREATION, result);
+    switch (outcome) {
+    case Outcome::CONSOLE_NOT_REGISTERED:
+    case Outcome::CLOCK_SKEW:
+    case Outcome::NO_NETWORK:
+    case Outcome::SERVICE_UNREACHABLE:
+    case Outcome::TIMED_OUT:
+    case Outcome::THROTTLED:
+    case Outcome::INVALID_REPLY:
+        return profile_creation::DescribeOutcome(profile_creation::Request::CREATION, outcome, serviceCode, {});
+    default:
+        break;
+    }
+    return "FAILED: " + UpperCase(description);
+}
+
+}  // namespace dash::live_friends

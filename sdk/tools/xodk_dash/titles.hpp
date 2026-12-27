@@ -17,6 +17,7 @@
 #include <ctime>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace dash::titles {
@@ -24,6 +25,8 @@ namespace dash::titles {
 struct InstalledTitle {
     std::string name;      // the name in the XBE's certificate, else the folder's name (the file's without a folder)
     std::string certificateName;  // the name in the XBE's certificate, empty when it names none
+    uint32_t titleId;      // the title ID in the XBE's certificate, which an Xbox Live service names the title by; 0 when
+                           // the file could not be read as an XBE
     std::string folder;    // the title's folder's own name, "demo"; empty when it has no folder of its own
     std::string file;      // the XBE's file name, "default.xbe"
     std::string path;      // the XBE, "E:\XODK-DEV\demo\default.xbe"
@@ -71,12 +74,18 @@ struct FolderEntry {
     time_t written;  // when it was last written (UTC)
 };
 
+// What an XBE's certificate says of its title.
+struct Certificate {
+    std::string name;      // empty when it names none
+    uint32_t titleId = 0;  // 0 when the file could not be read as an XBE
+};
+
 // How the list reads the disk: the dash's through XODK's storage (titles.cpp), a test's from what it made up.
 struct Disk {
     // The entries of folder; false when it cannot be listed (no such drive or folder, or a read that failed).
     std::function<bool(const std::string &folder, std::vector<FolderEntry> *entries)> listFolder;
-    // The name in an XBE's certificate, empty when it names none.
-    std::function<std::string(const std::string &xbe)> readTitleName;
+    // The name and the title ID in an XBE's certificate, from one read of the XBE.
+    std::function<Certificate(const std::string &xbe)> readCertificate;
     // Everything in folder and its subfolders, in bytes.
     std::function<uint64_t(const std::string &folder)> measureFolder;
 };
@@ -100,6 +109,11 @@ void ListFolder(const Disk &disk, const std::string &folder, const std::string &
 
 // Whether the title folder location could be listed when list was read (true when list did not read it).
 [[nodiscard]] bool IsAvailable(const TitleList &list, const std::string &location);
+
+// The certificate's name of the first title in list whose title ID is titleId, for naming the title a friend is in
+// (live_friends.hpp); empty when list has no such title with a name, and for titleId 0. The list holds the folders
+// that were read: every title folder, and the subfolders that were opened.
+[[nodiscard]] std::string_view FindTitleName(const TitleList &list, uint32_t titleId);
 
 // The title's own folder, "E:\XODK-DEV\demo"; empty when it has none.
 [[nodiscard]] std::string GetOwnFolder(const InstalledTitle &title);

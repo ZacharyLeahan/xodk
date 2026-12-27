@@ -45,7 +45,9 @@ InstalledTitle MakeTitle(const Disk &disk, const FolderEntry &entry, const std::
 {
     InstalledTitle title{};
     title.path = JoinPath(folderPath, entry.name);
-    title.certificateName = disk.readTitleName(title.path);
+    Certificate certificate = disk.readCertificate(title.path);
+    title.certificateName = certificate.name;
+    title.titleId = certificate.titleId;
     title.name = !title.certificateName.empty() ? title.certificateName : !folderName.empty() ? folderName : entry.name;
     title.folder = folderName;
     title.file = entry.name;
@@ -144,6 +146,17 @@ bool IsAvailable(const TitleList &list, const std::string &location)
             return listed.available;
     }
     return true;
+}
+
+std::string_view FindTitleName(const TitleList &list, uint32_t titleId)
+{
+    if (titleId == 0)
+        return {};
+    for (const InstalledTitle &title : list.titles) {
+        if (title.titleId == titleId && !title.certificateName.empty())
+            return title.certificateName;
+    }
+    return {};
 }
 
 std::string GetOwnFolder(const InstalledTitle &title)

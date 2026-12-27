@@ -63,21 +63,36 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
       servers typed there that are no row's show here as CUSTOM DNS SERVERS, without the addresses, with no row green.
       While the console's saved address is STATIC, Default is grey, says NEEDS DHCP at its row's right and cannot be
       enabled (the network gives DNS servers only with DHCP).
-    - **NAME PROFILES** (right): the users stored on the console's hard disk that are the highlighted service's, by
+    - **REGISTERED GAMERTAGS** (right): the users stored on the console's hard disk that are the highlighted service's, by
       the domain in each profile: a service with a domain in `xodk_dash.ini` lists the profiles holding it, Default
       those of the original Xbox Live (`xbox.com`), and a service without a domain the rest, each with its domain in
-      brackets (`TheAngel (insignia.live)`). A row has the gamertag and PASS CODE SET or NO PASS CODE; NO PROFILES FOR
-      THIS SERVICE when there are none. Y opens the highlighted profile's details: user ID, domain, the service of
-      that domain when the table has one, realm, pass code (SET or NONE), account slot, the last sign-in on this
-      console and whether the record verifies; never the account's key or the pass code's inputs. A selects the
-      highlighted profile (its lamp turns green) for DELETE. Down past the list are three actions, ADD, RECOVER and
-      DELETE, which work only while the highlighted service is the active one (else ENABLE NAME TO ADD, TO RECOVER or
-      TO DELETE over the buttons, by the button highlighted). ADD and RECOVER are for the service whose domain is
-      `team-assembly.com` alone: for another service they are dim and say USE NAME TO ADD or USE NAME TO RECOVER (that
-      service's own dashboard or site does it), and for Default they are dim without a line. DELETE asks first, then
-      removes the selected profile from this console (`xodk::live::DeleteStoredUser`): its account slots are written
-      over and freed, and its sign-in time, friends list and mute list and every kept sign-in ticket are cleared; the
-      account stays at its service.
+      brackets (`TheAngel (insignia.live)`). A row has the gamertag and PASS CODE SET or NO PASS CODE; NO PROFILES when
+      there are none. A on a row opens the profile dialog. Down past the list are two actions, ADD and RECOVER, which
+      work only while the highlighted service is the active one (else ENABLE NAME TO ADD or TO RECOVER over the
+      buttons, by the button highlighted). They are for the service whose domain is `team-assembly.com` alone: for
+      another service they are dim and say USE NAME TO ADD or USE NAME TO RECOVER (that service's own dashboard or
+      site does it), and for Default they are dim without a line.
+    - **The profile dialog** covers the screen, headed GAMERTAG: NAME; B closes it. The D-pad moves between its
+      two panes and along the friends, A presses what is highlighted.
+      - **PROFILE** (left): gamertag, user ID, domain, the service of that domain when the table has one, realm, pass
+        code (SET or NONE), account slot, the last sign-in on this console and whether the record verifies; never the
+        account's key or the pass code's inputs. DELETE GAMERTAG works only while the profile's service is the active one
+        (else ENABLE NAME TO DELETE). It asks first, then removes the profile from this console
+        (`xodk::live::DeleteStoredUser`): its account slots are written over and freed, and its sign-in time, friends
+        list and mute list and every kept sign-in ticket are cleared; the account stays at its service.
+      - **FRIENDS** (right): for a profile of the active service the dialog signs the profile in (SIGNING IN...,
+        LOADING FRIENDS...), lists its friends and keeps the list current; it signs out as it closes. A profile with
+        a pass code is asked for it first (ENTER PASS CODE: four presses of the D-pad, X, Y and the triggers). A row
+        has the gamertag, a status and its actions: a friend is OFFLINE, ONLINE or PLAYING NAME with REMOVE (asked
+        first), a request that came in is REQUEST RECEIVED with ACCEPT and DECLINE, a request that went out REQUEST
+        SENT with CANCEL.
+        ADD FRIEND under the list asks for a gamertag and sends the request; a refusal is told in words (UNKNOWN
+        GAMERTAG, FRIENDS LIST FULL, ALREADY IN FRIENDS LIST, SERVICE NOT REACHABLE). For a profile of another
+        service the pane says ENABLE NAME TO MANAGE FRIENDS; a sign-in that fails says why (SIGN-IN FAILED and the
+        reason) and offers TRY AGAIN. Live gives a friend's title as an ID, and the name is this console's: the
+        certificate of a title in the title folders, else the `TitleMeta.xbx` a title that ran here left under
+        `E:\UDATA` or `E:\TDATA`, XODK DASH for the dash itself, else the ID's eight hex digits (PLAYING 4D530004).
+        A question or a notice over the dialog stands in the middle of the screen.
     - **ADD** makes a profile at the active service, whose operator approves each account, and which takes a console
       only with a key. It asks DO YOU HAVE A REGISTRATION KEY? (A yes, X no, B leaves). No: one page, REQUEST
       REGISTRATION, with the E-MAIL address typed twice and a REQUEST button; the service answers REQUEST SENT, the
@@ -93,7 +108,7 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
       page with its texts, so another name can be tried with the same key. The ACTIVITY LOG names the gamertag and the
       user ID, never an address or a key.
     - **RECOVER** brings a profile of the active service onto this console, on the same pages. It asks DO YOU HAVE A
-      RECOVERY KEY? No: SEND RECOVERY KEY, with the GAMERTAG (the selected profile's to start with) and a SEND KEY
+      RECOVERY KEY? No: SEND RECOVERY KEY, with the GAMERTAG (the one typed last to start with) and a SEND KEY
       button; the notice reads RECOVERY KEY SENT TO NAME EMAIL whatever the service knows (it never says whether the
       name exists), and the next page follows. Yes: RECOVER PROFILE, with the GAMERTAG and the RECOVERY KEY (10
       digits, valid 15 minutes) and a RECOVER button: the console is registered with them at once, then the profile is

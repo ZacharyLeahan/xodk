@@ -14,7 +14,8 @@
 //
 // Pad: LT and RT switch tabs (TITLES, XBOX LIVE, IP ADDRESS, EXTENSIONS, ACTIVITY LOG, EXIT); the D-pad moves within a tab (held
 // up or down, it repeats; left and right pick between two choices or buttons, and on XBOX LIVE go between its services
-// and the highlighted service's profiles); A selects (on IP ADDRESS and EXTENSIONS
+// and the highlighted service's profiles, where A on a profile opens its dialog: its facts and DELETE, and its friends
+// with a sign-in held while the dialog is open); A selects (on IP ADDRESS and EXTENSIONS
 // it picks the highlighted choice, and APPLY saves the changes: on EXTENSIONS the dash then starts again so the kernel
 // loads or leaves the extensions); B deletes the selected development build (after asking: A yes, B no) and cancels an
 // address being edited; BACK reboots the console at once.
@@ -35,6 +36,7 @@
 #include "dash_settings.hpp"
 #include "file_system.hpp"
 #include "ftp_server.hpp"
+#include "live_friends.hpp"
 #include "live_profiles.hpp"
 #include "live_registration.hpp"
 #include "profile_creation.hpp"
@@ -162,6 +164,10 @@ void CarryOut(screen::View &view, const Request &request)
 
 // --- The pad
 
+// One step of the profile dialog's sign-in (further down), which every loop that draws while the dialog is open takes
+// each frame: a question, a notice and the keyboard over the dialog keep its connection to the service alive.
+void StepProfileDialog(screen::View &view);
+
 // Asks question (with detail under it in small text, when given) over the tab until A (yes, true) or B (no) is pressed;
 // meanwhile the screen goes on drawing.
 bool Confirm(screen::View &view, const std::string &question, const std::string &detail = {})
@@ -177,6 +183,7 @@ bool Confirm(screen::View &view, const std::string &question, const std::string 
             view.questionDetail.clear();
             return event.button == Button::A;
         }
+        StepProfileDialog(view);
         if (screen::IsOpen())
             screen::Draw(view);
         else
@@ -241,6 +248,7 @@ bool TypeText(screen::View &view, const TextPrompt &prompt, std::string &text)
             entry.open = false;
             return result == ui::KeyboardResult::ENTER;
         }
+        StepProfileDialog(view);
         if (screen::IsOpen())
             screen::Draw(view);
         else
@@ -726,52 +734,12 @@ void OpenLiveTab(screen::View &view)
     view.livePane = live_profiles::Pane::SERVICE;
     view.liveSelected = std::max(0, screen::FindActiveLiveService(view.address));
     view.liveProfile = live_profiles::Selection{};
-    view.liveSelectedUser = 0;
 }
 
 // The profiles the highlighted service lists: their places in View::profiles.
 std::vector<int> ListShownProfiles(const screen::View &view, const std::vector<live_services::Service> &services)
 {
     return live_profiles::ListServiceProfiles(view.profiles, services, view.liveSelected);
-}
-
-// The profile selected with A for the actions when the highlighted service lists it, else null.
-const live_profiles::Profile *FindSelectedProfile(const screen::View &view, const std::vector<live_services::Service> &services)
-{
-    for (int index : ListShownProfiles(view, services)) {
-        const live_profiles::Profile &profile = view.profiles[static_cast<size_t>(index)];
-        if (view.liveSelectedUser != 0 && profile.id == view.liveSelectedUser)
-            return &profile;
-    }
-    return nullptr;
-}
-
-// Y on a profile's row: its details in a notice, without the account's key and the pass code's inputs.
-void ShowProfileDetails(screen::View &view, const live_profiles::Profile &profile)
-{
-    // Copies: the notice draws while the view is the caller's to change.
-    const std::string gamertag = profile.gamertag;
-    const std::string details = live_profiles::DescribeProfile(profile, screen::ListLiveServices());
-    Notify(view, gamertag, details);
-}
-
-// DELETE: asks, then removes the selected profile from the console's hard disk with what the console keeps of it
-// (xodk::live::DeleteStoredUser), and reads the list again. Refused while a sign-in is under way.
-void DeleteProfile(screen::View &view, const live_profiles::Profile &profile)
-{
-    const uint64_t user = profile.id;
-    const std::string gamertag = profile.gamertag;
-    if (!ConfirmWarning(view, live_profiles::FormatDeleteQuestion(gamertag), live_profiles::DELETE_DETAIL, ""))
-        return;
-    xodk::live::Result deleted = xodk::live::DeleteStoredUser(user);
-    if (deleted == xodk::live::Result::SUCCESS) {
-        Log(LogKind::SUCCESS, "Xbox Live profile %s (%s) deleted", gamertag.c_str(), live_profiles::FormatUserId(user).c_str());
-    } else {
-        Log(LogKind::FAILURE, "Xbox Live profile %s not deleted: %s", gamertag.c_str(), xodk::live::DescribeResult(deleted));
-        Notify(view, "Not deleted", deleted == xodk::live::Result::BUSY ? "Sign-in under way" : xodk::live::DescribeResult(deleted));
-    }
-    LoadProfiles(view);
-    view.liveSelectedUser = 0;
 }
 
 // --- ADD: a profile at the active service (profile_creation.hpp)
@@ -1205,10 +1173,10 @@ profile_creation::Answer ShowRecoveryPage(screen::View &view, bool withKey)
 }
 
 // RECOVER: step by step (profile_recovery::GetNextStep): whether the person has a recovery key; the page that asks
-// the service to send one, or the page with the gamertag (the selected profile's to start with) and the key, the
+// the service to send one, or the page with the gamertag (the one typed last to start with) and the key, the
 // console's registration with them, then the recovery. A key that was sent leads to the page with the key; a wrong
 // key stays there; an expired one leads to sending a new one.
-void RecoverProfile(screen::View &view, const std::vector<live_services::Service> &services, const live_profiles::Profile *selected)
+void RecoverProfile(screen::View &view, const std::vector<live_services::Service> &services)
 {
     using profile_creation::Answer;
     using profile_creation::Outcome;
@@ -1216,8 +1184,6 @@ void RecoverProfile(screen::View &view, const std::vector<live_services::Service
     using profile_recovery::Step;
     // A copy: the dialogs draw while the settings may be read again.
     const live_services::Service service = services[static_cast<size_t>(view.liveSelected)];
-    if (selected != nullptr)
-        recoveryEntry.gamertag = selected->gamertag;
     recoveryEntry.key.clear();
     Step step = Step::ASK_KEY;
     while (step != Step::DONE) {
@@ -1241,49 +1207,540 @@ void RecoverProfile(screen::View &view, const std::vector<live_services::Service
     }
 }
 
-// A on the highlighted action, while the highlighted service, the active one and the selection allow it.
+// A on the highlighted action, while the highlighted service and the active one allow it.
 void PressProfileAction(screen::View &view, const std::vector<live_services::Service> &services, live_profiles::Action action)
 {
-    const live_profiles::Profile *selected = FindSelectedProfile(view, services);
     int active = screen::FindActiveLiveService(view.address);
-    if (!live_profiles::GetActionState(action, services, view.liveSelected, active, selected != nullptr).enabled)
+    if (!live_profiles::GetActionState(action, services, view.liveSelected, active).enabled)
         return;
-    switch (action) {
-    case live_profiles::Action::ADD:
+    if (action == live_profiles::Action::ADD)
         AddProfile(view, services);
+    else if (action == live_profiles::Action::RECOVER)
+        RecoverProfile(view, services);
+}
+
+// --- The profile dialog (live_friends.hpp)
+
+// The controller port the dialog signs its profile in on.
+constexpr int FRIENDS_PORT = 0;
+static_assert(live_friends::MOST_FRIENDS == xodk::live::MAX_FRIENDS);
+
+// The dialog's sign-in and what it has asked of Live. One sign-in exists at a time, and only while the dialog is
+// open: every way out of the dialog ends it (EndFriendsSession), so ADD, RECOVER and a service switch never meet one.
+struct FriendsSession {
+    bool held = false;      // Live holds the dialog's sign-in, or the memory a refused one took
+    uint64_t user = 0;      // the dialog's profile
+    std::string gamertag;   // and its gamertag, for the log
+    std::array<xodk::live::PasscodeInput, xodk::live::PASSCODE_INPUTS> passcode{};  // as entered, for a profile with one
+    uint64_t loadingSince = 0;  // Ticks when the list began to load
+    live_friends::Change change = live_friends::Change::NONE;  // the row's action that runs
+    bool requesting = false;    // a request by gamertag waits for the service's verdict
+    bool focusMoved = false;    // the D-pad was pressed: the highlight stays where the person put it
+    std::string noticeTitle;    // a failure Live reported during a step, which the dialog's loop shows as a notice
+    std::string noticeDetail;
+};
+
+FriendsSession friendsSession;
+
+// The friends the highlight moves along: the list while it is shown.
+std::span<const live_friends::Entry> ListDialogFriends(const screen::ProfileDialog &dialog)
+{
+    size_t count = dialog.phase == live_friends::Phase::READY ? dialog.friendCount : 0;
+    return std::span<const live_friends::Entry>(dialog.friends.data(), count);
+}
+
+bool HasPaneButton(const screen::ProfileDialog &dialog)
+{
+    return live_friends::GetPaneButton(dialog.phase) != nullptr;
+}
+
+// Sets what the friends pane shows: the phase, its line (the phase's own when none is given) and the line under it.
+void SetPhase(screen::ProfileDialog &dialog, live_friends::Phase phase, std::string_view line = {}, std::string_view detail = {})
+{
+    dialog.phase = phase;
+    dialog.line.assign(line.empty() ? std::string_view(live_friends::GetPhaseLine(phase)) : line);
+    dialog.detail.assign(detail);
+    dialog.focus = live_friends::ClampFocus(dialog.focus, ListDialogFriends(dialog), HasPaneButton(dialog));
+}
+
+// Reads the signed-in profile's friends into the dialog, in Live's order, and keeps the highlight on the user it was
+// on. The buffers are kept: a list that changes allocates nothing.
+void ReadFriends(screen::ProfileDialog &dialog)
+{
+    static std::array<xodk::live::Friend, xodk::live::MAX_FRIENDS> friends;
+    bool onRow = dialog.focus.area == live_friends::Area::ROW && static_cast<size_t>(dialog.focus.row) < dialog.friendCount;
+    uint64_t focused = onRow ? dialog.friends[static_cast<size_t>(dialog.focus.row)].id : 0;
+    size_t count = xodk::live::GetFriends(FRIENDS_PORT, friends);
+    for (size_t index = 0; index < count; index++) {
+        live_friends::Entry &entry = dialog.friends[index];
+        entry.id = friends[index].id;
+        entry.gamertag = friends[index].gamertag;
+        entry.online = friends[index].online;
+        entry.requestSent = friends[index].requestSent;
+        entry.requestReceived = friends[index].requestReceived;
+        entry.titleId = friends[index].titleId;
+        // A title the dialog has named before shows its name at once; a new one is named in the frames that follow.
+        entry.titleName = live_friends::IsInTitle(entry) ? live_friends::FindTitleName(dialog.titleNames, entry.titleId) : -1;
+    }
+    dialog.friendCount = count;
+    dialog.focus = live_friends::KeepFocus(dialog.focus, focused, ListDialogFriends(dialog), HasPaneButton(dialog));
+}
+
+// Names the titles the listed friends are in that the dialog has not named yet, in capitals as a row shows them
+// (live_friends::ChooseTitleName): from the title folders' scanned titles, which reads nothing, else from the saved
+// data the console holds of the title, which reads one small file or two; after such a read the rest waits for the
+// next frame, so a list of friends in many titles never holds a frame for more than one lookup.
+void NamePendingTitles(screen::View &view)
+{
+    screen::ProfileDialog &dialog = view.profileDialog;
+    static std::string capitals;
+    for (size_t index = 0; index < dialog.friendCount; index++) {
+        live_friends::Entry &entry = dialog.friends[index];
+        if (!live_friends::IsInTitle(entry) || entry.titleName >= 0)
+            continue;
+        bool readDisk = false;
+        int place = live_friends::FindTitleName(dialog.titleNames, entry.titleId);
+        if (place < 0) {
+            std::string_view scanned = titles::FindTitleName(view.titleList, entry.titleId);
+            std::string saved;
+            if (scanned.empty()) {
+                readDisk = true;
+                if (!xodk::console::saves::ReadTitleName(entry.titleId, &saved))
+                    saved.clear();
+            }
+            const std::string name = live_friends::ChooseTitleName(entry.titleId, scanned, saved, xodk::title::GetTitleId());
+            std::string_view shown = ui::UpperCase(name, capitals);
+            place = live_friends::AddTitleName(dialog.titleNames, entry.titleId, shown);
+            if (place < 0) {
+                // The names are full of titles friends have left: they start over, and the listed ones are named again.
+                dialog.titleNames.count = 0;
+                for (size_t other = 0; other < dialog.friendCount; other++)
+                    dialog.friends[other].titleName = -1;
+                place = live_friends::AddTitleName(dialog.titleNames, entry.titleId, shown);
+            }
+        }
+        entry.titleName = place;
+        if (readDisk)
+            return;
+    }
+}
+
+// Ends the dialog's sign-in: the list is no longer watched (Live writes it to the hard disk as it signs out), the
+// service is told, and Live's memory is freed, as after ADD's and RECOVER's requests. The requests under way end
+// with it. Nothing to do without a sign-in.
+void EndFriendsSession(screen::ProfileDialog &dialog)
+{
+    if (!friendsSession.held)
+        return;
+    xodk::live::StopWatchingFriends(FRIENDS_PORT);
+    xodk::live::SignOut();
+    xodk::live::Shutdown();
+    friendsSession.held = false;
+    friendsSession.change = live_friends::Change::NONE;
+    friendsSession.requesting = false;
+    dialog.status = "";
+    dialog.friendCount = 0;
+}
+
+// The pane after a sign-in that failed or ended: the step and why, on the screen and in the log, with the sign-in
+// ended.
+void FailFriendsSession(screen::ProfileDialog &dialog, const char *step, xodk::live::Result result)
+{
+    // The service's code is gone with Live's memory: it is taken first.
+    const std::string reason =
+        live_friends::DescribeFailure(live_friends::Change::NONE, result, xodk::live::GetServiceCode(), xodk::live::DescribeResult(result));
+    Log(LogKind::FAILURE, "Xbox Live profile %s: %s: %s", friendsSession.gamertag.c_str(), step, reason.c_str());
+    EndFriendsSession(dialog);
+    SetPhase(dialog, live_friends::Phase::FAILED, step, reason);
+}
+
+// Starts signing the dialog's profile in, with the pass code as entered when it has one. Friends run on presence,
+// which every sign-in has: no other service is asked for.
+void StartFriendsSignIn(screen::ProfileDialog &dialog)
+{
+    xodk::live::SignInOptions options;
+    options.players[FRIENDS_PORT].user = friendsSession.user;
+    options.players[FRIENDS_PORT].passcode = friendsSession.passcode;
+    options.matchmaking = false;
+    xodk::live::Result started = xodk::live::StartSignIn(options);
+    // A start that was refused may have taken Live's memory: the failure frees it as it ends the session.
+    friendsSession.held = true;
+    if (started != xodk::live::Result::SUCCESS) {
+        FailFriendsSession(dialog, live_friends::SIGN_IN_FAILED, started);
+        return;
+    }
+    Log(LogKind::INFO, "Xbox Live profile %s: signing in for its friends list", friendsSession.gamertag.c_str());
+    SetPhase(dialog, live_friends::Phase::SIGNING_IN);
+}
+
+// The friends pane as the dialog opens, and as its button tries again after a failure: why it cannot be used, the
+// pass code's button, or the sign-in.
+void OpenFriendsPane(screen::View &view, const std::vector<live_services::Service> &services, const live_profiles::Profile &profile)
+{
+    screen::ProfileDialog &dialog = view.profileDialog;
+    int active = screen::FindActiveLiveService(view.address);
+    const live_friends::Availability availability =
+        live_friends::GetAvailability(services, view.liveSelected, active, profile.verified, screen::GetLiveAvailability());
+    live_friends::Phase phase = live_friends::GetOpeningPhase(availability.enabled, profile.requiresPasscode);
+    if (phase == live_friends::Phase::SIGNING_IN)
+        StartFriendsSignIn(dialog);
+    else
+        SetPhase(dialog, phase, availability.reason);
+}
+
+// A change or a request by gamertag that failed, at its start or at its end: a notice for the dialog's loop, and a
+// line of the log.
+void ReportFriendsFailure(live_friends::Change change, xodk::live::Result result)
+{
+    friendsSession.noticeTitle = live_friends::GetFailureTitle(change);
+    friendsSession.noticeDetail = live_friends::DescribeFailure(change, result, xodk::live::GetServiceCode(), xodk::live::DescribeResult(result));
+    Log(LogKind::FAILURE, "Xbox Live profile %s: friends: %s: %s", friendsSession.gamertag.c_str(), friendsSession.noticeTitle.c_str(),
+        friendsSession.noticeDetail.c_str());
+}
+
+// The end of the change that ran, or of the request by gamertag: the status line follows, and a failure is reported.
+void EndFriendsChange(screen::ProfileDialog &dialog, live_friends::Change change, xodk::live::Result result)
+{
+    if (change == live_friends::Change::REQUEST)
+        friendsSession.requesting = false;
+    else
+        friendsSession.change = live_friends::Change::NONE;
+    dialog.status = live_friends::GetStatusLine(friendsSession.requesting, friendsSession.change);
+    if (result != xodk::live::Result::SUCCESS)
+        ReportFriendsFailure(change, result);
+}
+
+void StepProfileDialog(screen::View &view)
+{
+    using live_friends::Command;
+    using live_friends::Phase;
+    screen::ProfileDialog &dialog = view.profileDialog;
+    if (!dialog.open || !friendsSession.held)
+        return;
+    // A network that went down ends the sign-in at once: the pane then says what the tab says.
+    if (live_profiles::Availability network = screen::GetLiveAvailability(); !network.enabled) {
+        EndFriendsSession(dialog);
+        SetPhase(dialog, Phase::UNAVAILABLE, network.reason);
+        return;
+    }
+    live_friends::SessionFacts facts;
+    facts.signIn = xodk::live::Update();
+    xodk::live::Event event;
+    while (xodk::live::NextEvent(&event)) {
+        if (event.kind == xodk::live::EventKind::FRIENDS_CHANGED)
+            facts.listChanged = true;
+        else if (event.kind == xodk::live::EventKind::FRIENDS_REQUEST_DONE)
+            EndFriendsChange(dialog, friendsSession.change, event.result);
+        else if (event.kind == xodk::live::EventKind::GAMERTAG_REQUEST_DONE)
+            EndFriendsChange(dialog, live_friends::Change::REQUEST, event.result);
+    }
+    facts.loadingMilliseconds = Ticks() - friendsSession.loadingSince;
+    bool wasLoading = dialog.phase == Phase::LOADING;
+    live_friends::Step step = live_friends::GetNextStep(dialog.phase, facts);
+    switch (step.command) {
+    case Command::NONE:
         break;
-    case live_profiles::Action::RECOVER:
-        RecoverProfile(view, services, selected);
+    case Command::WATCH: {
+        xodk::live::Result watching = xodk::live::WatchFriends(FRIENDS_PORT);
+        if (watching != xodk::live::Result::SUCCESS) {
+            FailFriendsSession(dialog, live_friends::FRIENDS_NOT_LOADED, watching);
+            break;
+        }
+        friendsSession.loadingSince = Ticks();
+        SetPhase(dialog, step.phase);
         break;
-    case live_profiles::Action::DELETE_PROFILE:
-        DeleteProfile(view, *selected);
+    }
+    case Command::READ_LIST:
+        if (wasLoading)
+            SetPhase(dialog, step.phase);
+        ReadFriends(dialog);
+        if (wasLoading) {
+            Log(LogKind::SUCCESS, "Xbox Live profile %s: signed in, %u in its friends list", friendsSession.gamertag.c_str(),
+                static_cast<unsigned>(dialog.friendCount));
+            // The highlight goes to the friends as they show, unless the person has moved it.
+            if (!friendsSession.focusMoved) {
+                dialog.focus.area = dialog.friendCount > 0 ? live_friends::Area::ROW : live_friends::Area::BUTTON;
+                dialog.focus = live_friends::ClampFocus(dialog.focus, ListDialogFriends(dialog), HasPaneButton(dialog));
+            }
+        }
+        break;
+    case Command::END_SESSION:
+        FailFriendsSession(dialog, dialog.phase == Phase::SIGNING_IN ? live_friends::SIGN_IN_FAILED : live_friends::SIGNED_OUT,
+                           xodk::live::GetSignInResult());
+        break;
+    }
+    if (dialog.phase == Phase::READY)
+        NamePendingTitles(view);
+}
+
+// A on a row's action: REMOVE asks first; the action is then started for the row's user, and a start Live refuses is
+// told at once. One change runs at a time: while one does, the status line says so and the press is not taken.
+void PressFriendRow(screen::View &view)
+{
+    using live_friends::RowAction;
+    screen::ProfileDialog &dialog = view.profileDialog;
+    if (dialog.phase != live_friends::Phase::READY || static_cast<size_t>(dialog.focus.row) >= dialog.friendCount
+        || friendsSession.change != live_friends::Change::NONE)
+        return;
+    // A copy: the list may change under the question.
+    const live_friends::Entry entry = dialog.friends[static_cast<size_t>(dialog.focus.row)];
+    live_friends::Row row = live_friends::DescribeRow(entry);
+    RowAction action = row.actions[static_cast<size_t>(std::clamp(dialog.focus.action, 0, row.actionCount - 1))];
+    const std::string gamertag = entry.gamertag.data();
+    if (action == RowAction::REMOVE && !Confirm(view, live_friends::FormatRemoveQuestion(gamertag)))
+        return;
+    // The sign-in may have ended under the question.
+    if (dialog.phase != live_friends::Phase::READY)
+        return;
+    xodk::live::Result started = xodk::live::Result::FAILED;
+    if (action == RowAction::ACCEPT)
+        started = xodk::live::AnswerFriendRequest(FRIENDS_PORT, entry.id, xodk::live::RequestAnswer::ACCEPT);
+    else if (action == RowAction::DECLINE)
+        started = xodk::live::AnswerFriendRequest(FRIENDS_PORT, entry.id, xodk::live::RequestAnswer::DECLINE);
+    else
+        started = xodk::live::RemoveFriend(FRIENDS_PORT, entry.id);
+    live_friends::Change change = live_friends::GetChange(action);
+    if (started != xodk::live::Result::SUCCESS) {
+        ReportFriendsFailure(change, started);
+        return;
+    }
+    Log(LogKind::INFO, "Xbox Live profile %s: friend %s: %s", friendsSession.gamertag.c_str(), gamertag.c_str(), live_friends::GetRowActionLabel(action));
+    friendsSession.change = change;
+    dialog.status = live_friends::GetStatusLine(friendsSession.requesting, friendsSession.change);
+    // An entry that was removed or declined leaves Live's list at once.
+    ReadFriends(dialog);
+}
+
+// ADD FRIEND: a gamertag typed on the keyboard, checked as CREATE PROFILE's page checks one, then the request by
+// gamertag, whose verdict comes through the list (up to a minute; the status line says it is under way).
+void AddFriend(screen::View &view)
+{
+    screen::ProfileDialog &dialog = view.profileDialog;
+    if (friendsSession.requesting)
+        return;
+    std::string gamertag;
+    if (!TypeText(view, TextPrompt{"GAMERTAG", ui::KeyboardLayout::TEXT, true, profile_creation::MOST_GAMERTAG_CHARACTERS}, gamertag))
+        return;
+    const std::string problem = profile_creation::GetFieldProblem(profile_creation::FieldKind::GAMERTAG, gamertag);
+    if (!problem.empty()) {
+        Notify(view, live_friends::GetFailureTitle(live_friends::Change::REQUEST), problem);
+        return;
+    }
+    // The sign-in may have ended under the keyboard.
+    if (dialog.phase != live_friends::Phase::READY)
+        return;
+    xodk::live::Result started = xodk::live::RequestFriendByGamertag(FRIENDS_PORT, gamertag);
+    if (started != xodk::live::Result::SUCCESS) {
+        ReportFriendsFailure(live_friends::Change::REQUEST, started);
+        return;
+    }
+    Log(LogKind::INFO, "Xbox Live profile %s: friend request to %s", friendsSession.gamertag.c_str(), gamertag.c_str());
+    friendsSession.requesting = true;
+    dialog.status = live_friends::GetStatusLine(friendsSession.requesting, friendsSession.change);
+}
+
+// The pass code's input a button is; none for a button that is no input.
+std::optional<xodk::live::PasscodeInput> FindPasscodeInput(Button button)
+{
+    using xodk::live::PasscodeInput;
+    switch (button) {
+    case Button::DPAD_UP:
+        return PasscodeInput::DPAD_UP;
+    case Button::DPAD_DOWN:
+        return PasscodeInput::DPAD_DOWN;
+    case Button::DPAD_LEFT:
+        return PasscodeInput::DPAD_LEFT;
+    case Button::DPAD_RIGHT:
+        return PasscodeInput::DPAD_RIGHT;
+    case Button::X:
+        return PasscodeInput::X;
+    case Button::Y:
+        return PasscodeInput::Y;
+    case Button::LEFT_TRIGGER:
+        return PasscodeInput::LEFT_TRIGGER;
+    case Button::RIGHT_TRIGGER:
+        return PasscodeInput::RIGHT_TRIGGER;
+    default:
+        return std::nullopt;
+    }
+}
+
+// ENTER PASS CODE: takes the four inputs from the pad (B leaves), checks them on the console (live::CheckPasscode;
+// the code never leaves it) and signs the profile in with them. Wrong ones are said, and the button asks again.
+void EnterPasscode(screen::View &view)
+{
+    screen::ProfileDialog &dialog = view.profileDialog;
+    SetPhase(dialog, live_friends::Phase::ENTERING_PASSCODE);
+    dialog.passcodeInputs = 0;
+    while (dialog.passcodeInputs < static_cast<int>(xodk::live::PASSCODE_INPUTS)) {
+        gamepad::ButtonEvent event;
+        while (dialog.passcodeInputs < static_cast<int>(xodk::live::PASSCODE_INPUTS) && gamepad::NextButtonEvent(&event)) {
+            if (!event.pressed || event.repeat)
+                continue;
+            if (event.button == Button::B) {
+                SetPhase(dialog, live_friends::Phase::NEEDS_PASSCODE);
+                return;
+            }
+            if (std::optional<xodk::live::PasscodeInput> input = FindPasscodeInput(event.button)) {
+                friendsSession.passcode[static_cast<size_t>(dialog.passcodeInputs)] = *input;
+                dialog.passcodeInputs++;
+            }
+        }
+        if (screen::IsOpen())
+            screen::Draw(view);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!xodk::live::CheckPasscode(friendsSession.user, friendsSession.passcode)) {
+        SetPhase(dialog, live_friends::Phase::NEEDS_PASSCODE, {}, live_friends::WRONG_PASSCODE);
+        return;
+    }
+    StartFriendsSignIn(dialog);
+}
+
+// DELETE: asks, ends the dialog's sign-in (Live refuses a delete while one stands), then removes the profile from the
+// console's hard disk with what the console keeps of it (xodk::live::DeleteStoredUser), and reads the list again.
+// False when the question was answered with no: nothing has changed.
+bool DeleteProfile(screen::View &view, const live_profiles::Profile &profile)
+{
+    const uint64_t user = profile.id;
+    const std::string gamertag = profile.gamertag;
+    if (!ConfirmWarning(view, live_profiles::FormatDeleteQuestion(gamertag), live_profiles::DELETE_DETAIL, ""))
+        return false;
+    EndFriendsSession(view.profileDialog);
+    xodk::live::Result deleted = xodk::live::DeleteStoredUser(user);
+    if (deleted == xodk::live::Result::SUCCESS) {
+        Log(LogKind::SUCCESS, "Xbox Live profile %s (%s) deleted", gamertag.c_str(), live_profiles::FormatUserId(user).c_str());
+    } else {
+        Log(LogKind::FAILURE, "Xbox Live profile %s not deleted: %s", gamertag.c_str(), xodk::live::DescribeResult(deleted));
+        Notify(view, "Not deleted", deleted == xodk::live::Result::BUSY ? "Sign-in under way" : xodk::live::DescribeResult(deleted));
+    }
+    LoadProfiles(view);
+    return true;
+}
+
+// The direction a D-pad button is; none for the other buttons.
+std::optional<live_profiles::Direction> FindDirection(Button button)
+{
+    switch (button) {
+    case Button::DPAD_UP:
+        return live_profiles::Direction::UP;
+    case Button::DPAD_DOWN:
+        return live_profiles::Direction::DOWN;
+    case Button::DPAD_LEFT:
+        return live_profiles::Direction::LEFT;
+    case Button::DPAD_RIGHT:
+        return live_profiles::Direction::RIGHT;
+    default:
+        return std::nullopt;
+    }
+}
+
+// A press in the dialog: B closes it; the D-pad moves the highlight (live_friends::MoveFocus); A presses what is
+// highlighted: DELETE while it is enabled, a row's action, or the friends pane's button.
+void PressOnProfileDialog(screen::View &view, const std::vector<live_services::Service> &services, const live_profiles::Profile &profile, Button button)
+{
+    using live_friends::Phase;
+    screen::ProfileDialog &dialog = view.profileDialog;
+    if (button == Button::B) {
+        dialog.open = false;
+        return;
+    }
+    if (std::optional<live_profiles::Direction> direction = FindDirection(button)) {
+        friendsSession.focusMoved = true;
+        live_friends::MoveFocus(dialog.focus, *direction, ListDialogFriends(dialog), HasPaneButton(dialog));
+        return;
+    }
+    if (button != Button::A)
+        return;
+    switch (dialog.focus.area) {
+    case live_friends::Area::PROFILE:
+        if (dialog.deleteState.enabled && DeleteProfile(view, profile))
+            dialog.open = false;
+        break;
+    case live_friends::Area::ROW:
+        PressFriendRow(view);
+        break;
+    case live_friends::Area::BUTTON:
+        if (dialog.phase == Phase::READY)
+            AddFriend(view);
+        else if (dialog.phase == Phase::NEEDS_PASSCODE)
+            EnterPasscode(view);
+        else if (dialog.phase == Phase::FAILED)
+            OpenFriendsPane(view, services, profile);
         break;
     }
 }
 
+// A on a profile's row: the profile dialog over the screen, until B closes it, its profile is deleted or the PC asks
+// for a launch. For a profile of the active service the dialog signs the profile in and shows its friends, stepping
+// Live each frame; it signs out as it closes, whatever closes it.
+void ShowProfileDialog(screen::View &view, const std::vector<live_services::Service> &services, const live_profiles::Profile &chosen)
+{
+    // A copy: the profiles are read again after a delete.
+    const live_profiles::Profile profile = chosen;
+    screen::ProfileDialog &dialog = view.profileDialog;
+    live_friends::FillPattern(ui::Translate(live_friends::HEADING_PATTERN), profile.gamertag, dialog.heading);
+    dialog.facts = live_profiles::ListProfileFacts(profile, services);
+    dialog.deleteState = live_profiles::GetActionState(live_profiles::Action::DELETE_PROFILE, services, view.liveSelected,
+                                                       screen::FindActiveLiveService(view.address));
+    dialog.focus = live_friends::Focus{};
+    dialog.friendCount = 0;
+    dialog.titleNames.count = 0;
+    dialog.status = "";
+    dialog.open = true;
+    friendsSession = FriendsSession{};
+    friendsSession.user = profile.id;
+    friendsSession.gamertag = profile.gamertag;
+    OpenFriendsPane(view, services, profile);
+    while (dialog.open) {
+        gamepad::ButtonEvent event;
+        while (dialog.open && gamepad::NextButtonEvent(&event)) {
+            // Held up and down repeat along the friends; nothing else does.
+            bool repeats = event.button == Button::DPAD_UP || event.button == Button::DPAD_DOWN;
+            if (event.pressed && (!event.repeat || repeats))
+                PressOnProfileDialog(view, services, profile, event.button);
+        }
+        if (!dialog.open)
+            break;
+        // A launch the PC asks for (a deploy's) is not kept waiting: the dialog closes for it.
+        if (std::optional<Request> request = TakeRequest()) {
+            EndFriendsSession(dialog);
+            dialog.open = false;
+            CarryOut(view, *request);
+            return;
+        }
+        StepProfileDialog(view);
+        if (!friendsSession.noticeTitle.empty()) {
+            const std::string title = std::move(friendsSession.noticeTitle);
+            const std::string detail = std::move(friendsSession.noticeDetail);
+            friendsSession.noticeTitle.clear();
+            friendsSession.noticeDetail.clear();
+            Notify(view, title, detail);
+        }
+        if (screen::IsOpen())
+            screen::Draw(view);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EndFriendsSession(dialog);
+    dialog.open = false;
+}
+
 // The profiles panel: the D-pad moves along the list and the actions, and left out of them to the services; on a
-// profile's row A selects it for the actions and Y opens its details; on the actions A presses the highlighted one.
+// profile's row A opens the profile dialog; on the actions A presses the highlighted one.
 void PressOnProfiles(screen::View &view, const std::vector<live_services::Service> &services, Button button)
 {
     const std::vector<int> shown = ListShownProfiles(view, services);
     int count = static_cast<int>(shown.size());
     view.liveProfile = live_profiles::ClampSelection(view.liveProfile, count);
     bool leaves = false;
-    if (button == Button::DPAD_UP) {
-        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::UP, count);
-    } else if (button == Button::DPAD_DOWN) {
-        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::DOWN, count);
-    } else if (button == Button::DPAD_LEFT) {
-        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::LEFT, count);
-    } else if (button == Button::DPAD_RIGHT) {
-        leaves = live_profiles::MoveSelection(view.liveProfile, live_profiles::Direction::RIGHT, count);
-    } else if (view.liveProfile.onActions) {
-        if (button == Button::A)
-            PressProfileAction(view, services, static_cast<live_profiles::Action>(view.liveProfile.action));
+    if (std::optional<live_profiles::Direction> direction = FindDirection(button)) {
+        leaves = live_profiles::MoveSelection(view.liveProfile, *direction, count);
+    } else if (button == Button::A && view.liveProfile.onActions) {
+        PressProfileAction(view, services, static_cast<live_profiles::Action>(view.liveProfile.action));
     } else if (button == Button::A) {
-        view.liveSelectedUser = view.profiles[static_cast<size_t>(shown[static_cast<size_t>(view.liveProfile.profile)])].id;
-    } else if (button == Button::Y) {
-        ShowProfileDetails(view, view.profiles[static_cast<size_t>(shown[static_cast<size_t>(view.liveProfile.profile)])]);
+        ShowProfileDialog(view, services, view.profiles[static_cast<size_t>(shown[static_cast<size_t>(view.liveProfile.profile)])]);
     }
     if (leaves)
         view.livePane = live_profiles::Pane::SERVICE;
@@ -1326,10 +1783,9 @@ void PressOnLive(screen::View &view, Button button)
     else if (button == Button::DPAD_DOWN)
         row = std::min(last, row + 1);
     if (row != view.liveSelected) {
-        // Another service's list: its highlight starts at the top, and no profile of it is selected.
+        // Another service's list: its highlight starts at the top.
         view.liveSelected = row;
         view.liveProfile = live_profiles::Selection{};
-        view.liveSelectedUser = 0;
     } else if (button == Button::DPAD_RIGHT) {
         view.livePane = live_profiles::Pane::PROFILES;
         view.liveProfile = live_profiles::EnterSelection(static_cast<int>(ListShownProfiles(view, services).size()));

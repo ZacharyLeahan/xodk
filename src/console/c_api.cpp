@@ -357,6 +357,16 @@ extern "C" xodk_console_save_result xodk_console_delete_save(const char *name)
     return static_cast<xodk_console_save_result>(saves::DeleteSave(name));
 }
 
+extern "C" bool xodk_console_read_title_name(uint32_t title_id, char *name, size_t size)
+{
+    std::string read;
+    if (!saves::ReadTitleName(title_id, &read) || read.size() + 1 > size)
+        return false;
+    std::copy(read.begin(), read.end(), name);
+    name[read.size()] = '\0';
+    return true;
+}
+
 // The system software.
 
 extern "C" xodk_console_kernel_version xodk_console_get_kernel_version(void)

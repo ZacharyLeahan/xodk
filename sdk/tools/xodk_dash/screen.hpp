@@ -9,13 +9,14 @@
 // Under the logo, a panel with the console's address (FTP) and the debugger's (DEBUGGER); under it six tabs, each with
 // the rest of the screen to itself: TITLES (each title folder's titles), XBOX LIVE (two panels: the Xbox Live service the
 // console signs in to, chosen by its DNS servers, and the stored Xbox Live profiles of the highlighted service with
-// their details and actions), IP ADDRESS (the console's network settings and
+// their actions; a profile opens in a dialog with its facts and its friends), IP ADDRESS (the console's network settings and
 // the debugger's address, typed on the on-screen keyboard), EXTENSIONS (OXOS's kernel extensions and their states, each
 // turned on or off with its radio buttons), ACTIVITY LOG and EXIT (dashboard, reboot, power off); the console card with
 // its lamps beside them all, and the dash's version under the tabs' box.
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -26,6 +27,7 @@
 #include <xodk/ui/ui.hpp>
 #include "address_settings.hpp"
 #include "extensions.hpp"
+#include "live_friends.hpp"
 #include "live_profiles.hpp"
 #include "live_services.hpp"
 #include "titles.hpp"
@@ -108,6 +110,24 @@ struct FormPage {
     bool lineIsHint = false;                    // the line is such a hint: drawn dim, not as a warning
 };
 
+// The XBOX LIVE tab's profile dialog over the screen (live_friends.hpp): a profile's facts and DELETE at the left,
+// its friends at the right. The texts are made as the dialog opens and as its state changes, never in a frame.
+struct ProfileDialog {
+    bool open = false;
+    std::string heading;                     // the dialog's heading: "GAMERTAG: " and the gamertag as stored
+    std::vector<live_profiles::Fact> facts;  // the left pane's lines
+    live_profiles::ActionState deleteState;  // whether DELETE can be pressed, and why not
+    live_friends::Phase phase = live_friends::Phase::UNAVAILABLE;  // what the right pane shows
+    std::string line;                        // the right pane's line while it lists nothing: why, or what it waits for
+    std::string detail;                      // under that line: a failure's reason
+    const char *status = "";                 // over the pane's button: a request that runs ("SENDING REQUEST...")
+    std::array<live_friends::Entry, live_friends::MOST_FRIENDS> friends{};  // the list, in Live's order
+    size_t friendCount = 0;
+    live_friends::TitleNames titleNames;     // the titles the friends were seen in, named once for the dialog's life
+    live_friends::Focus focus;               // the highlight
+    int passcodeInputs = 0;                  // the pass code's inputs taken so far, while it is entered
+};
+
 // One direction's transfers as the screen shows them.
 struct TransferView {
     int running;            // 0: nothing moves this way
@@ -131,7 +151,6 @@ struct View {
     live_profiles::Pane livePane = live_profiles::Pane::SERVICE;  // the XBOX LIVE tab's panel that has the focus
     int liveSelected = 0;                          // the highlighted row of the services panel, whose profiles are listed
     live_profiles::Selection liveProfile;          // the profiles panel's highlight: a row of the list, or an action under it
-    uint64_t liveSelectedUser = 0;                 // the profile selected with A for the actions (its user id), 0 for none
     std::vector<live_profiles::Profile> profiles;  // the console's stored users, read as the tab opens and after a delete
     uint32_t profilesRevision = 0;                 // counts the readings of profiles: their rows' text is made again after one
     size_t logScroll = 0;  // log lines scrolled back from the newest
@@ -153,6 +172,7 @@ struct View {
     bool questionCancellable = false; // a wait that B cancels
     TextEntry entry;                // a text typed on the modal keyboard over the tab (a new profile's gamertag)
     FormPage page;                  // a page of fields under that keyboard (ADD's and RECOVER's)
+    ProfileDialog profileDialog;    // a profile's facts and friends over the screen, under the keyboard and the questions
     std::string deleteRefusal;      // why it cannot be deleted (the dash runs from it), empty when it can
     bool launching = false;
     std::string message;   // what is starting, while launching

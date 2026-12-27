@@ -153,6 +153,15 @@ extern "C" bool xodk_title_read_title_name(const char *xbe_path, char *name, siz
     return true;
 }
 
+extern "C" bool xodk_title_read_title_id(const char *xbe_path, uint32_t *title_id)
+{
+    title::XbeTitle read;
+    if (!title::ReadXbeTitle(xbe_path, &read))
+        return false;
+    *title_id = read.id;
+    return true;
+}
+
 extern "C" void xodk_title_quick_reboot(void)
 {
     title::QuickReboot();

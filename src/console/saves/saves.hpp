@@ -9,7 +9,8 @@
 //             SaveMeta.xbx                "Name=<the save's name>", what the dashboard shows for the save
 //             ...                         the title's own files
 //
-// The .xbx files are UTF-16 text with a byte order mark, one "key=value" line each. SDL's SDL_GetPrefPath and
+// The .xbx files are UTF-16 text with a byte order mark, one "key=value" line each. Any title's name is read from its
+// TitleMeta.xbx by its ID (ReadTitleName), for a dashboard that names the titles other consoles' users are in. SDL's SDL_GetPrefPath and
 // SDL_OpenUserStorage give the save named by their application argument. The C API is <xodk/console/saves.h>.
 //
 //     std::string folder;
@@ -20,14 +21,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace xodk::console::saves {
 
-// The folder every title's saves are in.
+// The folder every title's saves are in, and the one with the data titles keep for themselves.
 inline constexpr const char *USER_DATA_FOLDER = "E:\\UDATA\\";
+inline constexpr const char *TITLE_DATA_FOLDER = "E:\\TDATA\\";
 
 // The longest name a save folder can have on FATX; longer save names are shortened for the folder (not in SaveMeta.xbx).
 inline constexpr size_t SAVE_FOLDER_CHARACTERS = 42;
@@ -65,5 +68,22 @@ struct Save {
 // NOT_FOUND when the title has no such save, WRITE_FAILED when something in it could not be removed (what was removed
 // stays removed).
 [[nodiscard]] SaveResult DeleteSave(std::string_view name);
+
+// --- Any title's name
+
+// The title's name in the bytes of a TitleMeta.xbx, as UTF-8: UTF-16 text, little-endian, with or without a byte
+// order mark, in lines that end with CR, LF or both. A file can name the title once, or once per language in
+// sections ("[default]", "[EN]", ...): the name is the "TitleName=" line of the section [default], else the first one
+// before any section, else the first one in the file. Keys and section names are compared without regard to case. A
+// name longer than title::TITLE_NAME_CHARACTERS UTF-16 units (what an XBE's certificate holds) is cut there; an
+// unpaired surrogate becomes U+FFFD. False, with name left as it is, when the file has no such line or its name is
+// empty.
+[[nodiscard]] bool ParseTitleName(std::span<const std::byte> file, std::string *name);
+
+// The name of the title with an ID, from the saved data this console holds of it: the TitleMeta.xbx in its folder
+// under E:\UDATA, else the one under E:\TDATA. A title that has kept data on the console has one; a title that never
+// ran here has none (false, with name left as it is). Reads at most 8 KB of one or two files: not a call for each
+// frame.
+[[nodiscard]] bool ReadTitleName(uint32_t titleId, std::string *name);
 
 }  // namespace xodk::console::saves

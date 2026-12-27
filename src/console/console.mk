@@ -11,6 +11,7 @@ CONSOLE_SOURCES := \
     src/console/memory_units/memory_units.cpp \
     src/console/memory_units/fatx_volume.cpp \
     src/console/saves/saves.cpp \
+    src/console/saves/title_names.cpp \
     src/console/settings/settings.cpp \
     src/console/front_panel/led.cpp \
     src/console/system/kernel_version.cpp \

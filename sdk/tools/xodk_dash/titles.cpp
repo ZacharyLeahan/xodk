@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The title list on the console (titles.hpp): the disk read through XODK's storage, each XBE named from its certificate
-// (xodk::title::ReadTitleName), and the list the FTP server answers SITE TITLES from.
+// and given its title ID (xodk::title::ReadXbeTitle), and the list the FTP server answers SITE TITLES from.
 
 #include "titles.hpp"
 
@@ -40,13 +40,16 @@ bool ListConsoleFolder(const std::string &folder, std::vector<FolderEntry> *entr
     return true;
 }
 
-std::string ReadCertificateName(const std::string &xbe)
+Certificate ReadCertificate(const std::string &xbe)
 {
-    return xodk::title::ReadTitleName(xbe.c_str());
+    xodk::title::XbeTitle title;
+    if (!xodk::title::ReadXbeTitle(xbe.c_str(), &title))
+        return Certificate{};
+    return Certificate{title.name, title.id};
 }
 
 // The console's disk, as the list reads it.
-const Disk CONSOLE_DISK{ListConsoleFolder, ReadCertificateName, MeasureFolder};
+const Disk CONSOLE_DISK{ListConsoleFolder, ReadCertificate, MeasureFolder};
 
 std::mutex publishedLock;
 TitleList published;

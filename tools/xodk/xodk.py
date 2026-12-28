@@ -10521,6 +10521,21 @@ def qmp_commands(address, commands, timeout=30):
     return [answer.get("return", "") for answer in qmp_execute(address, requests, timeout)]
 
 
+def forward_xemu_ports(address, forwards, timeout=30):
+    """Forwards PC ports into xemu's network through QMP; returns the first one refused with xemu's answer, else None.
+    xemu attaches its network after its QMP server listens: until then every forward is refused for the unknown device."""
+    deadline = time.monotonic() + timeout
+    for forward in forwards:
+        while True:
+            answer = qmp_commands(address, [f"hostfwd_add {XEMU_NETWORK_DEVICE} {forward}"])[0].strip()
+            if "unrecognized netdev id" not in answer or time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+        if answer:
+            return f"{forward}: {answer}"
+    return None
+
+
 def running_pid(pid_file):
     """The PID in pid_file when it is a running xemu (or an xemu folder's pad server), else None."""
     try:
@@ -10938,12 +10953,11 @@ def xemu_start(arguments):
                         f"udp::{arguments.launcher_discovery_port}-{XEMU_FIRST_DHCP_ADDRESS}:{DISCOVERY_PORT}",
                         f"udp::{arguments.debugger_discovery_port}-{XEMU_DEBUGGER_ADDRESS}:{DISCOVERY_PORT}"]
             try:
-                answers = qmp_commands(qmp, [f"hostfwd_add {XEMU_NETWORK_DEVICE} {forward}" for forward in forwards])
+                refused = forward_xemu_ports(qmp, forwards)
             except (OSError, ValueError) as error:
                 fail(f"xemu did not start: its QMP server does not answer ({error or 'timed out'}); see {run / 'xemu.log'}")
-            for forward, answer in zip(forwards, answers):
-                if answer.strip():
-                    fail(f"xemu could not forward {forward}: {answer.strip()}")
+            if refused:
+                fail(f"xemu could not forward {refused}")
     except BaseException:
         process.kill()
         pid_file.unlink(missing_ok=True)

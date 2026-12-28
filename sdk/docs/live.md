@@ -5,17 +5,17 @@ that speaks the Xbox Live protocols, and tells a title what happened. `<xodk/liv
 `<xodk/live/sessions.h>`) puts consoles together: a host advertises a session, other consoles find it, and the title's
 ordinary sockets then carry its data between them, encrypted. `<xodk/live/friends.hpp>` (C: `<xodk/live/friends.h>`)
 has a user's friends, requests, invitations and muted users, `<xodk/live/statistics.hpp>` (C:
-`<xodk/live/statistics.h>`) the leaderboards, and `<xodk/live/profiles.hpp>` and `<xodk/live/registration.hpp>` (C:
-`<xodk/live/profiles.h>`, `<xodk/live/registration.h>`) a dashboard's profile requests and a service's registration
-interface. There is one sign-in at a time, stepped by `live::Update()` once a
-frame. No function waits for the service, and none calls back into the title. The rules a coding agent follows when it
-writes a Live title are in [`agents/live.md`](../agents/live.md).
+`<xodk/live/statistics.h>`) the leaderboards. `<xodk/live/profiles.hpp>` and `<xodk/live/registration.hpp>` (C:
+`<xodk/live/profiles.h>`, `<xodk/live/registration.h>`) are for a dashboard: they create and recover profiles and
+register the console with a service ([For a dashboard](#for-a-dashboard)). There is one sign-in at a time, stepped by
+`live::Update()` once a frame. No function waits for the service, and none calls back into the title. The rules a
+coding agent follows when it writes a Live title are in [`agents/live.md`](../agents/live.md).
 
 ## What works today
 
 | Works | Not yet available |
 |---|---|
-| listing the accounts on the hard disk, checking a pass code | accounts on memory units |
+| listing the accounts on the hard disk with each one's service, checking a pass code | accounts on memory units |
 | signing in up to four users by controller port, guests included | changing the users without a new sign-in |
 | the sign-in's state and result, polled or as events | a friend request with a text or an attachment |
 | each signed-in user: gamertag, guest number, voice and purchase rights, a waiting message, an account that needs attention | the state of users who are not friends |
@@ -31,6 +31,7 @@ writes a Live title are in [`agents/live.md`](../agents/live.md).
 | invitations to a session: sent, taken back, answered; the invitation to this title that was accepted in another one | |
 | notifications of a waiting request or invitation; the mute list | |
 | leaderboards: users' values written and read, a board's pages by rank or from a user's entry, an entry reset | |
+| for a dashboard: profiles created, recovered and deleted, the console's account for each service, console registration | |
 | a log on the debug output, and counters with the last key exchange's outcome | |
 
 ## Which service
@@ -53,105 +54,17 @@ own gateway from there on.
   asks no DNS server. A console whose DNS setting moved to another service therefore keeps signing in to the old
   one, as long as its gateway answers, until the ticket has aged or the title has another version: a build for
   another service gets its own `XODK_TITLE_VERSION`. A gateway from a kept ticket that does not answer costs one
-  round of repeats; Live then fetches new tickets, through DNS, and tries once more.
-- `live::ClearKeptMachineAccounts()` removes the machine accounts kept for each service (see `Diagnostics`,
-  `machineAccountRestored`).
+  round of repeats; Live then fetches new tickets, through DNS, and tries once more. When a sign-in fails, the kept
+  tickets the service refused or its gateway ignored are deleted, so that the next one starts from new tickets.
 - `live::ClearKeptTickets()` clears every kept ticket (all users, all titles), so the next sign-in asks the DNS
   servers; the users' sign-in times, friends and mute lists stay. It needs no sign-in and answers `BUSY` while one is
   under way. XODK Dash calls it when its XBOX LIVE or IP ADDRESS tab applies other DNS servers.
-- `live::GetConsoleAccount(&account)` reads the name and domain of the machine account the console stores
-  (`SN.` and the serial number, and the issuing service's domain), without a sign-in: `NO_ACCOUNT` for none, `FAILED`
-  when the disk cannot be read.
-- `live::StartConsoleAccountRequest()` makes the console's stored machine account the active service's with no
-  user: the console presents the account to the service's authentication server and ends there (one datagram when
-  the account is right; no service ticket, no gateway). When the service does not accept it, kept accounts are tried
-  and a new one is asked for, as in a sign-in. It ends with `CONSOLE_ACCOUNT_REQUEST_DONE` and
-  `GetConsoleAccountRequestResult()`: `SUCCESS`, `CONSOLE_NOT_REGISTERED`, `NO_CONSOLE_CREDENTIALS`,
-  `SERVICE_UNREACHABLE` or `CANCELLED` (`CancelConsoleAccountRequest()`); `Diagnostics::machineAccountCreated` and
-  `machineAccountRecoveryTried` say whether the account was right already. `BUSY` beside a sign-in or a profile
-  request, which answer `BUSY` while it runs.
-- `live::StoreConsoleAccount(account)` writes a machine account a service gave the console by other means (its id,
-  name, domain, realm and key) into the console's store, the displaced record kept; `StartConsoleAccountRequest`
-  then proves it.
-- `live::UseConsoleAccount(domain)` puts the machine account kept for a service's domain into the console's store,
-  without a sign-in, for a dashboard that switches the console's service: the title started next presents it.
-  `NO_ACCOUNT` when none is kept for the domain (nothing changes), `BUSY` during a sign-in.
-- A dashboard's profile screen reads `live::GetStoredUserDetails(user, &details)` (domain, realm, account slot, the
-  time of the last sign-in on this console; never the account's key) and removes a user from the console with
-  `live::DeleteStoredUser(user)`: the user's account slots are written over and freed, its sign-in time, friends list
-  and mute list and every kept ticket are cleared, and the account lives on at its service. It answers `BUSY` while
-  a sign-in is under way or stands, and `NO_ACCOUNT` for a user that is not stored.
-- Accounts are made by a dashboard that can sign up with the service. `<xodk/live/profiles.hpp>` has a dashboard's
-  three requests to a service's accounts service, each on a sign-in of the console alone that Live runs by itself
-  (refused with `BUSY` while a user's sign-in is under way or stands), stepped by `Update` and ended by a
-  `PROFILE_REQUEST_DONE` event; `GetProfileRequestResult()` says how. `StartCreateProfile(profile)` asks for an
-  account (a gamertag of 1 to 15 bytes; optionally a pass code, which stays on the console, a voucher and the
-  personal and payment fields, all empty by default) and stores it in the first free account slot, with the gamertag
-  as typed; `GetNewProfile(&user)` then gives the `StoredUser`. A service may accept a request without a gamertag as
-  a registration request and answer with a code: an empty gamertag is sent as it is and stores nothing, and an
-  account in answer to it ends the request with `INVALID_REPLY`. A console whose eight slots are taken is told
-  `NO_FREE_SLOT` before the service is asked. `StartRecoverProfile(recovery)` does the same for an existing account,
-  proved by the gamertag with the telephone, postal code and card details given at sign-up, replaces a profile of
-  that account in its slot and clears the kept tickets. Which proof texts a service checks is the service's to say:
-  one may take a recovery key or number of its own in `cardNumber`, and answer a recovery that leaves it empty with
-  a code that says a key is on its way, so that `SERVICE_FAILED` with that code is the expected end of a first
-  step. A full console takes a recovery when it holds a profile with that gamertag (ASCII case ignored); when the
-  service then names a user it does not hold, the request ends `STORAGE_FAILED`. `StartCheckGamertag(gamertag)` asks the service to reserve a
-  name; the service may answer with up to 8 names (`GetGamertagNames`). The request is sent once and has 180 seconds.
-  A request ends in one of these ways, which a screen tells apart: `SUCCESS`; `SERVICE_FAILED`, the service answered
-  with a failure code of its own, and `GetProfileServiceCode()` has the number (a service may use such a code for an
-  answer that is no error to the person, such as a request it took and answers by e-mail: what a code means is the
-  service's to say, and Live passes it through; every service request reads the code from the reply's `X-Err` header
-  as bare hexadecimal digits, and also takes a failure code written in decimal, `2148864009` for 0x80151009, when the
-  digits are no failure code in hexadecimal); `INVALID_REPLY`, the reply was not understood (a code that is not
-  bare hexadecimal digits, a failure status without a code, a record that is no account) and nothing was stored;
-  `CONSOLE_NOT_REGISTERED`, the service does not know this console or refused its keys; `CLOCK_SKEW`, the service
-  refuses the console's date and time; `SERVICE_UNREACHABLE`, `SERVICE_NOT_GRANTED`,
-  `CONNECTION_LOST` or `NO_NETWORK`, the service was not reached;
-  `TIMED_OUT`; `STORAGE_FAILED`, the service made or returned the account and the console did not store it (the disk
-  refused, or the last free slot was taken meanwhile): recover it; `CANCELLED`, after `CancelProfileRequest()`.
-  `NO_FREE_SLOT` comes from a start call alone, before anything is sent. A dashboard that only makes profile
-  requests calls a start function, `live::Update()` each frame until the request has ended, and `live::Shutdown()`
-  when it is done: the first start takes the memory a sign-in runs on, which stays between requests and is freed by
-  `Shutdown` alone. Have the network up first: a start call that finds it not running starts it and waits up to 10
-  seconds for a DHCP address. A sign-in of the console alone sends the
-  service's gateway nothing; the request's first packet starts the key exchange with it, so a gateway that does not
-  answer ends the request with `SERVICE_UNREACHABLE`.
-
-- **A service's sealed registration interface: console registration and the two requests that come before a console
-  is known to the service** (`<xodk/live/registration.hpp>`, C: `<xodk/live/registration.h>`). A service may give a
-  machine account only to consoles whose keys it holds; a sign-in or a profile request from another console ends
-  `CONSOLE_NOT_REGISTERED`. A dashboard then goes in this order: it asks for a key with
-  `StartRegistrationRequest(request)` (a new person's e-mail address) or `StartRecoveryKeyRequest(request)` (the
-  gamertag of an account, whose recovery key the service sends to the account's address); it registers the console
-  with that key, `StartConsoleRegistration(registration)` (the console's serial number, hard-disk key, online key and
-  Ethernet address with `registrationKey`, or `gamertag` and `recoveryKey`); then `StartCreateProfile` or
-  `StartRecoverProfile`. Each of the three is one HTTP/1.1 POST over plain TCP to the host, port and path given, sent
-  once with 20 seconds for its reply, whose JSON body `{"v":1,"key":...,"iv":...,"data":...}` holds its JSON text
-  sealed under the service's RSA public key of 2048 bits (PEM or DER): AES-256-GCM under a key made for the request,
-  and that key under RSA-OAEP with SHA-256. The console's keys leave Live in no other form and are in no log line.
-  The online key goes as the EEPROM holds it, still wrapped, and the hard-disk key as it is, also when it is all
-  zeros (a development kit's unlocked disk; `hardDiskKeyIsZero` in the status). A console its kernel reports as a
-  development kit, or one without a serial number of twelve digits or an online key, has nothing of its own to
-  register: the call answers
-  `NO_CONSOLE_CREDENTIALS` and sends nothing; `GetConsoleCredentialsStatus()` says which case it is (the kernel
-  reports a development kit, the EEPROM, the serial number or the online key could not be read, with the kernel's
-  status, the serial number is not twelve digits), for a screen's message. One of the three runs at a time (`BUSY`), none needs a sign-in, a stored profile or a console the service knows,
-  each is stepped by `Update` and ends with a `REGISTRATION_REQUEST_DONE` event, and
-  `GetRegistrationRequestResult()` is the reply's status: 200 `SUCCESS`; 403 `KEY_REFUSED` (the service does not take
-  the key); 401 `CONSOLE_KEYS_REFUSED` (it knows this serial number with other keys); 429 `THROTTLED`; 422
-  `FIELD_REFUSED` (the service refused a field of the request); any other status, 400 among them, `SERVICE_FAILED` with
-  `GetRegistrationRequestStatus()`; and `SERVICE_UNREACHABLE`, `CONNECTION_LOST`, `TIMED_OUT` or `INVALID_REPLY`
-  when no status came. A service may also say what it did with `StartRegistrationRequest`, in the JSON text of its
-  reply's body: `GetRegistrationRequestOutcome()` is `KEY_SENT` (200 with `"result":"key-sent"`: a new registration,
-  its key on its way), `KEY_SENT_AGAIN` (`"key-resent"`: a new key for an address the service knows, the key sent
-  before revoked), `WAITING_FOR_APPROVAL` (`"requested"`: recorded until the service's operator approves it) or
-  `TOO_SOON` (429 with `"error":"wait"`: a key for this address went out moments ago), and for `TOO_SOON`
-  `GetRegistrationRetrySeconds()` is the reply's `"retry_after"` cut to 0 to 3600 (0 when it is missing, negative or
-  no number). `UNKNOWN` is no failure: a body that is missing, is no JSON or names a word this SDK does not know
-  leaves the result what the status made it, and so do the other two requests. The body is read when one of the two
-  is first called, so a title that calls neither links no JSON reader. `CancelRegistrationRequest()` ends a request
-  as `CANCELLED` at once; `live::Shutdown()` cancels one under way and waits for its thread.
+- **The console has an account of its own, one for each service.** A sign-in presents the console's machine account
+  beside the users', and the console stores one: the last service's. Live keeps a copy of each service's by the
+  domain of its users and puts the right one back before a sign-in; a console without one asks the service for it. A
+  title has nothing to do for this ([The console's account](#the-consoles-account) has the dashboard's calls).
+- **The hard disk may hold profiles of several services.** Each belongs to the service whose domain is in it, and
+  another service refuses it (`USER_REFUSED`): see "Stored users" in [Signing in](#signing-in).
 
 ```make
 XODK_TITLE_ID := AB-001
@@ -194,7 +107,12 @@ void StepOnline()
 - **Stored users** come from `GetStoredUsers` as the dashboard lists them: the user that started a sign-in last
   first, by the console's clock, then the users that never signed in on this console in the order of the disk's
   account slots. Every sign-in that gets under way counts, in any title and whatever became of it, so `stored[0]`
-  is the account to offer first.
+  is the account to offer first when all are of one service.
+- **Profiles of several services** stand in one list. `GetStoredUserDetails(id, &details)` has a profile's `domain`,
+  and `GetConsoleAccount(&account)` the domain of the service the console's stored account is for, which XODK Dash
+  sets when it enables a service. Offer the profiles of that domain first (compared without regard to case), and
+  show each profile's domain beside its gamertag when the stored ones differ. Do not hide the others: a service may
+  write one domain into its users' accounts and another into the console's. Both calls read the disk.
 - **Players** go by controller port: `options.players[port].user` is a stored user's ID. The same user on two ports,
   or no player at all, is `INVALID_ARGUMENT`; a user that is not stored is `NO_ACCOUNT`.
 - **Guests:** `options.players[2].guestOfPort = 0` signs a guest of port 0's user in on port 2 (its `user` stays 0).
@@ -206,7 +124,8 @@ void StepOnline()
   the player before signing in.
 - **Services:** presence, which friends and invitations run on, comes with every sign-in. `options.matchmaking` (on
   by default) and `options.statistics` (for leaderboards) ask for those services; `GetServiceStatus` says whether
-  each of the three was granted.
+  each of the three was granted. A service behind another gateway than the sign-in's gets a connection of its own at
+  the first request to it, which then takes a key exchange longer.
 - **A sign-in takes 90 seconds at most**, counted from `StartSignIn` over every step: the ticket servers, the
   gateway, the presence service's answer and the NAT type's decision. A presence service that does not answer ends
   it sooner, with `SERVICE_UNREACHABLE`: after 20 seconds when its connection does not open, after 30 when no reply
@@ -242,6 +161,7 @@ wait for `NextEvent`; a title may ignore them and poll.
 | `STATISTICS_DONE` | `result` | a leaderboard request ended |
 | `PROFILE_REQUEST_DONE` | `result` | a dashboard's profile creation or recovery or its gamertag check ended |
 | `REGISTRATION_REQUEST_DONE` | `result` | a dashboard's request to a service's registration interface ended |
+| `CONSOLE_ACCOUNT_REQUEST_DONE` | `result` | a dashboard's request for the console's account ended |
 
 | State | `GetSignInResult` | The title |
 |---|---|---|
@@ -254,16 +174,16 @@ wait for `NextEvent`; a title may ignore them and poll.
 |---|---|---|
 | `NO_NETWORK` | no cable or no address (from `StartSignIn`) | points the player at the dashboard's network settings |
 | `SERVICE_UNREACHABLE` | a server's name has no address, a server did not answer, or the 90 seconds ran out | offers to try again |
-| `CONSOLE_NOT_REGISTERED` | the service does not know this console or refused its keys (a ticket server answered the console's machine account, or its request for one, with a Kerberos error the sign-in trusts and has no other path for: 6, 24 and 18, which services give an unknown console, and any other, a policy refusal among them; `Diagnostics::ticketServerError` has the code), at once; or the service answers a user and gives the console no machine account, the stored one and a new one alike (`Diagnostics::machineAccountRecoveryTried`) | says that the console must be registered with the service first |
-| `NO_CONSOLE_CREDENTIALS` | the console needs a machine account and has no serial number and online key of its own to ask for one with (`GetConsoleCredentialsStatus`), at once | says that this console cannot use the service |
-| `CLOCK_SKEW` | the service refuses the console's date and time. A sign-in sets the console's clock from the service's answer and asks again without a word; this result comes only when that did not help (the service refused the time three times in one exchange) or the service's time was not usable (before 2025). `GetDiagnostics` has the figures, and one line goes to the debug output whatever the log level | asks the player to set the date and time in the dashboard |
+| `CONSOLE_NOT_REGISTERED` | the service does not know this console or refused its keys: a ticket server refused the console's machine account or its request for one (`Diagnostics::ticketServerError` has the Kerberos error, 6, 18 or 24 for a console it does not know), or the service is there and gives the console no machine account (`machineAccountRecoveryTried`) | says that the console must be registered with the service first, in a dashboard |
+| `NO_CONSOLE_CREDENTIALS` | the console needs a machine account and has no serial number and online key of its own to ask for one with (`GetConsoleCredentialsStatus`) | says that this console cannot use the service |
+| `CLOCK_SKEW` | the service refuses the console's date and time. A sign-in sets the console's clock from the service's answer and asks again by itself; this result comes when that did not help (three refusals in one exchange) or the service's time is before 2025. `GetDiagnostics` has the figures, and a line goes to the debug output at every log level | asks the player to set the date and time in the dashboard |
 | `SERVERS_BUSY` | the service asks to try again later | tries again later |
 | `UPDATE_REQUIRED` | the service refuses this version of the title | plays offline: XODK has no title update |
-| `USER_REFUSED` | the service does not know a user or refuses the account | points the player at the dashboard's account management |
+| `USER_REFUSED` | the service does not know a user or refuses the account, as it does another service's profile | says so with the profile's domain when it is another service's, else points the player at the dashboard's account management |
 | `SERVICE_NOT_GRANTED` | the service did not grant the sign-in its presence service | plays offline |
 | `CONNECTION_LOST` | the gateway fell silent or dropped the console, during or after the sign-in | tells the player; may sign in again |
 | `SIGNED_IN_ELSEWHERE` | a user signed in on another console | removes that user from play |
-| `SERVICE_FAILED` | the service answered with a code of its own: `GetServiceCode()` | shows the code |
+| `SERVICE_FAILED` | the service answered with a code of its own: `GetServiceCode()`, 0 from the start of each sign-in until one comes | shows the code |
 | `THROTTLED` | the service set a delay between sign-ins and this one came inside it | tries again later |
 
 A signed-in user may still need attention. `SignedInUser::needsAccountManagement` says the service answered the
@@ -794,6 +714,118 @@ void DrawPage()
 - A sign-in that did not ask for the service, or was not granted it, answers `SERVICE_NOT_GRANTED`; a failure of
   the service's own is `SERVICE_FAILED` with `GetServiceCode()`.
 
+## For a dashboard
+
+A title signs stored users in and does nothing else to them. What follows is for a dashboard: a screen of the
+console's profiles, a switch between services, sign-up. XODK Dash's XBOX LIVE tab is built on it
+(`tools/xodk_dash/README.md`; its source is beside it).
+
+### The stored profiles
+
+| Call | Does | Answers |
+|---|---|---|
+| `GetStoredUserDetails(user, &details)` | reads the profile's domain, realm, account slot and last sign-in on this console; never the account's key | `NO_ACCOUNT` for a user that is not stored |
+| `DeleteStoredUser(user)` | writes over the user's account slots and frees them, and clears its sign-in time, friends list and mute list and every kept ticket. The account lives on at its service | `BUSY` while a sign-in is under way or stands, or a request below runs; `NO_ACCOUNT` |
+| `ClearKeptTickets()` | clears the kept tickets, for a console moved to another service | `BUSY` while a sign-in is under way or a request below runs |
+
+### The console's account
+
+| Call | Does | Answers |
+|---|---|---|
+| `GetConsoleAccount(&account)` | reads the stored machine account's name (`SN.` and the serial number) and its service's domain | `NO_ACCOUNT` for none, `FAILED` when the disk cannot be read |
+| `UseConsoleAccount(domain)` | puts the machine account kept for a service's domain into the console's store, without a sign-in: the title started next presents it, whatever library it signs in with | `NO_ACCOUNT` when none is kept for the domain, and nothing changes |
+| `StartConsoleAccountRequest()` | presents the stored account to the active service, with no user and no gateway. When the service does not accept it, up to two kept accounts are tried, then a new one is asked for, as in a sign-in | `BUSY` beside a sign-in or a profile request, which answer `BUSY` while it runs; `CancelConsoleAccountRequest()` ends it |
+| `StoreConsoleAccount(account)` | writes an account a service gave the console by other means (id, name, domain, realm, key); the record it displaces is kept. `StartConsoleAccountRequest` then proves it | `INVALID_ARGUMENT` for a field that is empty or too long |
+| `ClearKeptMachineAccounts()` | removes the copies kept for each service, for a console that changes hands; the stored account stays | `BUSY` while a sign-in is under way or a request runs |
+
+- **Switching services:** save the DNS servers, restart the network, `ClearKeptTickets()`, `UseConsoleAccount(domain)`,
+  and after `NO_ACCOUNT` `StartConsoleAccountRequest()` once the network is up.
+- The request ends with `CONSOLE_ACCOUNT_REQUEST_DONE`; `GetConsoleAccountRequestResult()` is `SUCCESS`,
+  `CONSOLE_NOT_REGISTERED`, `NO_CONSOLE_CREDENTIALS`, `CLOCK_SKEW`, `SERVICE_UNREACHABLE` or `CANCELLED`. After
+  `SUCCESS`, `Diagnostics::machineAccountRecoveryTried` is false when the stored account was right already.
+
+### Creating and recovering a profile
+
+`<xodk/live/profiles.hpp>` has three requests to a service's accounts service. Each runs on a sign-in of the console
+alone, which Live makes by itself: a start call answers `BUSY` while a user's sign-in is under way or stands.
+
+| Call | Asks for |
+|---|---|
+| `StartCreateProfile(profile)` | an account with the gamertag given (1 to 15 bytes), stored in the first free account slot. A pass code stays on the console; the voucher and the personal and payment fields are empty by default, and which of them a service wants is the service's to say |
+| `StartRecoverProfile(recovery)` | an existing account, proved by its gamertag and the telephone, postal code or card texts the service checks. It replaces a profile of that account in its slot, and the kept tickets are cleared |
+| `StartCheckGamertag(gamertag)` | a gamertag to be reserved; the service may answer with up to 8 names (`GetGamertagNames`) |
+
+- **The course:** `SUCCESS` from a start call means under way. `live::Update()` each frame steps it, the
+  `PROFILE_REQUEST_DONE` event ends it, `GetProfileRequestResult()` says how, and `GetNewProfile(&user)` is the profile
+  stored. The request is sent once, after the console's sign-in, and has 180 seconds. `CancelProfileRequest()` ends it.
+- **A full console** (eight profiles) is told `NO_FREE_SLOT` by the start call, before anything is sent. It takes a
+  recovery all the same when it holds a profile with that gamertag; when the service then names a user it does not
+  hold, the request ends `STORAGE_FAILED`.
+- **What a service makes of the fields is its own.** One may take a recovery key in `cardNumber`, and answer a recovery
+  without it with a code that says a key is on its way. One may take a creation without a gamertag as a request for a
+  registration: it is sent as it is and stores nothing.
+- **Memory:** the first start call takes what a sign-in runs on (about 180 KB) and 6 KB for the request, kept until
+  `live::Shutdown()`. Have the network up first: a start call starts it otherwise and waits up to 10 seconds for a
+  DHCP address.
+
+| Result | Means |
+|---|---|
+| `SUCCESS` | the profile is stored, or the gamertag check was answered |
+| `SERVICE_FAILED` | the service answered with a code of its own: `GetProfileServiceCode()`. What a code means is the service's to say, and it may be no error to the person (a request it took and answers by e-mail) |
+| `INVALID_REPLY` | the reply was not understood, and nothing was stored |
+| `STORAGE_FAILED` | the service made or returned the account and the console did not store it: recover it |
+| `CONSOLE_NOT_REGISTERED` | the service must be told of the console first ([below](#registering-the-console)) |
+| `CLOCK_SKEW`, `NO_CONSOLE_CREDENTIALS`, `SERVERS_BUSY` | as for a [sign-in](#states-results-events) |
+| `SERVICE_UNREACHABLE`, `SERVICE_NOT_GRANTED`, `CONNECTION_LOST`, `NO_NETWORK`, `TIMED_OUT` | the service was not reached, does not offer the request to this console, or did not finish its answer |
+
+A service sends its code in the reply's `X-Err` header as bare hexadecimal digits. A failure code written in decimal
+(`2148864009` for 0x80151009) is read too, when the digits are no failure code in hexadecimal.
+
+### Registering the console
+
+A service may give a machine account only to consoles whose keys it holds. `<xodk/live/registration.hpp>` speaks to
+the sealed registration interface such a service offers, which takes a key of its own from the person. The order:
+
+1. `StartRegistrationRequest(request)` with a new person's e-mail address, or `StartRecoveryKeyRequest(request)` with an
+   account's gamertag. The service sends the person the key by its own means, such as e-mail.
+2. `StartConsoleRegistration(registration)` with that key: the service learns the console's serial number, hard-disk
+   key, online key and Ethernet address.
+3. `StartCreateProfile` or `StartRecoverProfile`.
+
+One of the three requests runs at a time (`BUSY`). None needs a sign-in or a stored profile. Each is stepped by
+`Update`, ends with `REGISTRATION_REQUEST_DONE`, and has 20 seconds for its reply.
+
+- **What goes out:** one HTTP/1.1 POST over plain TCP to the host, port and path given. Its JSON body
+  `{"v":1,"key":...,"iv":...,"data":...}` holds the request's JSON text encrypted with AES-256-GCM under a key made for
+  the request, and that key under the service's 2048-bit RSA public key (PEM or DER; OAEP with SHA-256). The console's
+  keys leave Live in no other form and are in no log line.
+- **A console without credentials** (its kernel reports a development kit, or it has no serial number of twelve digits
+  or no online key) gets `NO_CONSOLE_CREDENTIALS` and sends nothing; `GetConsoleCredentialsStatus()` says which it is. A
+  hard-disk key of zeros, as an unlocked disk's, is sent as it is (`hardDiskKeyIsZero`).
+- **Cancelling:** `CancelRegistrationRequest()` ends the request as `CANCELLED` at once. `live::Shutdown()` does the same
+  and waits for the request's thread.
+
+| HTTP status | `GetRegistrationRequestResult()` |
+|---|---|
+| 200 | `SUCCESS` |
+| 401 | `CONSOLE_KEYS_REFUSED`: the service knows this serial number with other keys |
+| 403 | `KEY_REFUSED`: the service does not take the registration or recovery key |
+| 422 | `FIELD_REFUSED` |
+| 429 | `THROTTLED` |
+| any other | `SERVICE_FAILED`, with `GetRegistrationRequestStatus()` |
+| none | `SERVICE_UNREACHABLE`, `CONNECTION_LOST`, `TIMED_OUT` or `INVALID_REPLY` |
+
+A service may say in its reply's JSON body what it did with `StartRegistrationRequest`
+(`GetRegistrationRequestOutcome()`):
+
+| Outcome | The reply | Tell the person |
+|---|---|---|
+| `KEY_SENT` | 200, `"result":"key-sent"` | the key is on its way |
+| `KEY_SENT_AGAIN` | 200, `"result":"key-resent"` | a new key is on its way, and the one before no longer works |
+| `WAITING_FOR_APPROVAL` | 200, `"result":"requested"` | the key comes once the service's operator has approved the request |
+| `TOO_SOON` | 429, `"error":"wait"` | to wait `GetRegistrationRetrySeconds()` (`"retry_after"`, 0 to 3 600) |
+| `UNKNOWN` | anything else | what the result says: `UNKNOWN` is no failure |
+
 ## What a sign-in costs
 
 - **The network:** the first `StartSignIn` starts the network when it is not running, which waits up to 10 seconds
@@ -807,7 +839,8 @@ void DrawPage()
 - **Per frame:** `Update` allocates nothing: not in a steady frame, not in one that sends a pulse or a changed
   state, and not with a watched friends list or a leaderboard request under way. Packets between consoles are sealed
   and opened without the heap as well.
-- **Threads:** none of Live's own. The datagrams of the sign-in and of the consoles' sessions are handled on the
+- **Threads:** none of Live's own, but for a request to a service's registration interface, which runs on one until
+  its reply has come. The datagrams of the sign-in and of the consoles' sessions are handled on the
   network's thread as they arrive, so a quality probe or a title's packet is answered without waiting for a frame;
   `Update` once a frame steps the requests and makes the events. `Update` holds the network's lock for its step
   alone: what a sign-in reads from and writes to the hard disk, and the arithmetic of its key exchange with the
@@ -815,8 +848,9 @@ void DrawPage()
   network's thread and the title's sockets nothing.
 - **The disk:** a sign-in writes what the service's own client library writes: the machine's account in its
   configuration sector when the service made a new one, the tickets and each user's sign-in time in files under
-  `E:\CACHE`, and the console's clock when a server says it is too far off. `GetStoredUsers` and `CheckPasscode`
-  read the disk: call them once, not each frame.
+  `E:\CACHE`, and the console's clock when a server says it is too far off. XODK also keeps the machine account of each
+  service there, in a file of its own (`XodkMachineAccounts.bin`). `GetStoredUsers`, `GetStoredUserDetails`,
+  `GetConsoleAccount` and `CheckPasscode` read the disk: call them once, not each frame.
 - **The lists on the disk:** each user's friends list (99 KB for eight users) and mute list (37 KB) are kept in
   files under `E:\CACHE` that every title on the console shares, so that a sign-in fetches a list only when it has
   changed. `StartSignIn` reads both files. A user for whom the service holds no list (it answers the sign-in with
@@ -842,9 +876,9 @@ has the codes behind it, and `GetDiagnostics()` gives them with the counters:
 | `ticketServerError` | the Kerberos error (RFC 4120) that ended the sign-in |
 | `ignoredTicketServerErrors`, `ignoredTicketServerErrorCode` | error messages of the ticket servers that were not acted on because their text is not the nonce of the request they answer, and the code of the last one: above 0 with a sign-in that timed out, the service's errors are the cause |
 | `clockCorrected`, `clockSkewSeconds`, `clockSkewErrors` | the last sign-in: whether it set the console's system clock from the service's time, the seconds the clock was off by before (the console's time minus the service's), and how many times a ticket server answered that the console's time is too far from its own (Kerberos error 37). A correction is silent but for a line at `LogLevel::STATES` |
-| `machineAccountDomain` | the domain of the machine account the console's store held for the last sign-in. A console holds one machine account, the one written last; when this is not the domain of the users that sign in, the console was last set up for another service |
-| `machineAccountRestored` | before its first exchange the last sign-in wrote the machine account it keeps for the users' domain back into the console's store, which held another service's. XODK keeps a copy of the machine account after every sign-in whose machine exchange succeeded, by the users' domain, eight at most, in `XodkMachineAccounts.bin` beside the kept tickets and protected as they are; a record that leaves the console's store is kept too. `ClearKeptMachineAccounts()` removes the copies; `ClearKeptTickets` and `DeleteStoredUser` do not |
-| `machineAccountRecoveryTried`, `machineAccountCopiesTried` | the last sign-in turned from its machine account: the request made with it was refused, or got no reply the sign-in accepts although the service is there. The service is there when a ticket server answered a user of the sign-in, or sent the machine's request a datagram the sign-in cannot accept (two such datagrams end that request at once, in about two seconds; a sign-in of the console alone, as a profile request makes it, goes by them). The kept machine accounts without a service are tried, two at most, then the service is asked for a new machine account, once; one that works is stored and kept for the service. A server that sends nothing ends the sign-in as not reachable. When nothing helps the result is `CONSOLE_NOT_REGISTERED`. Lines at `LogLevel::STATES` |
+| `machineAccountDomain` | the domain of the machine account the console's store held for the last sign-in; one that is not the users' says that the console was last set up for another service |
+| `machineAccountRestored` | the last sign-in put the machine account kept for the users' domain back into the console's store before its first exchange. A copy is kept after every sign-in whose machine exchange succeeded, and of every record that leaves the store: eight at most, protected as the kept tickets are |
+| `machineAccountRecoveryTried`, `machineAccountCopiesTried`, `machineAccountCreated` | the last sign-in turned from its machine account, because the service refused it or, though it is there, sent no reply the sign-in accepts. It tried the kept accounts without a known service (two at most), then asked for a new one, once, and stored what worked. When nothing did, the result is `CONSOLE_NOT_REGISTERED`. A server that sends nothing at all ends the sign-in as not reachable instead |
 | `ticketRepliesNotUnderstood`, `ticketReplyNotUnderstoodType` | datagrams of the ticket servers that the last sign-in could not use (no Kerberos message, an error message that does not read, a reply that does not open with the account's key) and counted as no answer, and the first byte of the last one (`0x7E`: an error message). Above 0 with a sign-in that timed out, the server did answer |
 | `keyExchangesReceived`, `keyExchangesDropped` | key-exchange messages from other consoles, and the ones that failed a check |
 | `longestLockHoldMicroseconds` | the longest a Live call, `live::Update` included, has held the network's lock in this sign-in |
@@ -857,7 +891,9 @@ has the codes behind it, and `GetDiagnostics()` gives them with the counters:
 | `GetStoredUsers` returns 0 | the console has no account: make one with a dashboard that signs up with the service |
 | `SERVICE_UNREACHABLE` at once | the console's DNS servers do not know the service's names: set the service's DNS server in the dashboard |
 | `SERVICE_UNREACHABLE` after seconds | UDP ports 88 and 3074 towards the service; the log's last step says which server |
-| `USER_REFUSED` | the account is another service's, or the service removed it |
+| `USER_REFUSED` | the account is another service's (`GetStoredUserDetails` has its domain), or the service removed it |
+| `CONSOLE_NOT_REGISTERED` | `machineAccountDomain`: another service's, or this one's that the service no longer takes. Enable the service in XODK Dash, or register the console with it |
+| `CLOCK_SKEW` | the console's date and time; `clockSkewSeconds` and `clockSkewErrors` |
 | a search finds no session | both consoles run the same title ID and version; the host's create ended with `SUCCESS`; the query exists at the service |
 | a quality lookup ends with the host not `contacted` | the host listens (`StartListening`) with the key registered; the host's console address in the search result is its current one: after a new sign-in, wait for `HOSTED_SESSION_ADVERTISED` |
 | the console stays `PENDING`, then `LOST` | `lastKeyExchange` on both consoles: `OWN_ADDRESS_DIFFERS` on the host means the joining console holds an old address of the host; `SESSION_NOT_REGISTERED` that the host did not register the key; `WRONG_KEY` that the two keys differ |

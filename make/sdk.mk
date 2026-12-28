@@ -228,7 +228,8 @@ sdk_folders:
 	$(QUIET)$(SYNC) $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
 	$(QUIET)mkdir -p $(XODK_SDK)/docs/images
 	$(QUIET)$(SYNC) $(XODK)/sdk/docs/images/ $(XODK_SDK)/docs/images/
-	$(QUIET)$(SYNC) --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe --exclude xodk_dash.version --exclude isonator_launcher.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
+	$(QUIET)$(SYNC) --exclude build/ --exclude .vscode/ --exclude xodk_dash.xbe --exclude ca_bundle.pem --exclude xodk_dash.version \
+	    --exclude isonator_launcher.xbe $(XODK)/sdk/tools/ $(XODK_SDK)/tools/
 	$(QUIET)rm -rf $(XODK_SDK)/vscode_extension
 	$(QUIET)cp -p $(XODK)/package/README.md $(XODK_PACKAGE)/README.md
 	$(QUIET)cp -p $(XODK)/package/AGENTS.md $(XODK_PACKAGE)/AGENTS.md

@@ -2194,6 +2194,26 @@ with tempfile.TemporaryDirectory() as vscode_folder:
     check(written == {"program": "${workspaceFolder}/build/debug/bin/main.elf", "sdk": (vscode_folder / "sdk").as_posix(), "note": "\u2026"},
           f"vscode: the title's debug build and the SDK are written as paths with forward slashes ({written})")
 
+# The dash is installed with the certificate authorities beside it (ca_bundle.pem); one without them is installed alone.
+class StoringFtp:
+    def __init__(self):
+        self.stored = {}
+
+    def storbinary(self, command, data):
+        self.stored[command.removeprefix("STOR ")] = data.read()
+
+
+with tempfile.TemporaryDirectory() as dash_folder:
+    dash = pathlib.Path(dash_folder) / "xodk_dash.xbe"
+    dash.write_bytes(b"the dash")
+    alone = StoringFtp()
+    xodk.install_dash_certificates(alone, dash)
+    (dash.parent / "ca_bundle.pem").write_bytes(b"the authorities")
+    beside = StoringFtp()
+    xodk.install_dash_certificates(beside, str(dash))
+    check(alone.stored == {} and beside.stored == {"/C/OXOS/apps/ca_bundle.pem": b"the authorities"},
+          f"dash: its certificate authorities are installed beside it when it comes with them ({beside.stored})")
+
 # xemu setup unpacks what gdb loads for the kernel and the extensions, under the names the debugger's library list gives.
 with tempfile.TemporaryDirectory() as symbols_folder:
     symbols_folder = pathlib.Path(symbols_folder)

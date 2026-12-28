@@ -108,6 +108,7 @@ version_header: $(XODK_STAGED_HEADERS)
 dash: sdk
 	$(QUIET)$(MAKE) --no-print-directory -C $(XODK_SDK)/tools/xodk_dash XODK_DASH_VERSION=$(XODK_VERSION) all iso
 	$(QUIET)cp -p $(XODK_SDK)/tools/xodk_dash/build/xbox/default.xbe $(XODK_SDK)/tools/xodk_dash/xodk_dash.xbe
+	$(QUIET)cp -p $(XODK_SDK)/tools/xodk_dash/build/xbox/ca_bundle.pem $(XODK_SDK)/tools/xodk_dash/ca_bundle.pem
 	$(QUIET)printf '%s\n' '$(XODK_VERSION)' > $(XODK_SDK)/tools/xodk_dash/xodk_dash.version
 
 isonator: sdk

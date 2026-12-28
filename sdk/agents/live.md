@@ -27,6 +27,11 @@ XODK_TITLE_ID := AB-001
 XODK_TITLE_VERSION := 3
 ```
 
+5. **Develop against XODK Live.** It takes any title ID, so nothing has to be arranged first. When the person has no
+   service yet, tell them how to put their consoles on it: XODK Dash's XBOX LIVE tab, a key by e-mail, up to three
+   gamertags and consoles a key ([`docs/live.md`](../docs/live.md), "A service to develop against"). The person asks for
+   the key; an agent does not sign anyone up.
+
 ## The frame: one thread, one `Update`
 
 1. **Call `live::Update()` once a frame, signed in or not, then drain `live::NextEvent` until it returns false**

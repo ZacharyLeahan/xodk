@@ -72,7 +72,8 @@ int main()
   none carries XODK's mark; `none` leaves the picture out. What the picture should be, and where it ends up:
   [title images](docs/system.md#title-images).
 - `XODK_TITLE_VERSION` is the title's version in its XBE, which an online service is told at sign-in with the ID
-  ([Xbox Live](docs/live.md)); two consoles meet in a session when both run the same ID and version.
+  ([Xbox Live](docs/live.md)); two consoles meet in a session when both run the same ID and version. XODK Live is the
+  [service to develop against](docs/live.md#a-service-to-develop-against-xodk-live).
 - Every setting (data files, C++ exceptions, extra flags and libraries) is listed at the top of `xodk.mk`.
 - Reproducible builds: with [`SOURCE_DATE_EPOCH`](https://reproducible-builds.org/specs/source-date-epoch/) set, the XBE and the disc image
   carry that time, not the build's, so two builds of the same sources are byte-identical.

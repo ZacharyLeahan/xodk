@@ -36,7 +36,6 @@ constexpr size_t CONNECTION_EVENT_CAPACITY = 8;
 
 Device devices[MAX_DEVICES];
 Device *deviceList = nullptr;
-bool registered = false;
 EventQueue<ConnectionEvent, CONNECTION_EVENT_CAPACITY> connectionEvents;
 
 DeviceClass ClassOf(const Device &device)
@@ -288,10 +287,8 @@ const char *DescribeTransferResult(TransferResult result)
 
 void RegisterDriver()
 {
-    if (registered)
-        return;
+    // The library keeps one entry a driver, and usb::Stop clears them all.
     usbh_register_driver(&driver);
-    registered = true;
 }
 
 bool NextConnectionEvent(ConnectionEvent *event)

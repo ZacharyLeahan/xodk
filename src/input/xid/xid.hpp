@@ -115,7 +115,8 @@ inline constexpr uint16_t GAMEPAD_RIGHT_THUMB = 1 << 7;
 inline constexpr size_t MAX_DEVICES = 4;
 inline constexpr size_t MAX_REPORT_BYTES = 32;
 
-// Registers the XID driver with the USB host (usb::Start first). Later calls do nothing.
+// Registers the XID driver with the USB host (usb::Start first, and again after usb::Stop and usb::Start). Later calls
+// while the host runs do nothing.
 void RegisterDriver();
 
 // Takes the oldest connection event; false when there is none. Up to 8 are kept; more are dropped.

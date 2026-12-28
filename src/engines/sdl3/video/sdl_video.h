@@ -109,7 +109,7 @@ inline constexpr uint32_t PAD_LEFT_THUMB = 1 << 14;
 inline constexpr uint32_t PAD_RIGHT_THUMB = 1 << 15;
 inline constexpr uint32_t PAD_DIRECTIONS = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT;
 
-// Starts the USB host and the pad driver (once), so the pads can be read before or without SDL's joystick subsystem.
+// Starts the USB host and the pad driver where they do not run, so the pads can be read before or without SDL's joystick subsystem.
 void StartPads();
 
 // Forgets the buttons the pads reported last, before a reader starts: their reports went to SDL's joystick driver

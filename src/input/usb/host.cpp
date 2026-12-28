@@ -58,6 +58,11 @@ void Stop()
     started = false;
 }
 
+bool IsStarted()
+{
+    return started;
+}
+
 bool PollHubs()
 {
     return usbh_pooling_hubs() != 0;

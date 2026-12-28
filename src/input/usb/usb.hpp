@@ -26,8 +26,11 @@ inline constexpr uint32_t DEFAULT_HUB_POLL_INTERVAL_MS = 100;
 // Starts the controller and the stack (once; later calls do nothing).
 void Start();
 
-// Stops them; their devices are gone.
+// Stops them; their devices and the registered drivers are gone.
 void Stop();
+
+// Whether the USB host runs.
+[[nodiscard]] bool IsStarted();
 
 // Walks the hubs: enumerates devices that came, removes those that went, and runs the class drivers' probes. Devices
 // only appear and go when a title calls this. Returns true when a port changed (a device came, went, or is still being

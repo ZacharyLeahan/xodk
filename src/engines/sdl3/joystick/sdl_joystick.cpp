@@ -238,7 +238,8 @@ void WaitForEnumeration()
 bool Initialize()
 {
     announcedCount = 0;
-    if (!hostStarted) {
+    // Searched again only when something stopped the host since (gamepad::Stop, usb::Stop).
+    if (!hostStarted || !usb::IsStarted()) {
         usb::Start();
         xid::RegisterDriver();
         hostStarted = true;

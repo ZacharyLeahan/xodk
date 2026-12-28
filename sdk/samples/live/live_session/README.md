@@ -21,7 +21,7 @@ is a line on the events panel.
 
 Needs two consoles, each with an account on its hard disk made by a dashboard that signs up with the service, the
 service's DNS server in each console's network settings, and a network on which the two reach each other on UDP port
-3074. An account with a pass code is not signed in. The panels and the button hints are XODK UI's widgets on the
+3074. The account that signs in is the one used last at the console's service (`ChooseAccount`, as in `live_sign_in`). An account with a pass code is not signed in. The panels and the button hints are XODK UI's widgets on the
 canvas.
 
 **Writes to the console:** a sign-in changes the hard disk as the service's own client library does. It stores the

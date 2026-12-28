@@ -5,14 +5,17 @@ live_sign_in
 
 *The first stored user signed in, with the matchmaking service granted and an open NAT.*
 
-The first account stored on the console signs in to Xbox Live through `xodk::live` ([`docs/live.md`](../../../docs/live.md)):
+The stored account used last at the console's service signs in to Xbox Live through `xodk::live` ([`docs/live.md`](../../../docs/live.md)):
 the online service the console's network settings lead to, with no server named by the title. The left panel shows the
 account's gamertag, the sign-in's state with the reason when it fails, whether the matchmaking service was granted and
 the NAT type; the right panel lists the events as they arrive, with the time. `live::Update` runs once a frame and
 `live::NextEvent` feeds the list; the panels' words are made again only when something changes. Needs an account on
 the console's hard disk, made by a dashboard that signs up with the service, and the service's DNS server in the
-console's network settings; without an account it says so. An account with a pass code is not signed in. The panels
-and the button hints are XODK UI's widgets on the canvas.
+console's network settings; without an account it says so. An account with a pass code is not signed in. A console
+may hold the profiles of several services: `ChooseAccount` takes the one used last whose domain is the domain of the
+console's own account (`live::GetConsoleAccount`), else the one used last, and the panel shows the profile's domain
+under the gamertag when the stored profiles' domains differ. The panels and the button hints are XODK UI's widgets on
+the canvas.
 
 **Writes to the console:** a sign-in changes the hard disk as the service's own client library does. It stores the
 machine's account in the console's configuration sector when the service makes a new one, keeps the sign-in's tickets

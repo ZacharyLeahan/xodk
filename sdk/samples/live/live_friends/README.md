@@ -5,7 +5,7 @@ live_friends
 
 *The first user's friends list with an invitation that waits, and the first page of the leaderboard.*
 
-The first account stored on the console signs in to Xbox Live with the statistics service, and the title shows its
+The stored account used last at the console's service (`ChooseAccount`, as in `live_sign_in`) signs in to Xbox Live with the statistics service, and the title shows its
 friends and a leaderboard through `xodk::live` ([`docs/live.md`](../../../docs/live.md)). The left panel is the user's
 friends list as `<xodk/live/friends.hpp>` keeps it while it is watched: each friend with what the service says of it
 (online, playing, in a session friends can join), and the requests and invitations that wait. A request is accepted

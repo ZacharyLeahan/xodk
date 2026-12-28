@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// live_friends: the first account stored on the console signs in to Xbox Live with the statistics service and the
-// title shows its friends and a leaderboard (<xodk/live/friends.hpp>, <xodk/live/statistics.hpp>). The left panel
+// live_friends: the stored account used last at the console's service signs in to Xbox Live with the statistics
+// service and the title shows its friends and a leaderboard (<xodk/live/friends.hpp>, <xodk/live/statistics.hpp>). The left panel
 // lists the friends as the service describes them, kept current while the list is watched: a request is accepted or
 // declined, a friend is invited to a session the title hosts, a friend's invitation is accepted and its session
 // found, a friend is removed. The right panel is the first page of board 1 with each user's rating and wins: Y adds
@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <span>
 #include <string>
+#include <strings.h>
 #include <vector>
 #include <xodk.hpp>
 
@@ -304,7 +305,33 @@ void AskBoardUser(Screen &screen)
 
 // --- Live
 
-// Starts signing the stored account in with the statistics service, and says why when it cannot start.
+// Picks the account that signs in. A console holds the profiles of every service it was used with, and a service
+// refuses another's (USER_REFUSED): the choice is the profile used last among those of the service the console's own
+// account is for, which a dashboard sets with the service. The two domains are compared without regard to case, and
+// GetStoredUsers lists the profile used last first. Without a console account, or without a profile of its domain,
+// it is the first of the list. False when the console stores no profile. Reads the disk: called once.
+bool ChooseAccount(live::StoredUser *account)
+{
+    std::array<live::StoredUser, live::MAX_STORED_USERS> stored{};
+    size_t count = live::GetStoredUsers(stored);
+    if (count == 0)
+        return false;
+    live::ConsoleAccount console{};
+    bool hasConsoleAccount = live::GetConsoleAccount(&console) == live::Result::SUCCESS && console.domain[0] != '\0';
+    size_t chosen = 0;
+    for (size_t index = 0; index < count && hasConsoleAccount; index++) {
+        live::StoredUserDetails details{};
+        if (live::GetStoredUserDetails(stored[index].id, &details) == live::Result::SUCCESS &&
+            strcasecmp(details.domain.data(), console.domain.data()) == 0) {
+            chosen = index;
+            break;
+        }
+    }
+    *account = stored[chosen];
+    return true;
+}
+
+// Starts signing the chosen account in with the statistics service, and says why when it cannot start.
 void StartSignIn(Screen &screen)
 {
     if (!screen.hasAccount || screen.account.requiresPasscode) {
@@ -480,9 +507,7 @@ int main()
     Screen screen;
     screen.friendRows.reserve(live::MAX_FRIENDS);
     screen.boardRows.reserve(BOARD_ROWS);
-    std::array<live::StoredUser, live::MAX_STORED_USERS> stored{};
-    screen.hasAccount = live::GetStoredUsers(stored) > 0;
-    screen.account = stored[0];
+    screen.hasAccount = ChooseAccount(&screen.account);
     // The first frame goes up before the network starts, which the sign-in's start waits for.
     Draw(screen);
     StartSignIn(screen);

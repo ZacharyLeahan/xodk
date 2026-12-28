@@ -10,9 +10,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <malloc.h>
 #include <new>
-#include <thread>
 #include <span>
+#include <thread>
 #include <vector>
 #include <xodk/console/kernel.h>
 #include <xodk/debug/output.hpp>
@@ -90,8 +91,8 @@ bool ReadAuthorities(tls::CertificateAuthorities &authorities, tls::Result *resu
     return true;
 }
 
-// The worker: the authorities, the connection with the certificate verified, the request, the reply to its end.
-void RunCall(Call *call)
+// The authorities, the connection with the certificate verified, the request, the reply to its end.
+void AskService(Call *call)
 {
     tls::CertificateAuthorities authorities;
     tls::Result result = tls::Result::FAILED;
@@ -120,6 +121,13 @@ void RunCall(Call *call)
         result = tls::Result::SUCCESS;
     tls::Close(connection);
     call->result = result;
+}
+
+// The worker. The parsed certificates took 640 KB, all freed by now: the heap gives them back to the system.
+void RunCall(Call *call)
+{
+    AskService(call);
+    malloc_trim(0);
     call->done.store(true);
 }
 

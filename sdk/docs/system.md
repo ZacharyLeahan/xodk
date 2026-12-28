@@ -192,6 +192,12 @@ A title that must be one file carries its data inside its XBE:
 XODK_XBE_FILES := ca_bundle=assets/roots.pem   # NAME=file pairs; NAME is the section's name, 1 to 15 characters
 ```
 
+A file of the SDK's own is named through `XODK`, which the `include` below the setting sets, so it takes `=`:
+
+```make
+XODK_XBE_FILES = ca_bundle=$(XODK)/share/certificates/mozilla_ca_bundle.pem
+```
+
 - Each file is a section of its own at the end of the XBE's section table, flagged as an inserted file and not
   preloaded: the kernel never loads it, so it costs the running title no memory.
 - `title::ReadOwnSection("ca_bundle", maxBytes, &bytes)` (`xodk/title/title.hpp`) reads it when it is needed, into a

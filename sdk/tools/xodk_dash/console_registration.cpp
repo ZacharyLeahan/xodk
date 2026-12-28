@@ -341,6 +341,8 @@ std::string DescribeOutcome(const Reply &reply, std::string_view serviceName)
         return service + "'s registration not reachable";
     case Outcome::CERTIFICATE_NOT_ACCEPTED:
         return service + "'s certificate not accepted";
+    case Outcome::CERTIFICATES_NOT_READABLE:
+        return "certificate list not readable, restart XODK Dash";
     case Outcome::OTHER_STATUS:
         return service + "'s registration answered " + std::to_string(reply.status);
     case Outcome::REPLY_NOT_UNDERSTOOD:

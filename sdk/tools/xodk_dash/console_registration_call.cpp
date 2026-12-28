@@ -12,8 +12,12 @@
 #include <cstring>
 #include <new>
 #include <thread>
+#include <span>
+#include <vector>
 #include <xodk/console/kernel.h>
+#include <xodk/debug/output.hpp>
 #include <xodk/network/tls.hpp>
+#include <xodk/title/title.hpp>
 
 namespace dash::console_registration {
 
@@ -28,6 +32,7 @@ struct Call {
     std::string machineName;  // "SN." and the serial number
     std::string request;  // holds the console's keys until it was sent
     // Written by the worker before it sets done.
+    bool authoritiesRead = false;  // the certificate list was read from the dash's XBE
     tls::Result result = tls::Result::FAILED;
     std::string reply;
 };
@@ -36,6 +41,10 @@ namespace {
 
 // The most of a reply that is read.
 constexpr size_t MOST_REPLY_BYTES = 64 * 1024;
+// The section of the dash's XBE that holds the certificate authorities (the Makefile's XODK_XBE_FILES), and the most
+// it may hold: Mozilla's list is 200 KB.
+constexpr const char *AUTHORITIES_SECTION = "ca_bundle";
+constexpr size_t MOST_AUTHORITIES_BYTES = 1024 * 1024;
 
 // The calls that were cancelled and whose threads have not ended yet.
 std::vector<Call *> cancelledCalls;
@@ -65,11 +74,28 @@ bool ReadConsoleValues(ConsoleValues *console)
     return read;
 }
 
+// The certificate authorities from the dash's own XBE on disk, as the file is now: the list's text is read, parsed and
+// freed here, so that it is in memory for the time of this call alone; the parsed certificates live as long as
+// authorities does. False when the section cannot be read (the XBE was replaced by one without it, or is being
+// written): the debug output says how.
+bool ReadAuthorities(tls::CertificateAuthorities &authorities, tls::Result *result)
+{
+    std::vector<uint8_t> list;
+    xodk::title::SectionResult read = xodk::title::ReadOwnSection(AUTHORITIES_SECTION, MOST_AUTHORITIES_BYTES, &list);
+    if (read != xodk::title::SectionResult::SUCCESS) {
+        xodk::debug::output::Print("dash: certificate list: %s\n", xodk::title::DescribeSectionResult(read));
+        return false;
+    }
+    *result = tls::AddCertificateAuthorities(authorities, std::as_bytes(std::span<const uint8_t>(list)));
+    return true;
+}
+
 // The worker: the authorities, the connection with the certificate verified, the request, the reply to its end.
 void RunCall(Call *call)
 {
     tls::CertificateAuthorities authorities;
-    tls::Result result = tls::LoadCertificateAuthorities(authorities, tls::DISC_CA_BUNDLE_PATH);
+    tls::Result result = tls::Result::FAILED;
+    call->authoritiesRead = ReadAuthorities(authorities, &result);
     tls::Connection connection;
     if (result == tls::Result::SUCCESS) {
         tls::ClientSettings settings;
@@ -152,6 +178,8 @@ Reply TakeReply(Call *call)
     Reply reply;
     if (call->refusedHere)
         reply.outcome = call->refusal;
+    else if (!call->authoritiesRead)
+        reply.outcome = Outcome::CERTIFICATES_NOT_READABLE;
     else if (call->result == tls::Result::SUCCESS)
         reply = ParseReply(*call->endpoint, call->reply);
     else

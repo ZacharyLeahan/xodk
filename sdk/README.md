@@ -64,7 +64,8 @@ int main()
 | `make XODK_DEBUG=yes` | the debug build in `build/debug/` ([debugging](docs/debugging.md)) |
 | `make profile` | a capture of the running title in `build/profiles/` and its report; `FOR=` sets the preset, `LABEL=` the file name; `make profile-compare` compares `before` and `after` ([profiler](docs/profiler.md)) |
 
-- Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`.
+- Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`. A title that must be one file
+  lists them in `XODK_XBE_FILES` and reads them from its own XBE ([system](docs/system.md#files-inside-the-xbe)).
 - Textures: list pictures in `XODK_TEXTURES` and the build compresses them into DDS files ([OpenGL](docs/opengl.md#dds-files)).
 - `XODK_TITLE_ID` is the title's own ID, used for its saves ([system](docs/system.md)).
 - Icon: `XODK_TITLE_IMAGE := assets/icon.png` is the title's icon in dashboards (PNG, JPEG, BMP or TGA; any size,

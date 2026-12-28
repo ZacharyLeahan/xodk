@@ -120,10 +120,12 @@ enum class Outcome : uint8_t {
     HARD_DISK_KEY_NOT_TAKEN,   // nothing was sent: the service takes no hard-disk key of zeros
     SERIAL_NUMBER_NOT_TAKEN,   // nothing was sent: the service takes a serial number of 12 digits alone
     NOT_REACHABLE,             // no connection, or no reply in time
-    CERTIFICATE_NOT_ACCEPTED,  // the server's certificate did not verify, or the dash has no authorities to verify it with
+    CERTIFICATE_NOT_ACCEPTED,  // the server's certificate did not verify
     OTHER_STATUS,              // any other status
     REPLY_NOT_UNDERSTOOD,      // 200 without a key and an id that read
     CANCELLED,
+    CERTIFICATES_NOT_READABLE, // nothing was sent: the certificate list could not be read from the dash's own XBE (the
+                               // XBE was replaced while the dash runs: the dash is to be started again)
 };
 
 struct Reply {

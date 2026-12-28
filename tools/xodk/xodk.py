@@ -1455,24 +1455,6 @@ def dash_version_note(facts):
     return None
 
 
-DASH_CERTIFICATES = "/C/OXOS/apps/ca_bundle.pem"
-
-
-def dash_certificates(dash):
-    """The certificate authorities beside the dash's XBE (ca_bundle.pem), which it registers a console with an Xbox Live
-    service by; None for a dash without them (one built before it needed them)."""
-    certificates = pathlib.Path(dash).parent / "ca_bundle.pem"
-    return certificates if certificates.is_file() else None
-
-
-def install_dash_certificates(ftp, dash):
-    """Puts the dash's certificate authorities beside it on the console."""
-    certificates = dash_certificates(dash)
-    if certificates:
-        with open(certificates, "rb") as data:
-            ftp.storbinary(f"STOR {DASH_CERTIFICATES}", data)
-
-
 def console_install_dash(arguments):
     """Installs this SDK's XODK Dash as C:\\OXOS\\apps\\xodk_dash.xbe through the console's FTP server, then starts it."""
     dash = find_sdk_dash()
@@ -1488,7 +1470,6 @@ def console_install_dash(arguments):
         except ftplib.error_perm:
             pass
         ftp.rename("/C/OXOS/apps/xodk_dash.xbe.new", "/C/OXOS/apps/xodk_dash.xbe")
-        install_dash_certificates(ftp, dash)
         say(f"installed XODK Dash {sdk_dash_version() or ''} over {facts.get('version', 'the one there')}; starting it")
         try:
             ftp.sendcmd("SITE LAUNCH /C/OXOS/apps/xodk_dash.xbe")
@@ -1566,14 +1547,6 @@ def console_setup(arguments):
         # The running dash's version, unless the SDK's file is already in place (it runs after the restart).
         if dash and (dash_version_note(facts) or not facts) and installed_size != dash.stat().st_size:
             changes.append(("install", "/C/OXOS/apps/xodk_dash.xbe", dash, f"XODK Dash {sdk_dash_version() or ''}"))
-        certificates = dash_certificates(dash) if dash else None
-        if certificates:
-            try:
-                installed_size = ftp.size(DASH_CERTIFICATES)
-            except ftplib.Error:
-                installed_size = None
-            if installed_size != certificates.stat().st_size:
-                changes.append(("install", DASH_CERTIFICATES, certificates, "the certificate authorities XODK Dash checks a service by"))
         try:
             debugger_there = any(name.lower() == "oxos_gdb.xos" for name, _ in ftp.mlsd("/C/OXOS/extensions"))
         except ftplib.error_perm:
@@ -11311,7 +11284,6 @@ def xemu_setup(arguments):
                 target = "oxos_ftp.xbe" if arguments.launcher_iso else "xodk_dash.xbe"
                 with open(dash, "rb") as data:
                     ftp.storbinary(f"STOR /C/OXOS/apps/{target}", data)
-                install_dash_certificates(ftp, dash)
             if not arguments.launcher_iso:
                 dash_ini = []
                 try:

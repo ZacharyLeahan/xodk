@@ -2664,7 +2664,7 @@ void CheckConsoleRegistration()
         char id[24];
         std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(parsed.machineId));
         const char *names[] = {"registered", "keys rejected", "too many requests", "hard disk key", "serial number", "not reachable",
-                               "certificate", "other status", "not understood", "cancelled"};
+                               "certificate", "other status", "not understood", "cancelled", "certificates not readable"};
         return std::string(names[static_cast<size_t>(parsed.outcome)]) + " " + std::to_string(parsed.status) + " " + id + " " +
                (parsed.machineKey[0] == 0x90 && parsed.machineKey[15] == 0x9F ? "key" : "no key") + " [" + parsed.rejection + "]";
     };
@@ -2711,9 +2711,10 @@ void CheckConsoleRegistration()
     Check("a registered console is set up again", Walk("xb.live", Step::REGISTERING, Result::SUCCESS, Outcome::REGISTERED), "setting up again");
     std::string ends;
     for (Outcome outcome : {Outcome::KEYS_REJECTED, Outcome::TOO_MANY_REQUESTS, Outcome::HARD_DISK_KEY_NOT_TAKEN, Outcome::SERIAL_NUMBER_NOT_TAKEN,
-                            Outcome::NOT_REACHABLE, Outcome::CERTIFICATE_NOT_ACCEPTED, Outcome::OTHER_STATUS, Outcome::REPLY_NOT_UNDERSTOOD})
+                            Outcome::NOT_REACHABLE, Outcome::CERTIFICATE_NOT_ACCEPTED, Outcome::CERTIFICATES_NOT_READABLE, Outcome::OTHER_STATUS,
+                            Outcome::REPLY_NOT_UNDERSTOOD})
         ends += Walk("xb.live", Step::REGISTERING, Result::SUCCESS, outcome) + " ";
-    Check("any other outcome of the registration is the end", ends, "done done done done done done done done ");
+    Check("any other outcome of the registration is the end", ends, "done done done done done done done done done ");
     Check("the second set-up succeeded: done, and nothing of the reply is stored",
           Walk("xb.live", Step::SETTING_UP_AGAIN, Result::SUCCESS, Outcome::REGISTERED), "done");
     Check("xb.live's account from the reply is stored only when the second set-up is refused, and then proved",
@@ -2733,8 +2734,8 @@ void CheckConsoleRegistration()
     reply.machineKey.fill(0x9A);
     reply.status = 503;
     for (Outcome outcome : {Outcome::REGISTERED, Outcome::KEYS_REJECTED, Outcome::TOO_MANY_REQUESTS, Outcome::HARD_DISK_KEY_NOT_TAKEN,
-                            Outcome::SERIAL_NUMBER_NOT_TAKEN, Outcome::NOT_REACHABLE, Outcome::CERTIFICATE_NOT_ACCEPTED, Outcome::OTHER_STATUS,
-                            Outcome::REPLY_NOT_UNDERSTOOD, Outcome::CANCELLED}) {
+                            Outcome::SERIAL_NUMBER_NOT_TAKEN, Outcome::NOT_REACHABLE, Outcome::CERTIFICATE_NOT_ACCEPTED,
+                            Outcome::CERTIFICATES_NOT_READABLE, Outcome::OTHER_STATUS, Outcome::REPLY_NOT_UNDERSTOOD, Outcome::CANCELLED}) {
         reply.outcome = outcome;
         lines += DescribeOutcome(reply, "XB LIVE") + "\n";
     }
@@ -2745,6 +2746,7 @@ void CheckConsoleRegistration()
           "registering this console with XB LIVE\nXB LIVE registered this console\nXB LIVE rejected this console's keys\n"
           "XB LIVE: too many requests, try later\nXB LIVE does not take this console's hard disk key\n"
           "XB LIVE does not take this console's serial number\nXB LIVE's registration not reachable\nXB LIVE's certificate not accepted\n"
+          "certificate list not readable, restart XODK Dash\n"
           "XB LIVE's registration answered 503\nXB LIVE's registration reply not understood\nregistration with XB LIVE cancelled\n"
           "Insignia: HDD key invalid\nInsignia accepted the registration and gave no account yet\n");
     Check("no line holds a key, an id or the serial number",

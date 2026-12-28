@@ -11,16 +11,19 @@ make dash                                  # at the top of XODK's source tree: b
 make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: build/sdk/xodk/tools/xodk_dash/build/xbox/
 ```
 
-Three files belong together in the dash's folder on the console:
+The dash is one file to install:
 
 | File | Holds | Without it |
 |---|---|---|
-| `xodk_dash.xbe` | the dash | |
-| `ca_bundle.pem` | the certificate authorities a service's web interface is checked against | no console is registered at XB LIVE or Insignia (XBOX LIVE, below) |
+| `xodk_dash.xbe` | the dash, with the certificate authorities a service's web interface is checked against inside it | |
 | `xodk_dash.ini` | [its settings](#settings-xodk_dashini) | the dash writes one with the defaults |
 
-`bin/xodk console setup`, `bin/xodk console install-dash` and `bin/xodk xemu setup` install the first two and leave a
-settings file that is there as it is (`xemu setup` sets its two FTP lines). An update by hand copies `ca_bundle.pem` with the XBE.
+`bin/xodk console setup`, `bin/xodk console install-dash` and `bin/xodk xemu setup` install the XBE and leave a
+settings file that is there as it is (`xemu setup` sets its two FTP lines). The certificate authorities (Mozilla's
+list, 200 KB) are a section of the XBE that the kernel never loads: the dash reads it from its own XBE on disk for the
+time a console is registered, and it takes no memory otherwise. A dash whose XBE was replaced while it runs is started
+again before it registers a console (the activity log says `certificate list not readable, restart XODK Dash`
+otherwise, and nothing is sent).
 
 ## The screen
 
@@ -166,8 +169,8 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     again. XB LIVE is sent the console's serial number, its network card's address, its online key as the EEPROM holds
     it and its hard-disk key, with the gamertags of that service's profiles on the console; Insignia the serial
     number, the hard-disk key and the online key. The server's certificate must verify against the certificate
-    authorities in `ca_bundle.pem` beside the dash's XBE: without the file, or with a certificate that does not verify,
-    nothing is sent. The keys are never logged or shown. RECOVER at a service other than the one with
+    authorities the dash carries inside its XBE: with a certificate that does not verify, or a list that cannot be read
+    from the XBE, nothing is sent. The keys are never logged or shown. RECOVER at a service other than the one with
     `team-assembly.com` needs the console's account to be that service's: until then it is dim and says CONSOLE NOT
     REGISTERED WITH and the service's name while it has the focus (SETTING UP CONSOLE ACCOUNT while the service is asked). The service with `team-assembly.com`
     registers a console inside its ADD and RECOVER, so its two buttons do not go by the account.

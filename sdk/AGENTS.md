@@ -145,7 +145,7 @@ include /path/to/xodk/xodk.mk
 
 Lay the folder out as style guide section 3.1 shows: `src/` by functional area with headers beside code, `assets/`,
 `third_party/` for pinned other people's code, `build/` for output. Settings are at the top of `xodk.mk`:
-`XODK_SAVE_IMAGE`, `XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
+`XODK_SAVE_IMAGE`, `XODK_XBE_FILES`, `XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
 `XODK_CFLAGS_EXTRA`, `XODK_LIBRARIES_EXTRA`, `XODK_TEXTURE_OPTIONS`, `XODK_DEBUG`. Start a title by copying
 `hello_world/` or the closest sample; keep its `CLAUDE.md`/`AGENTS.md` import.
 

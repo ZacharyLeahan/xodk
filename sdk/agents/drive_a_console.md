@@ -20,7 +20,7 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
   (XODK Dash or OXOS's own), `bin/xodk console setup --ftp HOST --no-boot-video` does the rest, then
   `bin/xodk console reboot`. `--dry-run` says what it would change, and every file it changes is kept as
   `NAME.xodk-backup`. What it sets:
-  - XODK Dash installed as `C:\OXOS\apps\xodk_dash.xbe` with its `ca_bundle.pem` beside it, first in `[dashboard]` of
+  - XODK Dash installed as `C:\OXOS\apps\xodk_dash.xbe` (one file), first in `[dashboard]` of
     `C:\OXOS\oxos_settings.ini` (the console boots ready for deploys);
   - the debugger extension `oxos_gdb` turned on (`C:\OXOS\oxos_extensions.ini`, settings in
     `C:\OXOS\extensions\oxos_gdb.ini`);

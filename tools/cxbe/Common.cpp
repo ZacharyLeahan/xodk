@@ -58,6 +58,8 @@ int ParseOptions(char *argv[], int argc, const Option *options, char *szErrorMes
             if(CompareString(szOption, option->key))
             {
                 strncpy(option->value, szParam, OPTION_LEN);
+                if(option->values)
+                    option->values->push_back(szParam);
                 break;
             }
 

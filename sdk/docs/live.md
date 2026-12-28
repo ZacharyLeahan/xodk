@@ -73,9 +73,10 @@ XODK_TITLE_VERSION := 3     # a 32-bit number, decimal or 0x00010002; 0 when uns
 
 ## A service to develop against: XODK Live
 
-XODK Live is an Xbox Live service for developing and testing titles. It takes any title ID and version, so a new title
-signs in without being announced to anyone, and it has what this guide covers: sign-in, presence, friends and
-invitations, sessions, leaderboards, and a relay for two consoles whose networks do not let them reach each other.
+XODK Live is XODK's own Xbox Live development server, free for developers to test their titles on. It takes any title
+ID and version, so a new title signs in without being announced to anyone, and it has what this guide covers: sign-in,
+presence, friends and invitations, sessions, leaderboards, and a relay for two consoles whose networks do not let them
+reach each other.
 
 To put a console on it, in XODK Dash's XBOX LIVE tab:
 

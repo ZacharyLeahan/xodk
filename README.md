@@ -18,7 +18,7 @@
 </tr>
 <tr>
 <td align="center" valign="middle"><img src="docs/images/multi_platform.png" alt="Multi-platform support: Windows, macOS and Linux" width="430"></td>
-<td align="center" valign="middle"><a href="https://xb.live"><img src="https://xb.live/icon.png" alt="XB Live" height="130"></a><br><b><a href="https://xb.live">XB LIVE</a></b></td>
+<td align="center" valign="middle"><a href="https://xb.live"><img align="middle" src="https://xb.live/icon.png" alt="XB LIVE" width="110"></a> &nbsp; <a href="https://insignia.live"><img align="middle" src="https://insignia.live/img/logo.svg" alt="Insignia" width="80"></a> &nbsp; <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live"><img align="middle" src="docs/images/xodk_live.svg" alt="XODK Live" width="170"></a><br><b><a href="https://xb.live">XB LIVE</a> &nbsp;·&nbsp; <a href="https://insignia.live">Insignia</a> &nbsp;·&nbsp; <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a></b></td>
 </tr>
 <tr>
 <td valign="top"><sub>Develop, debug and profile original Xbox titles on Windows, macOS or Linux, and target xemu or console hardware, with remote deployment, debugging and profiling, and automated xemu set-up.</sub></td>

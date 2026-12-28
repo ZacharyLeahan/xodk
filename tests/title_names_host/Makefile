@@ -13,17 +13,19 @@ SOURCES := \
     $(XODK)/src/console/saves/title_names.cpp \
     $(XODK)/src/title/xbe_names.cpp \
     $(XODK)/tests/title_names_host/main.cpp
-HEADERS := $(XODK)/src/console/saves/saves.hpp $(XODK)/src/title/title.hpp
+HEADERS := $(XODK)/src/console/saves/saves.hpp $(XODK)/src/title/title.hpp $(XODK)/src/graphics/image/image.hpp
 FLAGS := -std=c++23 -O1 -g -Wall -Wextra -Werror -I$(BUILD)/include
 
 .PHONY: all run clean
 all: run
 
-# The two public headers where the SDK puts them (<xodk/console/saves.hpp>, <xodk/title/title.hpp>).
+# The public headers where the SDK puts them (<xodk/console/saves.hpp>, <xodk/title/title.hpp> and the
+# <xodk/graphics/image.hpp> it includes).
 $(BUILD)/include.stamp: $(lastword $(MAKEFILE_LIST))
-	@mkdir -p $(BUILD)/include/xodk/console $(BUILD)/include/xodk/title
+	@mkdir -p $(BUILD)/include/xodk/console $(BUILD)/include/xodk/title $(BUILD)/include/xodk/graphics
 	ln -sf $(XODK)/src/console/saves/saves.hpp $(BUILD)/include/xodk/console/
 	ln -sf $(XODK)/src/title/title.hpp $(BUILD)/include/xodk/title/
+	ln -sf $(XODK)/src/graphics/image/image.hpp $(BUILD)/include/xodk/graphics/
 	touch $@
 
 $(BUILD)/title_names_host: $(SOURCES) $(HEADERS) $(BUILD)/include.stamp $(lastword $(MAKEFILE_LIST))

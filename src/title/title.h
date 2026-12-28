@@ -39,6 +39,11 @@ typedef enum xodk_title_disc_image_result {
     XODK_TITLE_DISC_IMAGE_FAILED = 4,
 } xodk_title_disc_image_result;
 
+typedef enum xodk_title_image_kind {
+    XODK_TITLE_IMAGE_KIND_TITLE = 0,
+    XODK_TITLE_IMAGE_KIND_SAVE = 1,
+} xodk_title_image_kind;
+
 typedef enum xodk_title_disc_state {
     XODK_TITLE_DISC_STATE_TITLE = 0,
     XODK_TITLE_DISC_STATE_DVD_MOVIE = 1,
@@ -88,6 +93,10 @@ __attribute__((noreturn)) void xodk_title_launch_disc(void);
 bool xodk_title_read_title_name(const char *xbe_path, char *name, size_t size);
 // The title ID in the XBE's certificate; false when the file is not an XBE.
 bool xodk_title_read_title_id(const char *xbe_path, uint32_t *title_id);
+// ReadXbeImage: the XBE's title image or save image as A8R8G8B8 pixels in pixels (room for capacity of them), its size
+// in width and height; false when the XBE has none, it is not a DXT1 texture or it has more pixels than capacity.
+bool xodk_title_read_xbe_image(const char *xbe_path, xodk_title_image_kind kind, uint32_t *pixels, size_t capacity, uint32_t *width,
+                               uint32_t *height);
 // LaunchTitleAndReturn: the launch with the caller's path noted for xodk_title_return_to_caller.
 bool xodk_title_launch_title_and_return(const char *path, const void *data);
 // The caller's kernel path in path (size bytes); false when this title has no caller.

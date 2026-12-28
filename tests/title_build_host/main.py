@@ -9,7 +9,9 @@ The SDK's own xodk.mk and make/rules.mk build a title in a folder made here, wit
 object lands in build/shared/, outside build/bin/): a header change must rebuild the objects that include it, and only
 those, in all three places (github.com/kooscode/xodk/issues/10). A title is also built again whole when the SDK it
 names changes its version or its folder, whatever the dates of the SDK's files, and the record of what goes into its
-XBE changes with the title's version."""
+XBE changes with the title's version. The title's pictures (XODK_TITLE_IMAGE, XODK_SAVE_IMAGE) are checked by the
+commands make would run for the XBE: the SDK's own picture when the title names none, the title's when it names one,
+none for `none`, and a build that fails with the setting's name when the picture is not there."""
 import os
 import pathlib
 import shutil
@@ -199,6 +201,54 @@ make("XODK_TITLE_VERSION=3", "objects")
 check(settings.stat().st_mtime_ns == first_time, "the same version again leaves the record as it is")
 make("XODK_TITLE_VERSION=0x00010002", "objects")
 check(settings.read_text().splitlines()[-1] == "0x00010002" and settings.stat().st_mtime_ns != first_time, "another version changes it again")
+
+# The title's pictures, by the commands make would run for the XBE (make -n: nothing is linked here). A title that names
+# none gets the SDK's own picture at both sizes, and cxbe is handed both files.
+# The title builds with the SDK in the other folder by now; empty files stand in for the SDK's title_image tool and
+# for the script the link step names.
+sdk = other_sdk
+(sdk / "share" / "images").mkdir(parents=True)
+shutil.copy(TREE / "sdk" / "share" / "images" / "default_title_image.png", sdk / "share" / "images" / "default_title_image.png")
+(sdk / "bin" / "title_image").write_text("")
+(sdk / "bin" / "compact_unwind_tables.py").write_text("")
+xbe = str(title / "build" / "xbox" / "default.xbe")
+
+
+def commands(*settings):
+    """The commands make would run to build the XBE with these settings, one a line."""
+    return make("-n", *settings, xbe).stdout
+
+
+default = commands()
+default_picture = str(sdk / "share" / "images" / "default_title_image.png")
+check(f"--size 128 --setting XODK_TITLE_IMAGE '{default_picture}'" in default and f"--size 64 --setting XODK_TITLE_IMAGE '{default_picture}'" in default,
+      "a title that names no picture gets the SDK's own as its title image and its save image")
+check("-TITLEIMAGE:" in default and "title_image.xbx" in default and "-SAVEIMAGE:" in default and "save_image.xbx" in default,
+      "cxbe is handed the title image and the save image")
+(title / "icon.png").write_bytes((sdk / "share" / "images" / "default_title_image.png").read_bytes())
+named = commands("XODK_TITLE_IMAGE=icon.png")
+check(f"--size 128 --setting XODK_TITLE_IMAGE '{title / 'icon.png'}'" in named and f"--size 64 --setting XODK_TITLE_IMAGE '{title / 'icon.png'}'" in named,
+      "a title's own picture is its title image and, scaled down, its save image")
+(title / "save.png").write_bytes((title / "icon.png").read_bytes())
+both = commands("XODK_TITLE_IMAGE=icon.png", "XODK_SAVE_IMAGE=save.png")
+check(f"--size 128 --setting XODK_TITLE_IMAGE '{title / 'icon.png'}'" in both and f"--size 64 --setting XODK_SAVE_IMAGE '{title / 'save.png'}'" in both,
+      "a save image of its own is made from its own picture")
+none = commands("XODK_TITLE_IMAGE=none")
+check("title_image" not in none and "-TITLEIMAGE:" not in none and "-SAVEIMAGE:" not in none and "cxbe" in none,
+      "XODK_TITLE_IMAGE = none builds the XBE without pictures")
+no_save = commands("XODK_SAVE_IMAGE=none")
+check("-TITLEIMAGE:" in no_save and "-SAVEIMAGE:" not in no_save and "--size 64" not in no_save, "XODK_SAVE_IMAGE = none leaves the save image out alone")
+only_save = commands("XODK_TITLE_IMAGE=none", "XODK_SAVE_IMAGE=save.png")
+check("-TITLEIMAGE:" not in only_save and "-SAVEIMAGE:" in only_save, "a save image without a title image is built alone")
+missing = make("XODK_TITLE_IMAGE=nothing.png", str(title / "build" / "bin" / "title_image.xbx"))
+check(missing.returncode != 0 and "XODK_TITLE_IMAGE" in missing.stderr and "nothing.png" in missing.stderr
+      and not (title / "build" / "bin" / "title_image.xbx").exists(),
+      f"a picture that is not there fails the build with its setting's name ({missing.stderr.strip()[-200:]})")
+missing_save = make("XODK_SAVE_IMAGE=nothing.png", str(title / "build" / "bin" / "save_image.xbx"))
+check(missing_save.returncode != 0 and "XODK_SAVE_IMAGE" in missing_save.stderr, "a missing save image names XODK_SAVE_IMAGE")
+record = settings.read_text().splitlines()
+check(make("XODK_TITLE_IMAGE=icon.png", "objects").returncode == 0 and settings.read_text().splitlines() != record
+      and str(title / "icon.png") in settings.read_text(), "a new picture changes the record of the XBE's settings")
 
 shutil.rmtree(folder)
 print(f"title_build_host: done, {failures} failed", flush=True)

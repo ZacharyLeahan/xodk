@@ -25,7 +25,8 @@ afterwards (`optimize.md`), and every cut is the person's choice.
 
 1. **Decide the look** with the person before the code: the mood, the light (time of day, the key light, its colour),
    what shines, what reflects, what moves. Then give every surface and object a look from
-   [`docs/effects.md`](../docs/effects.md) (its first table maps looks to features, samples and costs).
+   [`docs/effects.md`](../docs/effects.md) (its first table maps looks to features, samples and costs). Ask about the
+   title's icon in the same conversation (`../AGENTS.md`, "A title's project").
 2. **Build on the default stack**, copying the samples' code (`gl_per_pixel_lighting`, `gl_shadow`, `gl_water`,
    `gl_glow`, `showcase/neon_alley`), not on fixed-function lighting with plans to upgrade.
 3. **Measure each pass** on a console (`gl::BeginPass`) and spend the frame: GPU time left under about 13 ms at 60 fps

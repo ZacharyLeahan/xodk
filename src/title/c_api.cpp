@@ -20,6 +20,8 @@ static_assert(XODK_TITLE_LAUNCH_PAGE_BYTES == title::LAUNCH_PAGE_BYTES);
 static_assert(XODK_TITLE_LAUNCH_KIND_BY_TITLE == static_cast<uint32_t>(title::LaunchKind::BY_TITLE));
 static_assert(XODK_TITLE_LAUNCH_KIND_BY_DASHBOARD == static_cast<uint32_t>(title::LaunchKind::BY_DASHBOARD));
 static_assert(XODK_TITLE_LAUNCH_KIND_UNKNOWN == static_cast<uint32_t>(title::LaunchKind::UNKNOWN));
+static_assert(XODK_TITLE_IMAGE_KIND_TITLE == static_cast<uint32_t>(title::TitleImageKind::TITLE));
+static_assert(XODK_TITLE_IMAGE_KIND_SAVE == static_cast<uint32_t>(title::TitleImageKind::SAVE));
 static_assert(XODK_TITLE_DISC_IMAGE_SUCCESS == static_cast<uint32_t>(title::DiscImageResult::SUCCESS));
 static_assert(XODK_TITLE_DISC_IMAGE_INVALID_PATH == static_cast<uint32_t>(title::DiscImageResult::INVALID_PATH));
 static_assert(XODK_TITLE_DISC_IMAGE_NOT_FOUND == static_cast<uint32_t>(title::DiscImageResult::NOT_FOUND));
@@ -159,6 +161,18 @@ extern "C" bool xodk_title_read_title_id(const char *xbe_path, uint32_t *title_i
     if (!title::ReadXbeTitle(xbe_path, &read))
         return false;
     *title_id = read.id;
+    return true;
+}
+
+extern "C" bool xodk_title_read_xbe_image(const char *xbe_path, xodk_title_image_kind kind, uint32_t *pixels, size_t capacity, uint32_t *width,
+                                          uint32_t *height)
+{
+    graphics::image::Image image;
+    if (!title::ReadXbeImage(xbe_path, static_cast<title::TitleImageKind>(kind), &image) || image.pixels.size() > capacity)
+        return false;
+    std::memcpy(pixels, image.pixels.data(), image.pixels.size() * sizeof(uint32_t));
+    *width = image.width;
+    *height = image.height;
     return true;
 }
 

@@ -101,6 +101,8 @@ Saves go where the dashboard looks, so its memory screen lists them under the ti
 ```
 E:\UDATA\<title ID>\           eight hexadecimal digits: XODK_TITLE_ID in the Makefile
     TitleMeta.xbx              the title's name (XODK_TITLE)
+    TitleImage.xbx             the title image (XODK_TITLE_IMAGE), shown beside the title
+    SaveImage.xbx              the save image (XODK_SAVE_IMAGE), shown beside each save without one of its own
     <save>\                    one folder per save
         SaveMeta.xbx           the save's name, as the dashboard shows it
         ...                    the title's files
@@ -124,7 +126,63 @@ SDL does the same:
 | `SDL_GetUserFolder` | the title's folder |
 | `SDL_GetBasePath`, `SDL_OpenTitleStorage` | the title's own folder, `D:\` |
 
+The two pictures are written by the first `PrepareTitleFolder`, `OpenSave` or `ListSaves` of a run, from the title's
+XBE, and again only when they changed. A save that needs a picture of its own writes a `SaveImage.xbx` into its folder.
+
 Sample: `samples/system/saves`.
+
+## Title images
+
+A title's XBE carries two pictures for dashboards: the title image, its icon in a list of titles, and the save image,
+shown beside its saved data. Two settings in the title's Makefile name them, before the `include` of `xodk.mk`:
+
+```make
+XODK_TITLE_IMAGE := assets/icon.png      # the title's icon
+XODK_SAVE_IMAGE := assets/save.png       # optional: the picture beside its saved data
+```
+
+| Setting | Value | The XBE carries |
+|---|---|---|
+| `XODK_TITLE_IMAGE` | a picture, relative to the Makefile | that picture as the title image, 128 x 128 |
+| | not set | XODK's mark (`share/images/default_title_image.png`) |
+| | `none` | no title image; dashboards show their own placeholder |
+| `XODK_SAVE_IMAGE` | a picture | that picture as the save image, 64 x 64 |
+| | not set | the title image's picture, scaled to 64 x 64 (none when the title image is `none`) |
+| | `none` | no save image |
+
+What the picture must be, and what the build makes of it (`bin/title_image`):
+
+| | |
+|---|---|
+| File type | PNG, JPEG, BMP or TGA |
+| Size | any; scaled to 128 x 128 (title image) or 64 x 64 (save image) |
+| Recommended source | square, 256 x 256 or larger, so the scaling has detail to work from |
+| A picture that is not square | fitted into the square with its proportions kept, centred, on black |
+| Transparency | none in the XBE: transparent parts become black and soft edges blend into black. Draw the icon on the background it should have |
+| Compression | DXT1: two 16-bit colours for each block of 4 x 4 texels. Bold shapes and strong contrast survive; thin lines, small lettering and smooth gradients suffer |
+| Drawn size | small: XODK Dash's list draws it at about 23 x 23 pixels at 720p and 15 x 15 at 480p. The icon should read at that size |
+| Where to keep it | with the title's other assets, `assets/icon.png` (the layout in `docs/cpp_style.md`, section 3.1) |
+
+- A picture that is not there, or is no picture, fails the build with the setting's name.
+- The XBE holds each as one texture in an XPR0 container, in the sections `$$XTIMAGE` and `$$XSIMAGE`. The kernel never
+  loads them, so they cost a running title no memory; the XBE grows by 16 KB.
+- Beside the title's saved data, the saves module writes both as `TitleImage.xbx` and `SaveImage.xbx`
+  ([saves](#saves)), where the dashboard's memory screen reads them.
+- `make iso` gives the ISO launcher the title's own title image, so a dashboard shows the title's icon for the
+  launcher; a title without one gets a launcher without. The launcher carries no save image.
+
+A dashboard reads another title's picture with `xodk/title/title.hpp`:
+
+| Call | Gives |
+|---|---|
+| `ReadXbeImage(path, TitleImageKind::TITLE, &image)` | the picture as A8R8G8B8 pixels (`graphics::image::Image`) |
+| `ReadXbeImageFile(path, kind, &file)` | the XPR0 file as the XBE holds it |
+| `ParseImageFile(file, &compressed)` | its DXT1 blocks for the GPU (`canvas::CreateCompressedTexture`, `gl::UploadCompressedImage`) |
+| `DecodeImageFile(file, &image)` | its pixels, also for a `TitleImage.xbx` or `SaveImage.xbx` |
+| `ReadOwnImageFile(kind, &file)` | the running title's own, read from its XBE on D: |
+
+Each reads the XBE's headers and the section: once when a list is built, never each frame. Only DXT1 textures are
+decoded; an XBE whose picture is in another format reads as having none.
 
 ## Memory units
 

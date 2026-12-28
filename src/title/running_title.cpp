@@ -40,6 +40,25 @@ bool GetImagePath(char *path, size_t size)
     return true;
 }
 
+// The title's XBE is the file the kernel loaded it from, in the title's folder, which is D: (the kernel keeps the file
+// open and shares it for reading).
+bool ReadOwnImageFile(TitleImageKind kind, std::vector<uint8_t> *file)
+{
+    constexpr char TITLE_DRIVE[] = "D:\\";
+    char path[MAX_PATH];
+    file->clear();
+    if (!GetImagePath(path, sizeof(path)))
+        return false;
+    const char *separator = strrchr(path, '\\');
+    const char *fileName = separator != nullptr ? separator + 1 : path;
+    char drivePath[MAX_PATH];
+    if (strlen(fileName) + sizeof(TITLE_DRIVE) > sizeof(drivePath))
+        return false;
+    strcpy(drivePath, TITLE_DRIVE);
+    strcat(drivePath, fileName);
+    return ReadXbeImageFile(drivePath, kind, file);
+}
+
 std::optional<Section> FindSection(const char *name)
 {
     const XBE_FILE_HEADER *header = CURRENT_XBE_HEADER;

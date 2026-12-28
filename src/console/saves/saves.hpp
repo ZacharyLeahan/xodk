@@ -5,6 +5,8 @@
 //
 //     E:\UDATA\<title ID>\                the title's folder: eight lower-case hexadecimal digits (title::GetTitleId)
 //         TitleMeta.xbx                   "TitleName=<the title's name>" (title::GetTitleName)
+//         TitleImage.xbx                  the title image, as the title's XBE holds it (XODK_TITLE_IMAGE in its Makefile)
+//         SaveImage.xbx                   the save image (XODK_SAVE_IMAGE), shown beside each save without one of its own
 //         <save folder>\                  one per save, named from the save's name
 //             SaveMeta.xbx                "Name=<the save's name>", what the dashboard shows for the save
 //             ...                         the title's own files
@@ -47,7 +49,10 @@ enum class SaveResult : uint8_t {
 [[nodiscard]] const char *DescribeSaveResult(SaveResult result);
 
 // Makes the running title's folder (E:\UDATA\<title ID>\) and its TitleMeta.xbx, rewriting that when the title's name
-// changed, and puts the folder's path, with its closing backslash, in path. Maps E: first if a title unmapped it.
+// changed, and puts the folder's path, with its closing backslash, in path. Maps E: first if a title unmapped it. The
+// first call of a run also puts the title's pictures there as TitleImage.xbx and SaveImage.xbx, read from the title's
+// XBE (two file reads, and two writes when the folder is new or the pictures changed); a save that needs a picture of
+// its own writes a SaveImage.xbx into its folder.
 [[nodiscard]] SaveResult PrepareTitleFolder(std::string *path);
 
 // Opens the save called name (UTF-8): its folder in the title's folder, made with its SaveMeta.xbx when it is new. path

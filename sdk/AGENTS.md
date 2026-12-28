@@ -43,6 +43,7 @@ what to trade.
 | Vertex programs and pixel setups from text, on the push buffer or beside SDL's renderer | `docs/shaders.md` |
 | Sound, APU voices, DSP effects, mixing cost | `docs/audio.md` |
 | Files, saves, INI/JSON, archives | `docs/files.md` |
+| A title's icon in dashboards, the picture beside its saves | `docs/system.md`, "Title images" |
 | Network, sockets, TLS, HTTPS | `docs/networking.md` |
 | An Xbox Live title: sign-in, sessions between consoles, sockets over secure addresses, NAT, friends, invitations, leaderboards, test builds, debugging | `agents/live.md` (the rules), `docs/live.md` (the reference) |
 | Video playback | `docs/media.md` |
@@ -134,6 +135,7 @@ Before calling a title done, check:
 XODK_TITLE := My Title                         # the name the dashboard shows
 XODK_TITLE_ID := AB-001                        # two letters and a number, or eight hex digits (saves folder)
 XODK_TITLE_VERSION := 1                        # the version an online service is told at sign-in (optional)
+XODK_TITLE_IMAGE := assets/icon.png            # the icon dashboards show, any size (unset: XODK's mark; none: no picture)
 XODK_SOURCES := src/main.cpp src/world/world.cpp  # every source, relative to the Makefile
 XODK_DISC_FILES := assets/sounds assets/music  # files and folders copied into build/xbox/ (the title's D:)
 XODK_TEXTURES := assets/textures/wall.png      # pictures compressed into DDS files at build time
@@ -142,9 +144,25 @@ include /path/to/xodk/xodk.mk
 
 Lay the folder out as style guide section 3.1 shows: `src/` by functional area with headers beside code, `assets/`,
 `third_party/` for pinned other people's code, `build/` for output. Settings are at the top of `xodk.mk`:
-`XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
+`XODK_SAVE_IMAGE`, `XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
 `XODK_CFLAGS_EXTRA`, `XODK_LIBRARIES_EXTRA`, `XODK_TEXTURE_OPTIONS`, `XODK_DEBUG`. Start a title by copying
 `hello_world/` or the closest sample; keep its `CLAUDE.md`/`AGENTS.md` import.
+
+**Settle the icon at the start.** When you set up or build a title whose Makefile sets no `XODK_TITLE_IMAGE`, ask the
+person once, before the first build, whether they want their own icon in dashboards, and offer to put it in: they give
+a picture file, you copy it to `assets/icon.png` in the title's folder and add `XODK_TITLE_IMAGE := assets/icon.png`
+before the `include`. Tell them what the picture should be:
+
+- a PNG, JPEG, BMP or TGA file; any size works, best square and 256 x 256 or larger;
+- the build scales it to 128 x 128 and compresses it (DXT1): bold shapes and strong contrast survive, thin lines,
+  small lettering and smooth gradients do not;
+- no transparency: transparent parts become black, so it is drawn on the background it should have; a picture that is
+  not square gets black bars;
+- it must read small: a dashboard's list draws it at about 23 pixels.
+
+If they have none or decline, leave the setting out, tell them dashboards will show XODK's mark for the title, and do
+not ask again in the session. `XODK_SAVE_IMAGE` (the picture beside saved data, 64 x 64, by default the icon scaled
+down), `none` and where the pictures end up: `docs/system.md`, "Title images".
 
 ## The loop: build, run, look, debug, measure
 

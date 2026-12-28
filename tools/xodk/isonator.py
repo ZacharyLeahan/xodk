@@ -174,6 +174,12 @@ class Xbe:
         self.what = what
         self.base, self.header_size, self.image_size = struct.unpack_from("<III", data, 0x104)
         self.cert = struct.unpack_from("<I", data, 0x118)[0] - self.base
+        self.read_sections()
+
+    def read_sections(self):
+        """The section list as the XBE's section headers have it now: read at the start, and again after every change
+        to the headers, so that it names every section (an added one too) and where each one's header is."""
+        data = self.data
         self.count, sec_va = struct.unpack_from("<II", data, 0x11C)
         self.sections = []
         for i in range(self.count):
@@ -182,6 +188,21 @@ class Xbe:
             end = data.index(b"\0", name_va - self.base)
             name = data[name_va - self.base:end].decode("latin-1")
             self.sections.append({"name": name, "flags": flags, "va": va, "vsize": vsize, "raw": raw, "rsize": rsize, "header": at})
+
+    def find_overlap(self):
+        """What is wrong with where the sections lie, or None: two sections that share addresses in memory or bytes in
+        the file, or one that reaches past the image's size or the file's end."""
+        for kind, start, size in (("addresses", "va", "vsize"), ("file bytes", "raw", "rsize")):
+            placed = sorted((s for s in self.sections if s[size] > 0), key=lambda s: s[start])
+            for before, after in zip(placed, placed[1:]):
+                if before[start] + before[size] > after[start]:
+                    return f"sections {before['name']} and {after['name']} share {kind}"
+        for s in self.sections:
+            if s["va"] + s["vsize"] > self.base + self.image_size:
+                return f"section {s['name']} reaches past the image's size"
+            if s["raw"] + s["rsize"] > len(self.data):
+                return f"section {s['name']} reaches past the file's end"
+        return None
 
     def section(self, name):
         for s in self.sections:
@@ -231,7 +252,10 @@ class Xbe:
         va = (va + 0xFFF) & ~0xFFF
         raw = (len(d) + 0xFFF) & ~0xFFF
         digest = hashlib.sha1(struct.pack("<I", len(payload)) + payload).digest()
-        entry = struct.pack("<IIIIIIIII", flags, va, len(payload), raw, len(payload), self.base + names, self.base + counters, self.base + counters,
+        # The header's fields (Caustik's ".XBE File Format"): flags, address and size in memory, place and size in the
+        # file, the name's address, the section's reference count (0: not loaded), the addresses of the two shared
+        # page counters, the digest.
+        entry = struct.pack("<IIIIIIIII", flags, va, len(payload), raw, len(payload), self.base + names, 0, self.base + counters,
                             self.base + counters + 2) + digest
         d[table + self.count * 0x38:table + (self.count + 1) * 0x38] = entry
         d += bytes(raw - len(d)) + payload
@@ -241,16 +265,21 @@ class Xbe:
         self.image_size = max(self.image_size, va + len(payload) - self.base)
         struct.pack_into("<III", d, 0x104, self.base, self.header_size, self.image_size)
         struct.pack_into("<II", d, 0x11C, self.count, self.base + table)
+        # The next section added must lie after this one, and the headers have moved: the list is read again.
+        self.read_sections()
 
 
 # Certificate fields copied from the title's XBE: title ID, title name, alternate title IDs, region, ratings, disc number, version. The launcher keeps its own media
 # types (it runs from the hard disk) and keys.
 CERT_COPY = ((0x08, 4), (0x0C, 80), (0x5C, 64), (0xA0, 4), (0xA4, 4), (0xA8, 4), (0xAC, 4))
 TITLE_IMAGE = "$$XTIMAGE"
+SAVE_IMAGE = "$$XSIMAGE"
 
 
 def make_launcher(template, title_xbe, shown_name=None):
-    """The launcher XBE for a title: the template with the title's identity and title image."""
+    """The launcher XBE for a title: the template with the title's identity and its own title image (a title without
+    one leaves the launcher without: the template carries none). The title's save image stays in the title's XBE: the
+    launcher saves nothing, and nothing reads a save image from it."""
     out = Xbe(bytes(template.data), template.what)
     for off, n in CERT_COPY:
         out.data[out.cert + off:out.cert + off + n] = title_xbe.data[title_xbe.cert + off:title_xbe.cert + off + n]
@@ -259,7 +288,11 @@ def make_launcher(template, title_xbe, shown_name=None):
         out.data[out.cert + 0x0C:out.cert + 0x0C + 80] = name + bytes(80 - len(name))
     image = title_xbe.section_data(TITLE_IMAGE)
     if image and not out.section(TITLE_IMAGE):
-        out.add_section(TITLE_IMAGE, title_xbe.section(TITLE_IMAGE)["flags"] & ~0x4, image)  # bit 2: preload
+        out.add_section(TITLE_IMAGE, title_xbe.section(TITLE_IMAGE)["flags"] & ~0x2, image)  # 0x2: preload
+    # A launcher whose sections lie over each other is never written.
+    overlap = out.find_overlap()
+    if overlap:
+        fail(f"{template.what}: the launcher's {overlap}")
     return bytes(out.data)
 
 
@@ -526,8 +559,8 @@ def load_template(path):
     t = Xbe(open(path, "rb").read(), path)
     if not is_launcher(bytes(t.data)):
         fail(f"{path}: not an isonator launcher")
-    if t.section(TITLE_IMAGE):
-        fail(f"{path}: the template has a title image already; use the plain launcher")
+    if t.section(TITLE_IMAGE) or t.section(SAVE_IMAGE):
+        fail(f"{path}: the template has a title image or a save image already; use the plain launcher")
     return t
 
 

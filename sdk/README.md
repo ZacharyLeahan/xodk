@@ -67,6 +67,10 @@ int main()
 - Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`.
 - Textures: list pictures in `XODK_TEXTURES` and the build compresses them into DDS files ([OpenGL](docs/opengl.md#dds-files)).
 - `XODK_TITLE_ID` is the title's own ID, used for its saves ([system](docs/system.md)).
+- Icon: `XODK_TITLE_IMAGE := assets/icon.png` is the title's icon in dashboards (PNG, JPEG, BMP or TGA; any size,
+  best square and 256 x 256 or larger), and `XODK_SAVE_IMAGE` the picture beside its saved data. A title that names
+  none carries XODK's mark; `none` leaves the picture out. What the picture should be, and where it ends up:
+  [title images](docs/system.md#title-images).
 - `XODK_TITLE_VERSION` is the title's version in its XBE, which an online service is told at sign-in with the ID
   ([Xbox Live](docs/live.md)); two consoles meet in a session when both run the same ID and version.
 - Every setting (data files, C++ exceptions, extra flags and libraries) is listed at the top of `xodk.mk`.
@@ -90,11 +94,13 @@ xodk/
     libc.a  libc++.a  libc++abi.a  libunwind.a  libclang_rt.builtins.a   the standard libraries
     sdl_opengl.o  links SDL's OpenGL support into titles that use OpenGL with SDL (xodk.mk decides)
   bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler, texture_compressor (DDS files),
-                  check_kernel_imports.py, compact_unwind_tables.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
+                  title_image (title and save images), check_kernel_imports.py, compact_unwind_tables.py,
+                  xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
   make/           toolchain.mk and rules.mk (xodk.mk includes them), print_flags.mk (for bin/xodk-cc)
   share/          certificates/mozilla_ca_bundle.pem: the certificate authorities for HTTPS (XODK_CA_BUNDLE = yes puts it on the disc)
                   fonts/vegur_regular.otf, vegur_bold.otf, vegur_light.otf: Vegur (CC0-1.0), a font family for menus and
                   tools (docs/ui.md, "Fonts")
+                  images/default_title_image.png: the title image of a title that names none
   vscode/         the VS Code files `make vscode` puts in a title's .vscode/ (manual/: `make vscode_manual`, without the extension)
   samples/        one complete title per folder; make in its folder builds it
   tools/          XODK Dash, the debug dashboard (source and its prebuilt xodk_dash.xbe), and isonator/, the launcher `make iso` and
@@ -122,7 +128,7 @@ Every area follows one pattern:
 
 | Area | Headers (all in `<xodk.hpp>`) | What it does |
 |---|---|---|
-| system | `xodk/console/`: `storage`, `memory_units`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output`; `xodk/profile/profile.hpp`; `xodk/version.h` | the profiler's recorder: spans with values, counter scopes, marks, counters, thread names, snapshots and allocation sites ([profiling](docs/profiler.md)); the SDK's version the title was built with (`xodk::GetVersion()`, `XODK_SDK_VERSION`), drives and free space, memory units (listing them, their FATX folders and files, raw sectors; [memory units](docs/system.md#memory-units)), dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others (with a way back to the caller, or with a launch type and title ID the launcher names), the disc in the drive, rebooting and switching off, contiguous memory, thread priorities, each thread's deepest stack use (`runtime::threads::GetStackUses`), LED, language, region, TV standard, locale, time zone, text on screen, debug output, state lines of free memory and every thread's stack use at a steady period (`debug::output::StartStateLines`) |
+| system | `xodk/console/`: `storage`, `memory_units`, `saves`, `system`, `front_panel`, `settings`; `xodk/title/title.hpp`; `xodk/runtime/`: `memory`, `threads`; `xodk/debug/`: `screen`, `output`; `xodk/profile/profile.hpp`; `xodk/version.h` | the profiler's recorder: spans with values, counter scopes, marks, counters, thread names, snapshots and allocation sites ([profiling](docs/profiler.md)); the SDK's version the title was built with (`xodk::GetVersion()`, `XODK_SDK_VERSION`), drives and free space, memory units (listing them, their FATX folders and files, raw sectors; [memory units](docs/system.md#memory-units)), dashboard saves, kernel version, CPU and board temperatures, CPU use, the running title and launching others (with a way back to the caller, or with a launch type and title ID the launcher names), an XBE's title ID, name and title image ([title images](docs/system.md#title-images)), the disc in the drive, rebooting and switching off, contiguous memory, thread priorities, each thread's deepest stack use (`runtime::threads::GetStackUses`), LED, language, region, TV standard, locale, time zone, text on screen, debug output, state lines of free memory and every thread's stack use at a steady period (`debug::output::StartStateLines`) |
 | graphics | `xodk/graphics/`: `video`, `gpu`, `gpu/push_buffer`, `shader`, `canvas`, `image`, `swizzle` | video modes, the NV2A (push buffer, framebuffers, vertical blank, GPU memory, its timer and report time stamps), vertex programs and pixel setups assembled from text ([shaders](docs/shaders.md)), 2D drawing on the GPU in a video mode the title prefers and inside overscan insets, with the Modern DOS fonts, TrueType and bitmap fonts and compressed textures (the canvas, [ui](docs/ui.md)), PNG/JPEG/BMP/TGA into textures, DXT compression and DDS files ([OpenGL](docs/opengl.md#dds-files)) |
 | math | `xodk/math/math.hpp` | vectors, matrices, quaternions in the GPU's layout; perspective, look-at, viewport |
 | audio | `xodk/audio/`: `apu`, `effects`, `voice_pool` | hardware voices (static, streamed, envelopes, 3D HRTF); voice pools with voice stealing and per-voice gain, pan and pitch updates; DSP effects ([audio](docs/audio.md)) |

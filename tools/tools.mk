@@ -45,3 +45,16 @@ $(TEXTURE_COMPRESSOR): $(TEXTURE_COMPRESSOR_SOURCES) $(XODK)/src/graphics/image/
 	    $(TEXTURE_COMPRESSOR_SOURCES)
 XODK_TOOLS += $(TEXTURE_COMPRESSOR)
 
+
+# The title image maker on the build machine (tools/title_image): a picture to the XPR0 file of a square DXT1 texture,
+# which cxbe puts into the XBE as the title image or the save image; stb_image reads the picture, stb_image_resize2
+# scales it and the image module's compressor makes the blocks. xodk.mk runs it for XODK_TITLE_IMAGE and XODK_SAVE_IMAGE.
+TITLE_IMAGE_TOOL := $(XODK_HOST_TOOLS)/title_image$(XODK_EXE)
+TITLE_IMAGE_TOOL_SOURCES := $(XODK)/tools/title_image/main.cpp \
+    $(addprefix $(XODK)/src/graphics/image/,block_compression.cpp compressed_images.cpp)
+$(TITLE_IMAGE_TOOL): $(TITLE_IMAGE_TOOL_SOURCES) $(XODK)/src/graphics/image/image_private.h $(XODK)/src/title/image_file_format.h | $(XODK_STAGED_HEADERS)
+	@mkdir -p $(@D)
+	@echo "[ HOST ] title_image"
+	$(QUIET)$(HOST_CXX) -std=c++23 -O2 $(XODK_PATH_MAP) -I$(XODK_SDK)/include -I$(XODK)/src -isystem $(XODK)/third_party/stb \
+	    -isystem $(XODK)/third_party/stb/deprecated -o $@ $(TITLE_IMAGE_TOOL_SOURCES)
+XODK_TOOLS += $(TITLE_IMAGE_TOOL)

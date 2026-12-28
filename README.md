@@ -56,6 +56,7 @@
 - **Network:** sockets, TLS and HTTPS.
 - **Xbox Live:** sign-in, sessions between consoles, friends, invitations and leaderboards ([guide](sdk/docs/live.md)).
 - **Disc images:** `make iso` builds a disc image of the title that xemu or an ISO launcher can mount.
+- **Title icons:** `XODK_TITLE_IMAGE` puts a picture into the XBE as its title image, which dashboards show beside the title.
 - **Performance guide:** real-console timings, plus the GPU traps xemu misses ([`PERFORMANCE.md`](sdk/PERFORMANCE.md), with an
   [effects cookbook](sdk/docs/effects.md)).
 - **Built for AI agents:** steering docs ([`AGENTS.md`](sdk/AGENTS.md), [`agents/`](sdk/agents/)) for building, deploying, debugging and profiling a title unattended.

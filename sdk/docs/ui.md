@@ -665,7 +665,10 @@ an `icon` (`FOLDER`, `FILE` or `NONE`), an arrow when `expandable` (pointing dow
 (dim, after the label), `note` (amber, after the label) and `info` (at the right). `labelScale = 1.5f` makes the rows that
 matter most larger (in the theme's `treeLabelFont` at scale 1 where it is set, so a loaded font stays sharp);
 `highlighted` draws a folder's icon in the accent; `dimmed` draws the icon, the label and the note dim, selected or not,
-for a row whose thing is not there (a folder on a drive that is not mounted).
+for a row whose thing is not there (a folder on a drive that is not mounted). `picture`, a canvas texture, takes the
+icon's place: a square 2 units less than the row is tall, the label after it (a title's icon,
+[title images](system.md#title-images)). Give it a texture of about as many pixels as it covers, 32 x 32 for a row of
+20 units at 720p: one drawn at less than half its size shimmers. C++ only: the C API's node has no picture.
 
 The tree draws what it is given: the title keeps which folders are open, lists the visible nodes each frame (a closed
 folder's children left out), and opens or closes a folder on A or right and left.
@@ -705,6 +708,14 @@ selector's colours are the theme's (`selectorFill`, `selectorText`, `selectorArr
 `PressForm` answers `CHANGED` when a value changed, and `PAST_START` or `PAST_END` when up or down would leave the form,
 so the title moves the focus to what is above or below it (APPLY and RESET, say). A field with `usable` false is greyed
 and passed by. `samples/ui/ui_settings` is four forms under tabs.
+
+**A form as a modal page**, for a few fields answered together (a name and a key, then a button):
+`ui::DrawFormPage(title, fields, state, line)` draws a panel centred on the dimmed screen, with a heading, the fields as
+rows and a line under them. The line says why the form cannot be sent yet (in the warning colour) or, with
+`ui::FormLine::HINT`, what the selected field takes (dim). The caller's clip and offset do not apply.
+`ui::PressForm` answers its presses, and a button that is not `usable` until the texts are valid is greyed and passed
+by. Draw a text field's keyboard (`ui::DrawModalKeyboard`) after the page. `ui::PlaceFormPage` gives its rectangles.
+XODK Dash's CREATE PROFILE and RECOVER PROFILE are such pages.
 
 ### Controls
 
@@ -772,13 +783,6 @@ seconds. `showCountdown = true` shows the seconds left beside that answer's hint
 With `timeoutWithController = false` the time runs only while no controller is plugged in, for a question at power-on
 that must go on by itself on a console with no pad.
 
-`ui::DrawFormPage(title, fields, state, reason)` draws a form as a modal page for a few fields answered together (a
-name and a key, then a button): a panel centred on the screen with a heading, the fields as rows and a line under
-them for why the form cannot be sent yet (in the warning colour) or, with `ui::FormLine::HINT`, for what the selected
-field takes (dim); the screen under it is dimmed and the caller's clip
-and offset do not apply. `ui::PressForm` answers its presses; a field that is not `usable` (the button, until the
-texts are valid) is greyed and passed by. `ui::PlaceFormPage` gives its rectangles.
-
 ### Text boxes and the on-screen keyboard
 
 A `ui::TextBoxState` holds a text, its caret and its longest length; `ui::DrawTextBox(rect, state, focused, placeholder,
@@ -841,8 +845,8 @@ alone, for a screen that lays the keyboard out in a panel of its own.
 other character a separator the keyboard writes by itself when its group is full, so the next key goes into the next
 group. With `keyboard.patternShortGroups` the separator's own key ends a group early (`10.`); a separator anywhere
 else, a space and a key past the last position are ignored; deleting after a separator takes the character before it
-too; the text is typed at its end only. `ui::OpenKeyboard` sets the layout's own pattern, so set a title's after it:
-the IPv4 layout has `ui::IPV4_PATTERN` (`___.___.___.___`, short groups), the others none. The text the title gets
+too; the text is typed at its end only, and the triggers do not move the caret. `ui::OpenKeyboard` sets the layout's
+own pattern, so set a title's after it: the IPv4 layout has `ui::IPV4_PATTERN` (`___.___.___.___`, short groups), the others none. The text the title gets
 back holds the separators as shown (`192.168.1.10`, `ABCD-EFGH-JKMN`); checking that it is a valid address or key
 stays the title's. The modal keyboard's preview shows the text and the rest of the pattern dim (`192.16_.___.___`).
 `ui::FormatPatternText` puts a text handed to the keyboard in the pattern's form.

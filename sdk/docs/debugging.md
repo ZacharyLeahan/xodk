@@ -21,7 +21,8 @@ Needs the OXOS BIOS v0.6.0 or later, over the network and over serial alike; its
    - `static_ip`: a fixed debug address instead of DHCP.
 3. A launcher on the console (XODK Dash, or OXOS's FTP server) receives the titles you send.
 
-The debugger costs 44 pages of the title's memory (25 with serial only).
+The debugger costs 44 pages of the title's memory (25 with serial only); every other extension takes its own share too
+([`PERFORMANCE.md`](../PERFORMANCE.md), section 11).
 
 ## VS Code with XODK's extension
 
@@ -45,7 +46,8 @@ Each entry:
 - opens to `Active`, `Location` (the title's path), `Debugger` (address, whether gdb is connected), `Kernel`, and
   `Titles` while XODK Dash runs: each title folder of `xodk_dash.ini` (the one deploys go to marked `(Deploy Target)`;
   right-click another for Set as Deploy Folder; `unavailable` when the console has no such drive or folder), its titles
-  by path with their XBEs (Launch; Delete for a dev build), and the XBEs directly in the folder (Launch);
+  by path with their XBEs (Launch; Delete for a dev build), and the XBEs directly in the folder (Launch). `Titles` says
+  `loading...` and fills in while the dash still reads its folders;
 - refreshes every 5 s while the view shows (and on its refresh button). What a console no longer says goes at once; a
   console that stops answering is greyed "not seen for N s" and, if found on the network, leaves the list after a minute;
 - becomes the active console on a click (shown in the status bar).
@@ -147,6 +149,8 @@ For a title:
   to a title's own statistics, and `NameCurrentThread` names a title's threads in them.
 - Frame rate, CPU and GPU time, draws and free memory every few seconds: `gl::BeginFrame` and `gl::EndFrame`
   ([frame statistics](opengl.md#frame-statistics)), to the debug output and to a log file for runs without gdb.
+- `xodk console info` prints the dash's facts and its title folders with their titles as JSON; `titlesComplete` is
+  false while the dash still reads them, and `--wait-for-titles SECONDS` waits for the whole list.
 - `make profile` (or `xodk profile capture HOST --for quick --out FILE.xprof --symbols build/bin/main.exe`, then
   `xodk profile report FILE.xprof`): records the running title and prints the verdict and the findings
   ([profiler](profiler.md)); OXOS 0.6.11 or later.

@@ -1,4 +1,4 @@
-# Drives, saves and memory units
+# Drives, disc images, saves, title images and memory units
 
 ## D: is the title's own folder
 

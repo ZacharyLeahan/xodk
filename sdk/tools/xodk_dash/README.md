@@ -1,14 +1,26 @@
 XODK Dash
 =========
 
-The debug dashboard of an OXOS development console: the builds XODK's deploy tool sends, FTP to the drives, the network
-settings, and the console's state at a glance, in the look of OXOS's other screens. OXOS installs it as
-`C:\OXOS\apps\xodk_dash.xbe`; it also runs as a plain title on stock kernels (the two OXOS-only SITE commands then say so).
+The debug dashboard of an OXOS development console: the builds XODK's deploy tool sends, FTP to the drives, the Xbox Live
+service and its profiles, the network settings, and the console's state at a glance, in the look of OXOS's other
+screens. OXOS installs it as `C:\OXOS\apps\xodk_dash.xbe`; it also runs as a plain title on stock kernels (the two
+OXOS-only SITE commands then say so).
 
 ```
 make dash                                  # at the top of XODK's source tree: build/sdk/xodk/tools/xodk_dash/xodk_dash.xbe
 make -C sdk/tools/xodk_dash [iso]           # in the tree, as a sample builds: build/sdk/xodk/tools/xodk_dash/build/xbox/
 ```
+
+Three files belong together in the dash's folder on the console:
+
+| File | Holds | Without it |
+|---|---|---|
+| `xodk_dash.xbe` | the dash | |
+| `ca_bundle.pem` | the certificate authorities a service's web interface is checked against | no console is registered at XB LIVE or Insignia (XBOX LIVE, below) |
+| `xodk_dash.ini` | [its settings](#settings-xodk_dashini) | the dash writes one with the defaults |
+
+`bin/xodk console setup`, `bin/xodk console install-dash` and `bin/xodk xemu setup` install the first two and leave a
+settings file that is there as it is (`xemu setup` sets its two FTP lines). An update by hand copies `ca_bundle.pem` with the XBE.
 
 ## The screen
 
@@ -114,8 +126,8 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
       (REGISTERING CONSOLE...), then the profile is created, stored
       on the console, listed and highlighted. On a page, up and down move between the rows and the button, A on a row
       types it on the keyboard, B leaves; the button is grey until the texts pass their checks. The line under the
-      rows says what a highlighted empty field looks like (NAME@DOMAIN; 12 CHARACTERS, AS E-MAILED), else why the
-      first text does not pass (GAMERTAG: NO DOUBLE SPACE; KEY: 7 OF 12 CHARACTERS; ADDRESSES DO NOT MATCH). A wait
+      rows says what a highlighted empty field looks like (NAME@DOMAIN; 16 DIGITS, AS THE SERVICE GAVE IT), else why
+      the first text does not pass (GAMERTAG: NO DOUBLE SPACE; KEY: 7 OF 16 DIGITS; ADDRESSES DO NOT MATCH). A wait
       that B cancels shows while the service is asked; a refusal is told in words (REGISTRATION KEY NOT VALID,
       GAMERTAG TAKEN, TOO MANY REQUESTS, TRY LATER; any other as SERVICE REFUSED with its code) and goes back to the
       page with its texts, so another name can be tried with the same key. The ACTIVITY LOG names the gamertag and the
@@ -124,13 +136,14 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
       RECOVERY KEY? No: SEND RECOVERY KEY, with the GAMERTAG (the one typed last to start with) and a SEND KEY
       button; the notice reads RECOVERY KEY SENT TO NAME EMAIL whatever the service knows (it never says whether the
       name exists), and the next page follows. Yes: RECOVER PROFILE, with the GAMERTAG and the RECOVERY KEY (16
-      digits in a card number's form, valid 15 minutes) and a RECOVER button: the console is registered with them at once, then the profile is
-      recovered, stored on the console (in its slot when the console holds that user already), listed and highlighted.
+      digits in a card number's form, valid 15 minutes) and a RECOVER button: the console is registered with them at
+      once, then the profile is recovered, stored on the console (in its slot when the console holds that user already),
+      listed and highlighted.
       A wrong key goes back to that page; an expired one to the page that sends a new one. Every other service with
       a domain has the same RECOVER PROFILE page alone, without the question: the RECOVERY KEY is the one that
-      service gives its users. The keyboard writes the key's dashes, and the key is sent as its digits alone. The console signs in by itself, with the machine account its store holds, and asks the service for the
-      profile. A failure reads in one line: WRONG RECOVERY KEY, UNKNOWN GAMERTAG, RECOVER NOT OFFERED BY NAME for a
-      service without the request, the service's code for any other refusal, or the words a profile's sign-in uses.
+      service gives its users. The console signs in by itself, with the machine account its store holds, and asks the
+      service for the profile. A failure reads in one line: WRONG RECOVERY KEY, UNKNOWN GAMERTAG, RECOVER NOT OFFERED
+      BY NAME for a service without the request, the service's code for any other refusal, or the words a profile's sign-in uses.
     - The requests for a registration and for a recovery key, and the console's registration, go to the service's
       sealed registration interface ([`docs/live.md`](../../docs/live.md)): the host is the first DNS server of the
       service's `live_service` line, and its port, paths and public key are built into the dash for the service's
@@ -153,10 +166,10 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     again. XB LIVE is sent the console's serial number, its network card's address, its online key as the EEPROM holds
     it and its hard-disk key, with the gamertags of that service's profiles on the console; Insignia the serial
     number, the hard-disk key and the online key. The server's certificate must verify against the certificate
-    authorities in `ca_bundle.pem` beside the dash's XBE (the dash's build puts the file there): without the file, or
-    with a certificate that does not verify, nothing is sent. The keys are never logged or shown. RECOVER at a service other than the one with `team-assembly.com` needs the console's account
-    to be that service's: until then it is dim and says CONSOLE NOT REGISTERED WITH and the service's name while it
-    has the focus (SETTING UP CONSOLE ACCOUNT while the service is asked). The service with `team-assembly.com`
+    authorities in `ca_bundle.pem` beside the dash's XBE: without the file, or with a certificate that does not verify,
+    nothing is sent. The keys are never logged or shown. RECOVER at a service other than the one with
+    `team-assembly.com` needs the console's account to be that service's: until then it is dim and says CONSOLE NOT
+    REGISTERED WITH and the service's name while it has the focus (SETTING UP CONSOLE ACCOUNT while the service is asked). The service with `team-assembly.com`
     registers a console inside its ADD and RECOVER, so its two buttons do not go by the account.
 
     At the tab's foot, under both panels, whether the console's account is the active service's (their domains
@@ -172,8 +185,8 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     subnet mask, gateway and two DNS servers. A opens an address on the IPv4 keypad, centred on the screen with the
     row's name and the address as typed over its keys (the keypad writes the dot after three digits, and its dot ends
     a group early): A presses the
-    selected key (DEL deletes), X types a dot, the triggers move the caret, START enters the address, and B or BACK
-    cancels and leaves it as it was; the legend names each. On DHCP the DNS servers are the network's own, unless a
+    selected key (DEL deletes the end), X types a dot, START enters the address, and B or BACK cancels and leaves it as
+    it was. On DHCP the DNS servers are the network's own, unless a
     Live service set them (XBOX LIVE): then DNS 1 and DNS 2 can be typed here too. A DNS 1 that is a Live service's
     first DNS server has the service's name after it in brackets. With changes pending, APPLY writes them as the console's own
     network settings (the hard disk's network config sector, signed as the dashboard expects, through
@@ -224,7 +237,8 @@ start is the debugger's setting (`wait_for_gdb` in `oxos_gdb.ini`, or gdb's `mon
 
 Beside the XBE, read as `D:\xodk_dash.ini` (written with the default when missing: `E:\XODK-DEV` as the deploy folder, then
 the drives `C:\`, `E:\` and `F:\`, with `G:\` as a commented line, and the three Xbox Live services below). Other names
-are ignored; the network settings are the console's own (IP ADDRESS).
+are ignored; the network settings are the console's own (IP ADDRESS). A newer dash leaves a file that is there as it
+is: a console set up by an older one lists the drives once their `title_folder` lines are added.
 
 ```ini
 title_folder1 = E:\XODK-DEV            ; folders of titles, each title in a folder of its own (its XBEs and data),

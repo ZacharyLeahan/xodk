@@ -46,6 +46,7 @@ what to trade.
 | A title's icon in dashboards, the picture beside its saves | `docs/system.md`, "Title images" |
 | Network, sockets, TLS, HTTPS | `docs/networking.md` |
 | An Xbox Live title: sign-in, sessions between consoles, sockets over secure addresses, NAT, friends, invitations, leaderboards, test builds, debugging | `agents/live.md` (the rules), `docs/live.md` (the reference) |
+| A dashboard or launcher: Xbox Live profiles, switching services, registering the console; other titles' names and icons, starting them | `docs/live.md`, "For a dashboard"; `docs/system.md` |
 | Video playback | `docs/media.md` |
 | Porting PC/XDK code or bundled libraries | `docs/porting.md` |
 | SDL3 renderer, input, audio backend | `docs/sdl3.md` |
@@ -275,7 +276,7 @@ shipped before and after captures and a README that walks the diagnosis. Read th
 | A hang | `bin/xodk status HOST`, `bin/xodk log HOST --all`; attach gdb and take `bt` of each thread | every wait needs a timeout |
 | Right in xemu, wrong or stopped on a console | the NV2A's hardware rules; xemu checks none | `PERFORMANCE.md` section 9 |
 | Bands in a 16-bit xemu screenshot | xemu does not dither; judge on a console | `PERFORMANCE.md` section 2 |
-| A load fails or memory runs out | the GPU heap's line on the debug output; `--for memory` | `PERFORMANCE.md` section 11 |
+| A load fails or memory runs out | the GPU heap's line on the debug output; `--for memory`; the console's kernel extensions, which take their memory from the title (`bin/xodk console extensions`) | `PERFORMANCE.md` section 11 |
 | Stutter with a good average | `--for hitch`; the slow-frame lines of the frame statistics | `agents/optimize.md` |
 | Sound crackles or drops | the audio findings of a `quick` capture; crackle on loud effects only is the mix's level | `docs/audio.md`, `PERFORMANCE.md` section 10 |
 | `profile` prints a warning or fails | the message's row | `docs/profiler/reference/messages.md` |

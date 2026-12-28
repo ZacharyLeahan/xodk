@@ -693,6 +693,13 @@ A 128 MB console (a debug kit, an upgraded console) keeps a title to 64 MB unles
 while GPU memory stays in the first 64 MB.
 Read a large file straight into the memory it stays in: with a temporary copy, the Quake3 port's 3.4 MB model needed 6.8 MB free to load.
 The profiler's CPU sampler needs 256 KB free for its ring; a title that leaves less gets a capture without CPU samples.
+
+**Kernel extensions take their memory from the running title.** Three of OXOS's loaded on a 1.6 (the debugger 132 KB,
+`oxos_usb` 41 KB, one more 19 KB) left a title 192 KB less, and one retail title failed for it: the kernel refused it
+two blocks of 132 KB, and with the extensions off it ran. Test a title that is tight on memory with them off
+(`bin/xodk console extension NAME off --reboot`), and look at them first when a title fails on a development console
+and nowhere else.
+
 Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ on other kernels and titles):
 
 | What | Costs |
@@ -726,7 +733,7 @@ Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ
 - **About a megabyte each** in a 720p title: a third 16-bit colour buffer (1.76 MB), a 1 MB staging ring against 512 KB,
   one map's DXT5 normal maps, a small GPU allocation when the GPU heap is full (a whole new region), four AI players'
   data loaded during the map load (spawn them after it).
-- **Xbox Live** takes 180 KB at the first `live::StartSignIn` and keeps it until `live::Shutdown`: 18 KB for the
+- **Xbox Live** takes 182 KB at the first `live::StartSignIn` and keeps it until `live::Shutdown`: 20 KB for the
   sign-in, 45 KB for the presence client, 36 KB for 30 console connections and their waiting packets, 64 KB for the
   quality listeners and lookups, 8 KB for the statistics client and its request buffer, the rest for the matchmaking
   clients and their request buffers. A user's friends list takes 22 KB more from the user's first friends call on. A

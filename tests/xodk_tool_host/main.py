@@ -1831,8 +1831,8 @@ with tempfile.TemporaryDirectory() as eeprom_folder:
 
 # A new EEPROM comes from an xemu started for it (a script stands in for xemu: it notes its PID and SDL's video driver,
 # writes the 256 bytes and waits to be stopped). Started with -qmp, as `xemu start` does, it serves QMP there instead:
-# its greeting, an empty answer to each command but the first monitor command, refused as an xemu whose network is not
-# attached yet refuses it, and its exit at quit.
+# its greeting, an empty answer to each command, and its exit at quit. With a file no_network in its folder it refuses
+# every forward, as an xemu does that found a port of its settings file taken and runs without a network, and then exits.
 STAND_IN_XEMU = """import json, os, pathlib, re, socket, sys, time
 config = pathlib.Path(sys.argv[sys.argv.index("-config_path") + 1]).read_text(encoding="utf-8")
 eeprom = pathlib.Path(re.search(r"eeprom_path = '(.*)'", config).group(1))
@@ -1852,7 +1852,8 @@ else:
     server.bind((address.rpartition(":")[0], int(address.rpartition(":")[2])))
 server.listen(4)
 asked = eeprom.with_name("asked")
-network_attached = False
+no_network = eeprom.with_name("no_network").exists()
+refused = False
 while True:
     connection, _ = server.accept()
     stream = connection.makefile("rw")
@@ -1862,16 +1863,17 @@ while True:
         request = json.loads(line)
         with open(asked, "a") as record:
             record.write(json.dumps(request) + "\\n")
-        answer = {}
         if request["execute"] == "human-monitor-command":
             stream.write(json.dumps({"event": "STAND_IN", "data": {}}) + "\\n")
-            answer = "" if network_attached else "unrecognized netdev id 'xemu-netdev'"
-            network_attached = True
-        stream.write(json.dumps({"return": answer}) + "\\n")
+            refused = no_network
+        answer = "unrecognized netdev id 'xemu-netdev'" if refused else ""
+        stream.write(json.dumps({"return": answer if request["execute"] == "human-monitor-command" else {}}) + "\\n")
         stream.flush()
         if request["execute"] == "quit":
             sys.exit(0)
     connection.close()
+    if refused:
+        sys.exit(0)
 """
 if True:
     with tempfile.TemporaryDirectory() as eeprom_folder:
@@ -1980,10 +1982,9 @@ if True:
             check(outcome == "no error" and pid is not None and status.get("pid") == pid
                   and status.get("xodk.consoleAddress") == f"localhost:{start.gdb_port}" and json.loads(printed.getvalue()) == status,
                   f"xemu start: the stand-in runs and the folder's status names it and its addresses ({outcome}, {status})")
-            check(len(forwards) == 4 and forwards[0] == forwards[1] == f"hostfwd_add xemu-netdev tcp::{start.gdb_port}-10.0.2.100:2159"
-                  and all(forward.startswith("hostfwd_add xemu-netdev udp::") for forward in forwards[2:]),
-                  f"xemu start: the debugger's port, asked for again once xemu's network is attached, and the two discovery ports are "
-                  f"forwarded through QMP ({forwards})")
+            check(len(forwards) == 3 and forwards[0] == f"hostfwd_add xemu-netdev tcp::{start.gdb_port}-10.0.2.100:2159"
+                  and all(forward.startswith("hostfwd_add xemu-netdev udp::") for forward in forwards[1:]),
+                  f"xemu start: the debugger's port and the two discovery ports are forwarded through QMP ({forwards})")
             argument, address = xodk.qmp_endpoint(run)
             check((isinstance(address, tuple) and argument == f"tcp:127.0.0.1:{address[1]},server,nowait" and (run / "qmp.port").exists())
                   if sys.platform == "win32" else (address == str(run / "qmp.sock") and argument == f"unix:{address},server,nowait"),
@@ -2020,6 +2021,20 @@ if True:
             except RuntimeError as error:
                 held = str(error)
             check(held == "free", f"xemu stop: --lock's file is free again ({held})")
+
+            # An xemu that runs without a network, as it does when a port of its settings file is taken: the start fails
+            # with that reason and the ports, and leaves nothing behind.
+            (started_folder / "no_network").write_text("")
+            start.lock = None
+            start.ftp_port = start.gdb_port = start.http_port = start.launcher_discovery_port = start.debugger_discovery_port = 0
+            try:
+                xodk.xemu_start(start)
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            check(outcome.startswith("RuntimeError: xemu has no network: another program holds a port") and f"FTP {start.ftp_port}," in outcome
+                  and f"HTTP {start.http_port}," in outcome and not (run / "xemu.pid").exists() and not (run / "status.json").exists(),
+                  f"xemu start: an xemu without a network is reported with the ports it forwards, and no instance is left ({outcome})")
             xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
             check(said[-1] == "no xemu of this folder runs", f"xemu stop: a folder whose xemu does not run says so ({said[-1]!r})")
             xodk.process_command, xodk.say = saved_command, saved_say

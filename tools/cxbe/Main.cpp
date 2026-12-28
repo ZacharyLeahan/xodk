@@ -27,6 +27,8 @@ int main(int argc, char *argv[])
     char szTitleId[OPTION_LEN + 1] = "";
     char szLimit64MB[OPTION_LEN + 1] = "yes";
     char szTitleVersion[OPTION_LEN + 1] = "";
+    char szTitleImage[OPTION_LEN + 1] = "";
+    char szSaveImage[OPTION_LEN + 1] = "";
     uint32 titleId = 0xFFFF0002;
     uint32 titleVersion = 0;
     bool bRetail;
@@ -40,6 +42,7 @@ int main(int argc, char *argv[])
         { szMode, "MODE", "{debug|retail}" },       { szLogo, "LOGO", "filename" },
         { szDebugPath, "DEBUGPATH", "path" },       { szTitleId, "TITLEID", "{XX-NNN|hex}" },
         { szLimit64MB, "LIMIT64MB", "{yes|no}" },   { szTitleVersion, "TITLEVERSION", "number" },
+        { szTitleImage, "TITLEIMAGE", "filename" }, { szSaveImage, "SAVEIMAGE", "filename" },
         { NULL }
     };
 
@@ -142,7 +145,42 @@ int main(int argc, char *argv[])
             LogoPtr = &logo;
         }
 
-        Xbe *XbeFile = new Xbe(ExeFile, szXbeTitle, titleId, bRetail, LogoPtr, szDebugPath, bLimit64MB, titleVersion);
+        // the title image and the save image (each an XPR0 file) go in as the sections "$$XTIMAGE" and "$$XSIMAGE",
+        // after the Exe's sections
+        std::vector<XbeInsertedFile> insertedFiles;
+        const struct
+        {
+            const char *szFilename;
+            const char *szSectionName;
+            const char *szOption;
+        } images[] = { { szTitleImage, "$$XTIMAGE", "TITLEIMAGE" }, { szSaveImage, "$$XSIMAGE", "SAVEIMAGE" } };
+        for(const auto &image : images)
+        {
+            if(image.szFilename[0] == '\0')
+                continue;
+
+            XbeInsertedFile inserted = { image.szSectionName, {} };
+            FILE *imageFile = fopen(image.szFilename, "rb");
+            if(imageFile != nullptr)
+            {
+                uint08 buffer[4096];
+                size_t count;
+                while((count = fread(buffer, 1, sizeof(buffer), imageFile)) > 0)
+                    inserted.bzData.insert(inserted.bzData.end(), buffer, buffer + count);
+                fclose(imageFile);
+            }
+
+            if(inserted.bzData.empty())
+            {
+                snprintf(szErrorMessage, ERROR_LEN, "Could not read the %s file", image.szOption);
+                goto cleanup;
+            }
+
+            insertedFiles.push_back(inserted);
+        }
+
+        Xbe *XbeFile = new Xbe(ExeFile, szXbeTitle, titleId, bRetail, LogoPtr, szDebugPath, bLimit64MB, titleVersion,
+                               &insertedFiles);
 
         if(XbeFile->GetError() != 0)
         {

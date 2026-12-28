@@ -15,6 +15,19 @@
 
 static const int XBE_UNCOMPRESSED_LOGO_SIZE = 100 * 17;
 
+// the longest section name the Xbe keeps: the Exe's are 8 characters at most, an inserted file's may be longer
+// ("$$XTIMAGE")
+static const int XBE_SECTION_NAME_LEN = 15;
+
+// a file put into the Xbe as a section of its own, after the Exe's sections: flagged inserted file and not preload, so
+// the kernel never loads it and a reader finds it by its name in the section headers (the title image "$$XTIMAGE" and
+// the save image "$$XSIMAGE", each one texture in an XPR0 container)
+struct XbeInsertedFile
+{
+    const char *szSectionName;
+    std::vector<uint08> bzData;
+};
+
 typedef struct XBE_IMAGE_IMPORT_DESCRIPTOR
 {
     uint32 FirstThunk;
@@ -28,7 +41,7 @@ class Xbe : public Error
     // construct via Exe file object
     Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bRetail,
         const std::vector<uint08> *logo = nullptr, const char *x_szDebugPath = nullptr, bool x_bLimit64MB = true,
-        uint32 x_titleVersion = 0);
+        uint32 x_titleVersion = 0, const std::vector<XbeInsertedFile> *x_InsertedFiles = nullptr);
 
     // deconstructor
     ~Xbe();
@@ -171,8 +184,8 @@ class Xbe : public Error
         uint32 dwCharacteristics; // characteristics
     } __attribute((packed)) * m_TLS;
 
-    // Xbe section names, each 8 bytes max and null terminated
-    char (*m_szSectionName)[9];
+    // Xbe section names, each XBE_SECTION_NAME_LEN bytes max and null terminated
+    char (*m_szSectionName)[XBE_SECTION_NAME_LEN + 1];
 
     // Xbe sections
     uint08 **m_bzSection;

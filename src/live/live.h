@@ -146,7 +146,7 @@ xodk_live_result xodk_live_store_console_account(const xodk_live_new_console_acc
 // lead to, with no user; it ends with XODK_LIVE_EVENT_CONSOLE_ACCOUNT_REQUEST_DONE. XODK_LIVE_SUCCESS: under way;
 // XODK_LIVE_BUSY while a sign-in or another request runs. The result: XODK_LIVE_SUCCESS,
 // XODK_LIVE_CONSOLE_NOT_REGISTERED, XODK_LIVE_NO_CONSOLE_CREDENTIALS, XODK_LIVE_SERVICE_UNREACHABLE,
-// XODK_LIVE_CANCELLED, XODK_LIVE_RUNNING while it runs.
+// XODK_LIVE_CLOCK_SKEW, XODK_LIVE_CANCELLED, XODK_LIVE_RUNNING while it runs.
 xodk_live_result xodk_live_start_console_account_request(void);
 xodk_live_result xodk_live_get_console_account_request_result(void);
 void xodk_live_cancel_console_account_request(void);

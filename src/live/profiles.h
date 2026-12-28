@@ -122,7 +122,8 @@ bool xodk_live_get_new_profile(xodk_live_stored_user *user);
 // there are.
 size_t xodk_live_get_gamertag_names(char (*names)[XODK_LIVE_GAMERTAG_NAME_BYTES], size_t capacity);
 
-// Ends the profile request under way without an event: its result is XODK_LIVE_CANCELLED.
+// Ends the profile request under way without an event: its result is XODK_LIVE_CANCELLED. A console account request
+// (xodk_live_start_console_account_request) runs in a profile request's place, and is ended by this too.
 void xodk_live_cancel_profile_request(void);
 
 #ifdef __cplusplus

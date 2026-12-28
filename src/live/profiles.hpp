@@ -179,7 +179,9 @@ using GamertagName = std::array<char, GAMERTAG_BYTES + 1>;
 [[nodiscard]] size_t GetGamertagNames(std::span<GamertagName> names);
 
 // Ends the profile request under way without an event: its result is CANCELLED. A creation or a recovery that had
-// reached the service may have made or recovered the account there all the same. Nothing when none runs.
+// reached the service may have made or recovered the account there all the same. A console account request
+// (StartConsoleAccountRequest, live.hpp) runs in a profile request's place, so this ends one too, as
+// CancelConsoleAccountRequest does, and GetConsoleAccountRequestResult is then CANCELLED. Nothing when none runs.
 void CancelProfileRequest();
 
 }  // namespace xodk::live

@@ -1137,8 +1137,9 @@ struct Legend {
     }
 };
 
-// The legend: the triggers switch tabs, A selects, BACK reboots; while an address is edited, how to edit it. The dash's
-// version at the right, under the tabs' panel, where the hints leave room for it.
+// The legend: the triggers switch tabs, A selects, BACK reboots; while a text is typed, how to type it. The triggers
+// move the caret of a keyboard without an input pattern alone: a pattern (an address, a key) is typed at its end, so
+// its keyboard names no caret. The dash's version at the right, under the tabs' panel, where the hints leave room for it.
 void DrawLegend(const View &view)
 {
     static Legend legend;
@@ -1147,11 +1148,13 @@ void DrawLegend(const View &view)
     if (view.tab == Tab::ADDRESS && view.address.editing) {
         ui::GetKeyboardHints(view.address.keyboard, legend.hints);
         legend.count = legend.hints.size();
-        legend.Add(triggers, "CARET");
+        if (view.address.keyboard.pattern == nullptr)
+            legend.Add(triggers, "CARET");
     } else if (view.entry.open) {
         ui::GetKeyboardHints(view.entry.keyboard, legend.hints);
         legend.count = legend.hints.size();
-        legend.Add(triggers, "CARET");
+        if (view.entry.keyboard.pattern == nullptr)
+            legend.Add(triggers, "CARET");
     } else if (view.page.open && view.question.empty()) {
         legend.Add(Button::A, "SELECT");
         legend.Add(Button::B, "BACK");

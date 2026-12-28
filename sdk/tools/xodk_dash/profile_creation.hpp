@@ -97,8 +97,8 @@ enum class FieldKind : uint8_t {
 // What a field looks like, for the line under the rows while the field is empty and highlighted: "NAME@DOMAIN".
 [[nodiscard]] const char *GetFieldHint(FieldKind kind);
 
-// Why text does not pass its field's check, the first cause that holds: "GAMERTAG: NO DOUBLE SPACE", "KEY: 7 OF 12
-// CHARACTERS"; "GAMERTAG NEEDED" for no text; empty for text that passes. An EMAIL_CONFIRMATION is compared with
+// Why text does not pass its field's check, the first cause that holds: "GAMERTAG: NO DOUBLE SPACE", "KEY: 7 OF 16
+// DIGITS"; "GAMERTAG NEEDED" for no text; empty for text that passes. An EMAIL_CONFIRMATION is compared with
 // email, the page's EMAIL row.
 [[nodiscard]] std::string GetFieldProblem(FieldKind kind, std::string_view text, std::string_view email = {});
 

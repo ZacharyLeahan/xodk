@@ -102,9 +102,10 @@ enum class Action : uint8_t {
 // The actions under the list.
 inline constexpr int ACTION_COUNT = 2;
 
-// The domain of the service ADD and RECOVER work at: the one XODK's own service writes into its profiles. The
-// service is known by this domain in xodk_dash.ini's table (case ignored), not by its name, so a renamed line keeps
-// working. Another service's profiles are made and recovered with that service's own dashboard or site.
+// The domain of the service ADD works at: the one XODK's own service writes into its profiles. The service is known
+// by this domain in xodk_dash.ini's table (case ignored), not by its name, so a renamed line keeps working. Another
+// service's profiles are made with that service's own dashboard or site; RECOVER works at every service the table
+// lists with a domain, and at this one also registers the console inside its flow.
 inline constexpr std::string_view ADD_SERVICE_DOMAIN = "team-assembly.com";
 
 // The reason of a button the highlighted service has not (ADD at any service but that one; RECOVER at Default and at

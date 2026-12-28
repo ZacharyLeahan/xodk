@@ -167,6 +167,12 @@ public:
     // Switches.
     int silentRequests = 0;       // the next requests that get no answer
     bool silent = false;          // no request gets an answer
+    std::string silentForClient;  // the next silentForClientCount requests of this client get no answer
+    int silentForClientCount = 0;
+    // The next shiftedErrorCount requests of this client get an error message as one service was seen to send it: no
+    // times, every later field numbered one too low (the code 24 under [5]), and no text.
+    std::string shiftedErrorForClient;
+    int shiftedErrorCount = 0;
     int errorCode = 0;            // answer the next errorCount requests with this error
     int errorCount = 0;
     bool errorTrusted = true;     // the error's text is the request's nonce

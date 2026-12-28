@@ -919,7 +919,7 @@ void TestMachineAccount()
         world.servers.errorCode = 60;
         world.servers.errorCount = 1;
         logon::Logon logon(world.GetInterfaces());
-        Check("another error from the machine account server", SignIn(logon, scenario), logon::Result::MACHINE_ACCOUNT_FAILED);
+        Check("another error from the machine account server is its refusal too", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
         Check("its detail code", Hex(logon.GetDetailCode()), "0x80151906");
     }
     // A console without credentials of its own: refused for the retail service, a development kit's for a title with
@@ -978,8 +978,106 @@ void TestMachineAccount()
         world.servers.errorForClient = "SN.123456789012@xbox.com";
         scenario.StoreMachineAccount(MakeMachineAccount(), true);
         logon::Logon logon(world.GetInterfaces());
-        Check("a new machine account that is refused too", SignIn(logon, scenario), logon::Result::AUTHENTICATION_FAILED);
+        Check("a new machine account that is refused too", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
         Check("its detail code", Hex(logon.GetDetailCode()), "0x80151908");
+    }
+    // A console used with several services holds the machine account of the one that wrote it last. A service that
+    // answers the users and stays silent to that account: the sign-in asks it for a new account, once, and goes on.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        keys::AccountRecord foreign = MakeMachineAccount();
+        foreign.userId = 0xFA00000000000077;
+        foreign.gamertag = MakeText<keys::GAMERTAG_BYTES>("SN.FOREIGN");
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.silentForClient = ClientNameOf(foreign);
+        world.servers.silentForClientCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Milliseconds started = world.now;
+        Check("a stored machine account of another service that gets no answer", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        Check("the recovery ran", logon.WasMachineAccountRecoveryTried());
+        Check("the users, six requests of the machine in vain, a new account, the chain again, the service ticket", ListServers(world),
+              "AAAAAAAAMAAAT");
+        Check("the six requests took their twelve seconds", (world.now - started).count() >= 12000 && (world.now - started).count() < 20000);
+        keys::AccountRecord stored;
+        Check("the new account took the stored one's place",
+              keys::LoadMachineAccount(world.console, "", HARD_DISK_KEY, &stored) == keys::Result::SUCCESS &&
+                  stored.userId == world.servers.newAccount.userId && stored.key == world.servers.newAccount.key);
+        logon.SignOut();
+        world.RunService();
+        world.servers.seen.clear();
+        logon::Logon again(world.GetInterfaces());
+        logon::Request uncached = scenario.MakeRequest();
+        uncached.useTicketCache = false;
+        Check("the next sign-in needs no recovery", SignIn(again, scenario, uncached) == logon::Result::ESTABLISHED &&
+                                                        !again.WasMachineAccountRecoveryTried() && ListServers(world) == "AAAT");
+    }
+    // The new account gets no answer either: the sign-in ends, and says that it is the machine account.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.silentForClient = ClientNameOf(MakeMachineAccount());
+        world.servers.silentForClientCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a service that answers no machine account at all", SignIn(logon, scenario), logon::Result::MACHINE_ACCOUNT_UNUSABLE);
+        Check("after one new account and two rounds of six requests", ListServers(world), "AAAAAAAAMAAAAAAAA");
+        Check("its detail code and the flag", Hex(logon.GetDetailCode()) == "0x80151907" && logon.WasMachineAccountRecoveryTried());
+    }
+    // The new account cannot be had: an error of the machine account server that is none of "unknown", and "unknown".
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.silentForClient = ClientNameOf(MakeMachineAccount());
+        world.servers.silentForClientCount = 1000;
+        world.servers.errorCode = 60;
+        world.servers.errorCount = 1;
+        world.servers.errorForClient = SERIAL_NUMBER;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a new machine account that is refused with another error", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
+        Check("its detail code and the server's", Hex(logon.GetDetailCode()) == "0x80151906" && logon.GetServerErrorCode() == 60);
+    }
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.silentForClient = ClientNameOf(MakeMachineAccount());
+        world.servers.silentForClientCount = 1000;
+        world.servers.principals.erase(SERIAL_NUMBER);
+        logon::Logon logon(world.GetInterfaces());
+        Check("a new machine account for a console the service does not know", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
+        Check("the recovery was tried", logon.WasMachineAccountRecoveryTried());
+    }
+    // No recovery when nothing was answered, when no user signs in, and when the machine's request is refused.
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.silent = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a service that answers nothing is not reachable", SignIn(logon, scenario), logon::Result::AUTHENTICATION_TIMED_OUT);
+        Check("and no new machine account is asked for", !logon.WasMachineAccountRecoveryTried() && ListServers(world) == "AAAAAA");
+    }
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.silentForClient = ClientNameOf(MakeMachineAccount());
+        world.servers.silentForClientCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        const std::array<uint32_t, 1> wanted = {logon::SERVICE_ACCOUNTS};
+        logon::Request request;
+        request.serviceIds = wanted;
+        Check("a console alone whose machine account gets no answer", SignIn(logon, scenario, request), logon::Result::AUTHENTICATION_TIMED_OUT);
+        Check("asks for no new one: no user's answer shows that the service is there",
+              !logon.WasMachineAccountRecoveryTried() && ListServers(world) == "AAAAAA");
+    }
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.errorCode = kerberos::ERROR_PREAUTHENTICATION_FAILED;
+        world.servers.errorCount = 1;
+        world.servers.errorForClient = ClientNameOf(MakeMachineAccount());
+        logon::Logon logon(world.GetInterfaces());
+        Check("a stored machine account that is refused", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        Check("takes the path of a refusal, which is not this recovery", !logon.WasMachineAccountRecoveryTried() &&
+                                                                             ListServers(world) == "AAAMAAAT");
     }
     // A console the service does not know, which holds a machine account of another service: the stored account is
     // refused, the machine account server refuses the console too, and the sign-in ends at once with a result of its
@@ -1045,7 +1143,7 @@ void TestMachineAccount()
         world.servers.errorCount = 1;
         logon::Logon logon(world.GetInterfaces());
         Milliseconds started = world.now;
-        Check("a machine account server with a fault of its own", SignIn(logon, scenario), logon::Result::MACHINE_ACCOUNT_FAILED);
+        Check("a machine account server that answers with another error refuses the console", SignIn(logon, scenario), logon::Result::MACHINE_UNKNOWN);
         Check("its code, after one request and at once",
               logon.GetServerErrorCode() == 29 && world.servers.seen.size() == 1 && (world.now - started).count() < 1000);
     }
@@ -1067,6 +1165,371 @@ void TestMachineAccount()
         world.console.writeFails = true;
         logon::Logon logon(world.GetInterfaces());
         Check("a machine account that cannot be stored", SignIn(logon, scenario), logon::Result::STORAGE_FAILED);
+    }
+}
+
+// --- Machine accounts kept by service
+
+keys::AccountRecord MakeForeignMachineAccount()
+{
+    keys::AccountRecord foreign = MakeMachineAccount();
+    foreign.userId = 0xFA00000000000077;
+    foreign.domain = MakeText<keys::DOMAIN_BYTES>("insignia.live");
+    foreign.key = MakeRun<16>(0x77);
+    return foreign;
+}
+
+keys::AccountRecord LoadStoredMachineAccount(World &world)
+{
+    keys::AccountRecord stored;
+    if (keys::LoadMachineAccount(world.console, "", HARD_DISK_KEY, &stored) != keys::Result::SUCCESS)
+        return keys::AccountRecord{};
+    return stored;
+}
+
+// The domains of the kept machine accounts without a service, in the file's order.
+std::string ListUnassignedDomains(World &world)
+{
+    std::array<keys::AccountRecord, ticket_cache::MACHINE_ACCOUNT_SLOTS> copies;
+    size_t count = ticket_cache::ListUnassignedMachineAccounts(world.tickets, HARD_DISK_KEY, copies);
+    std::string line;
+    for (size_t index = 0; index < count; index++)
+        line += std::string(copies[index].domain.data()) + " ";
+    return line;
+}
+
+logon::Result SignInWithoutKeptTickets(logon::Logon &logon, Scenario &scenario)
+{
+    logon::Request request = scenario.MakeRequest();
+    request.useTicketCache = false;
+    return SignIn(logon, scenario, request);
+}
+
+void TestKeptMachineAccounts()
+{
+    const keys::AccountRecord own = MakeMachineAccount();
+    const keys::AccountRecord foreign = MakeForeignMachineAccount();
+    ticket_cache::MachineAccountKey ownKey = ticket_cache::MakeServiceAccountKey("xbox.com");
+    // A console set up for another service, at a service that answers the user and answers the machine's request with
+    // an error message of a form of its own, and has no machine account to give: the capture's shapes.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        world.servers.silentForClient = SERIAL_NUMBER;
+        world.servers.silentForClientCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Check("another service's machine account that is answered with errors that do not read", SignIn(logon, scenario),
+              logon::Result::MACHINE_ACCOUNT_UNUSABLE);
+        Check("the users, two requests of the machine, six for a new account", ListServers(world), "AAAAMMMMMM");
+        Check("the two replies that ended the machine's exchange are counted with their first byte",
+              logon.GetUnusableReplyCount() == 2 && logon.GetUnusableReplyType() == 0x7E);
+        Check("they are not acted on as errors", logon.GetServerErrorCode() == 0 && logon.GetIgnoredErrorCount() == 0);
+        Check("the sign-in says what it turned from", logon.WasMachineAccountRecoveryTried() && logon.GetStoredMachineDomain() == "insignia.live" &&
+                                                          Hex(logon.GetDetailCode()) == "0x80151907");
+        Check("the console's machine account is still the other service's", ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(world), foreign));
+    }
+    // The same where the service gives a new account: the sign-in goes on, the new account is stored and kept for the
+    // service, and the other service's is kept without one.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Check("the same at a service that gives a new machine account", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        logon.SignOut();
+        world.RunService();
+        keys::AccountRecord kept;
+        Check("the new account is stored and kept for the service", ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(world), own) &&
+                                                                        ticket_cache::FindMachineAccount(world.tickets, HARD_DISK_KEY, ownKey, &kept) &&
+                                                                        ticket_cache::IsSameMachineAccount(kept, own));
+        Check("the account it took the place of is kept without a service", ListUnassignedDomains(world), "insignia.live ");
+    }
+    // A sign-in of the console alone, as a profile request makes it, has no user's answer to go by: what the ticket
+    // server sends the machine's exchange shows that the service is there. Two datagrams it cannot accept end the
+    // exchange, and the sign-in turns to another machine account.
+    const std::array<uint32_t, 1> accountsAlone = {logon::SERVICE_ACCOUNTS};
+    logon::Request consoleAlone;
+    consoleAlone.serviceIds = accountsAlone;
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Milliseconds started = world.now;
+        Check("a console alone whose machine account is answered with errors that do not read", SignIn(logon, scenario, consoleAlone),
+              logon::Result::ESTABLISHED);
+        Check("two requests with the stored account, a new account, the machine again, the service ticket", ListServers(world), "AAMAT");
+        Check("the recovery ran, in seconds", logon.WasMachineAccountRecoveryTried() && logon.GetUnusableReplyCount() == 2 &&
+                                                  (world.now - started).count() < 8000);
+        logon.SignOut();
+        world.RunService();
+        keys::AccountRecord kept;
+        Check("the new account is stored, and kept for its own domain",
+              ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(world), own) &&
+                  ticket_cache::FindMachineAccount(world.tickets, HARD_DISK_KEY, ownKey, &kept) && ticket_cache::IsSameMachineAccount(kept, own));
+        Check("the account it took the place of is kept without a service", ListUnassignedDomains(world), "insignia.live ");
+    }
+    // The same with errors that read and name no request: not acted on, and the service is there all the same.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.errorCode = kerberos::ERROR_PREAUTHENTICATION_FAILED;
+        world.servers.errorCount = 2;
+        world.servers.errorTrusted = false;
+        world.servers.errorForClient = ClientNameOf(foreign);
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console alone whose machine account is answered with errors that name no request", SignIn(logon, scenario, consoleAlone),
+              logon::Result::ESTABLISHED);
+        Check("two of them end the exchange too", ListServers(world) == "AAMAT" && logon.GetIgnoredErrorCount() == 2);
+    }
+    // One such datagram is no ground: the exchange runs its sends, and then the one datagram shows the service.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1;
+        world.servers.silentForClient = ClientNameOf(foreign);
+        world.servers.silentForClientCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Check("one datagram that does not read, then silence", SignIn(logon, scenario, consoleAlone), logon::Result::ESTABLISHED);
+        Check("all six requests go out before the new account is asked for", ListServers(world), "AAAAAAMAT");
+    }
+    // A service that gives the console no account: the sign-in ends with the machine account's result, soon.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        world.servers.principals.erase(SERIAL_NUMBER);
+        logon::Logon logon(world.GetInterfaces());
+        Milliseconds started = world.now;
+        Check("a console alone at a service that does not know it", SignIn(logon, scenario, consoleAlone), logon::Result::MACHINE_UNKNOWN);
+        Check("after two requests and one for an account, in seconds", ListServers(world) == "AAM" && (world.now - started).count() < 8000);
+        Check("the console's machine account is still the other service's", ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(world), foreign));
+    }
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        world.servers.errorCode = 60;
+        world.servers.errorCount = 1;
+        world.servers.errorForClient = SERIAL_NUMBER;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console alone whose new account is refused with another error", SignIn(logon, scenario, consoleAlone),
+              logon::Result::MACHINE_UNKNOWN);
+        Check("its detail code", Hex(logon.GetDetailCode()), "0x80151906");
+    }
+    // A machine account kept without a service is tried first: no new one is asked for.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(own, true);
+        scenario.StoreMachineAccount(foreign, false);
+        Check("the console keeps the service's account without a service",
+              ticket_cache::StoreMachineAccount(world.tickets, HARD_DISK_KEY, ticket_cache::MakeUnassignedAccountKey(own, HARD_DISK_KEY), own));
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console alone with the service's account among its kept ones", SignIn(logon, scenario, consoleAlone), logon::Result::ESTABLISHED);
+        Check("uses it and asks for no new one", logon.GetMachineCopiesTried() == 1 && ListServers(world) == "AAAT");
+    }
+    // A server that sends nothing may be down: the plain time-out, and no account is asked for.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.silent = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console alone at a service that sends nothing", SignIn(logon, scenario, consoleAlone), logon::Result::AUTHENTICATION_TIMED_OUT);
+        Check("runs its six requests and turns to no other account", ListServers(world) == "AAAAAA" && !logon.WasMachineAccountRecoveryTried());
+    }
+    // A request for the machine account alone: the machine's exchange, and nothing after it.
+    logon::Request accountOnly;
+    accountOnly.serviceIds = accountsAlone;
+    accountOnly.machineAccountOnly = true;
+    accountOnly.useTicketCache = false;
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        logon::Logon logon(world.GetInterfaces());
+        Milliseconds started = world.now;
+        Check("a request for the machine account alone, on a console whose account is the service's", SignIn(logon, scenario, accountOnly),
+              logon::Result::MACHINE_ACCOUNT_PROVEN);
+        Check("one request to the authentication server, none for a service ticket, none to a gateway",
+              ListServers(world) == "A" && logon.GetGatewayDatagramCount() == 0 && (world.now - started).count() < 1000);
+        Check("nothing was turned from and nothing made", !logon.WasMachineAccountRecoveryTried() && !logon.WasMachineAccountCreated());
+        logon.SignOut();
+        world.RunService();
+        keys::AccountRecord kept;
+        Check("the account is kept for its domain", ticket_cache::FindMachineAccount(world.tickets, HARD_DISK_KEY, ownKey, &kept) &&
+                                                        ticket_cache::IsSameMachineAccount(kept, own));
+    }
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        logon::Logon logon(world.GetInterfaces());
+        Check("the same on a console set up for another service", SignIn(logon, scenario, accountOnly), logon::Result::MACHINE_ACCOUNT_PROVEN);
+        Check("two requests, a new account, the machine again", ListServers(world) == "AAMA" && logon.WasMachineAccountCreated() &&
+                                                                    logon.WasMachineAccountRecoveryTried());
+        logon.SignOut();
+        world.RunService();
+        Check("the new account is in the console's store, the other kept",
+              ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(world), own) && ListUnassignedDomains(world) == "insignia.live ");
+    }
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.shiftedErrorForClient = ClientNameOf(foreign);
+        world.servers.shiftedErrorCount = 1000;
+        world.servers.principals.erase(SERIAL_NUMBER);
+        logon::Logon logon(world.GetInterfaces());
+        Check("the same at a service that gives the console no account", SignIn(logon, scenario, accountOnly), logon::Result::MACHINE_UNKNOWN);
+    }
+    {
+        Scenario scenario;
+        World &world = scenario.world;
+        world.servers.silent = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("the same at a service that sends nothing", SignIn(logon, scenario, accountOnly), logon::Result::AUTHENTICATION_TIMED_OUT);
+        Check("six requests and no other account", ListServers(world) == "AAAAAA" && !logon.WasMachineAccountRecoveryTried());
+    }
+    // A service that answers the stored machine account and the request for a new one with a policy refusal the
+    // sign-in trusts: two datagrams, and the result is the service's refusal of the console, with the error's code.
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.errorCode = 12;
+        world.servers.errorCount = 2;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a console alone that the service refuses by policy, its stored account and its request for a new one",
+              SignIn(logon, scenario, accountOnly), logon::Result::MACHINE_UNKNOWN);
+        Check("two requests, the error's code and the code of a machine account request that failed",
+              ListServers(world) == "AM" && logon.GetServerErrorCode() == 12 && Hex(logon.GetDetailCode()) == "0x80151906");
+    }
+    {
+        Scenario scenario(false);
+        World &world = scenario.world;
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.silent = true;
+        logon::Logon logon(world.GetInterfaces());
+        Check("silence stays a server that cannot be reached", SignIn(logon, scenario, accountOnly), logon::Result::AUTHENTICATION_TIMED_OUT);
+    }
+    // A good sign-in keeps the machine account for the users' domain; a second one writes nothing.
+    Scenario scenario;
+    World &world = scenario.world;
+    {
+        logon::Logon logon(world.GetInterfaces());
+        Check("no machine account is kept before the first sign-in", world.tickets.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS).empty());
+        Check("a sign-in whose machine exchange succeeds", SignIn(logon, scenario), logon::Result::ESTABLISHED);
+        logon.SignOut();
+        world.RunService();
+        keys::AccountRecord kept;
+        Check("keeps the machine account for the users' domain, whatever the case of its letters",
+              ticket_cache::FindMachineAccount(world.tickets, HARD_DISK_KEY, ticket_cache::MakeServiceAccountKey("XBOX.Com"), &kept) &&
+                  ticket_cache::IsSameMachineAccount(kept, own) && !logon.WasMachineAccountRestored());
+        simulated::Bytes file = world.tickets.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS);
+        logon::Logon again(world.GetInterfaces());
+        Check("a second sign-in with new tickets", SignInWithoutKeptTickets(again, scenario), logon::Result::ESTABLISHED);
+        again.SignOut();
+        world.RunService();
+        Check("writes nothing: the account is kept already", world.tickets.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS) == file);
+    }
+    // Other software puts another service's machine account into the console's store: the next sign-in writes the
+    // kept one back before its first exchange, and keeps the one it displaced.
+    {
+        scenario.StoreMachineAccount(foreign, false);
+        world.servers.seen.clear();
+        logon::Logon logon(world.GetInterfaces());
+        Check("a sign-in on a console whose machine account was replaced", SignInWithoutKeptTickets(logon, scenario), logon::Result::ESTABLISHED);
+        Check("puts the kept account back before the first exchange: no request fails",
+              logon.WasMachineAccountRestored() && !logon.WasMachineAccountRecoveryTried() && logon.GetMachineCopiesTried() == 0 &&
+                  ListServers(world) == "AAAT");
+        Check("the console's store holds it again", ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(world), own));
+        Check("and the displaced account is kept without a service", ListUnassignedDomains(world), "insignia.live ");
+        logon.SignOut();
+        world.RunService();
+    }
+    // A copy from another console, and a damaged one, are not put back.
+    {
+        scenario.StoreMachineAccount(foreign, false);
+        keys::AccountRecord kept;
+        keys::ConsoleKey otherConsole = HARD_DISK_KEY;
+        otherConsole[0] ^= std::byte{1};
+        Check("a copy does not read with another console's key", !ticket_cache::FindMachineAccount(world.tickets, otherConsole, ownKey, &kept));
+        simulated::Bytes &file = world.tickets.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS);
+        simulated::Bytes whole = file;
+        for (size_t offset = ticket_cache::GetCacheShape(ticket_cache::CacheKind::MACHINE_ACCOUNTS).recordsOffset / 500 * 512; offset < file.size();
+             offset += 512)
+            file[offset + 40] ^= std::byte{0x10};
+        Check("a damaged copy does not read", !ticket_cache::FindMachineAccount(world.tickets, HARD_DISK_KEY, ownKey, &kept));
+        world.servers.seen.clear();
+        world.servers.silentForClient = ClientNameOf(foreign);
+        world.servers.silentForClientCount = 6;
+        logon::Logon logon(world.GetInterfaces());
+        Check("a sign-in with damaged copies", SignInWithoutKeptTickets(logon, scenario), logon::Result::ESTABLISHED);
+        Check("restores nothing and recovers by a new account", !logon.WasMachineAccountRestored() && logon.WasMachineAccountRecoveryTried() &&
+                                                                    ListServers(world) == "AAAAAAAAMAAAT");
+        logon.SignOut();
+        world.RunService();
+        file = whole;
+    }
+    // A machine account kept without a service is tried when the stored one is refused, before a new one is asked
+    // for; the one that works goes into the console's store and is the service's from then on.
+    {
+        Scenario other(false);
+        World &otherWorld = other.world;
+        other.StoreMachineAccount(own, true);
+        other.StoreMachineAccount(foreign, false);
+        Check("the console keeps the service's account without a service",
+              ticket_cache::StoreMachineAccount(otherWorld.tickets, HARD_DISK_KEY, ticket_cache::MakeUnassignedAccountKey(own, HARD_DISK_KEY), own));
+        logon::Logon logon(otherWorld.GetInterfaces());
+        Check("a sign-in whose stored machine account the service refuses", SignIn(logon, other), logon::Result::ESTABLISHED);
+        Check("tries the kept account and asks for no new one", logon.GetMachineCopiesTried() == 1 && ListServers(otherWorld) == "AAAAAAT");
+        logon.SignOut();
+        otherWorld.RunService();
+        keys::AccountRecord kept;
+        Check("the account that worked is in the console's store and kept for the service",
+              ticket_cache::IsSameMachineAccount(LoadStoredMachineAccount(otherWorld), own) &&
+                  ticket_cache::FindMachineAccount(otherWorld.tickets, HARD_DISK_KEY, ownKey, &kept) && ticket_cache::IsSameMachineAccount(kept, own));
+        Check("the refused one took its place among the accounts without a service", ListUnassignedDomains(otherWorld), "insignia.live ");
+    }
+    // The file holds eight accounts: a ninth takes the place of the one written longest ago.
+    {
+        ticket_cache::MemoryCacheStorage storage;
+        for (int number = 0; number < 9; number++) {
+            keys::AccountRecord account = MakeMachineAccount();
+            account.userId = 0xFA00000000000100 + static_cast<uint64_t>(number);
+            std::string domain = "service" + std::to_string(number) + ".example";
+            Check("an account is kept for " + domain,
+                  ticket_cache::StoreMachineAccount(storage, HARD_DISK_KEY, ticket_cache::MakeServiceAccountKey(domain), account));
+        }
+        std::string found;
+        for (int number = 0; number < 9; number++) {
+            keys::AccountRecord kept;
+            std::string domain = "service" + std::to_string(number) + ".example";
+            bool isKept = ticket_cache::FindMachineAccount(storage, HARD_DISK_KEY, ticket_cache::MakeServiceAccountKey(domain), &kept);
+            found += isKept && kept.userId == 0xFA00000000000100 + static_cast<uint64_t>(number) ? '1' : '0';
+        }
+        Check("of nine the first is gone and eight are kept", found, "011111111");
+        Check("all are removed at once", ticket_cache::ClearMachineAccounts(storage) &&
+                                             storage.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS).empty());
     }
 }
 
@@ -1239,7 +1702,7 @@ void TestServerErrors()
         world.servers.errorCode = 60;
         world.servers.errorCount = 1;
         logon::Logon logon(world.GetInterfaces());
-        Check("a generic error from the authentication server", SignIn(logon, scenario), logon::Result::AUTHENTICATION_FAILED);
+        Check("a generic error from the authentication server refuses the user", SignIn(logon, scenario), logon::Result::INVALID_USER);
         Check("does not set the clock", world.environment.timesSet, 0);
     }
     // The TGS exchange follows clock skew too, but not pre-authentication required.
@@ -2459,6 +2922,7 @@ int main()
     TestRefusedKeptTickets();
     TestRequests();
     TestMachineAccount();
+    TestKeptMachineAccounts();
     TestAuthentication();
     TestServerErrors();
     TestServiceTickets();

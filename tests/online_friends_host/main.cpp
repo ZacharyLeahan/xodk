@@ -361,22 +361,22 @@ void TestList()
           "0x80070057");
     Check("and an add for user 0", Hex(list.Apply(1, ReadOne(1, MakeChange(11, 0, 3, 0, "Nobody")), none)), "0x80070057");
 
-    // Presence: the low 26 bits of the flags; the request bits stay.
+    // Presence: the low 26 bits of the flags, and the invite bits it adds; the request's two bits are the list's alone.
     static_cast<void>(list.Apply(0, ReadOne(0, MakeChange(12, DELTA, 2, 0, "Delta")), none));
     static_cast<void>(list.Apply(2, ReadOne(2, MakePresence(DELTA, 0x4D530064, 0xFFFFFF13, theirs, MakeRun(2, 0xB1), {})), none));
     const presence::FriendEntry *delta = list.Find(DELTA);
-    Check("presence replaces the low 26 bits and adds its high ones; the received invite goes, with no invite of that session", Hex(delta->state),
-          "0xF7FFFF13");
+    Check("presence replaces the low 26 bits and adds the invite bits, never the request's other side; the received invite goes, with no invite",
+          Hex(delta->state), "0xB7FFFF13");
     Check("the title, the session and the state data, and leaves the entry's version", delta->titleId == 0x4D530064 &&
                                                                                            Dump(delta->sessionId) == Dump(theirs) &&
                                                                                            delta->stateDataBytes == 2 && delta->version == 12);
     static_cast<void>(list.Apply(2, ReadOne(2, MakePresence(DELTA, 0x4D530064, 0x01, theirs, MakeRun(25, 0), {})), none));
-    Check("an item with a block that is too long is skipped", Hex(list.Find(DELTA)->state), "0xF7FFFF13");
+    Check("an item with a block that is too long is skipped", Hex(list.Find(DELTA)->state), "0xB7FFFF13");
     static_cast<void>(list.Apply(2, ReadOne(2, MakePresence(DELTA, 0x4D530064, 0x01, Bytes(8), {}, {})), none));
-    Check("a later item cannot clear a high bit by leaving it out", Hex(list.Find(DELTA)->state), "0xF4000001");
+    Check("a later item cannot clear a high bit by leaving it out", Hex(list.Find(DELTA)->state), "0xB4000001");
     list.Find(DELTA)->state &= ~(presence::FRIEND_SENT_INVITE | presence::FRIEND_INVITE_ACCEPTED | presence::FRIEND_INVITE_REJECTED);
     static_cast<void>(list.Apply(2, ReadOne(2, MakePresence(DELTA, 0x4D530064, 0x08000001, Bytes(8), {}, {})), none));
-    Check("a received invite from an item without a session stays, with no invite before it", Hex(list.Find(DELTA)->state), "0xC8000001");
+    Check("a received invite from an item without a session stays, with no invite before it", Hex(list.Find(DELTA)->state), "0x88000001");
     list.Find(DELTA)->state &= ~presence::FRIEND_RECEIVED_INVITE;
 
     // A user who is not in the list: a hidden entry, last, out of a title's sight.
@@ -621,10 +621,10 @@ void TestQueues()
     Check("the sign-in is still established", run.logon.GetResult(), logon::Result::ESTABLISHED);
 }
 
-// A friend request as each side's console sees it. The item's operation alone decides the entry's state: 1 is the
-// request this user sent, 2 the request this user received, and neither state passes through the other. A service
-// that queued operation 1 for the user who received the request would show that user "sent" until an item of
-// operation 2 followed.
+// A friend request as each side's console sees it, at a service that numbers the two operations that add a pending
+// request as the original did (1 for the user who asked, 2 for the other) and at one that numbers them the other way
+// round. The side comes from what this sign-in knows: a request it sent is the user's own, any other is the other
+// user's, and an entry the fetched list holds keeps its side. Neither side ever shows as the other.
 void TestRequestSequences()
 {
     // Runs until the items queued were applied, and gives every state the list showed for the user on the way.
@@ -643,33 +643,61 @@ void TestRequestSequences()
         run->console.world.gateway.pulseNotifications.clear();
         return states;
     };
-    {
+    // The receiver, at either service: the operation is 2 at one and 1 at the other.
+    for (uint16_t operation : {uint16_t{2}, uint16_t{1}}) {
         FriendsRun run;
-        Check("the receiver's list is kept", run.Begin());
+        std::string name = "operation " + std::to_string(operation) + " for a user this sign-in asked nothing of";
+        Check(name + ": the list is kept", run.Begin());
         static_cast<void>(run.friends.TakeChanged());
-        run.Queue(0, {MakeChange(6, DELTA, 2, 0, "Delta")}, 3, 0x01);
-        Check("a request received: the first state the title reads is \"received\", and no other", Follow(&run, DELTA, 4), "0x80000000 ");
-        Check("the list counts as changed once", run.friends.TakeChanged() && !run.friends.TakeChanged());
-        run.Run(Milliseconds(12000));
-        Check("and it stays so over the next polls", ListEntries(run.friends.GetFriends()).find("Delta:80000000 ") != std::string::npos &&
-                                                         !run.friends.TakeChanged());
+        run.Queue(0, {MakeChange(6, DELTA, operation, 0, "Delta")}, 3, 0x01);
+        Check(name + ": the first state the title reads is \"received\", and no other", Follow(&run, DELTA, 4), "0x80000000 ");
+        Check(name + ": the list counts as changed once", run.friends.TakeChanged() && !run.friends.TakeChanged());
+        Milliseconds &now = run.console.world.now;
+        Check(name + ": the request can be accepted", run.friends.AcceptRequest(DELTA, now), presence::ChangeResult::RUNNING);
+        Check(name + ": the accept is taken", run.FinishChange(), presence::ChangeResult::DONE);
+        Check(name + ": and the entry is a friend at once", ListEntries(run.friends.GetFriends()).find("Delta:00000000 ") != std::string::npos);
+        std::array<presence::AppliedItem, presence::APPLIED_ITEMS_KEPT> applied;
+        size_t count = run.friends.TakeAppliedItems(applied);
+        Check(name + ": the item is kept for a log, with the entry's state before and after",
+              count == 1 && applied[0].queue == 0 && applied[0].operation == operation && applied[0].userId == DELTA && applied[0].stateBefore == 0 &&
+                  applied[0].stateAfter == 0x80000000 && !applied[0].isOwnRequest && run.friends.TakeAppliedItems(applied) == 0);
     }
+    // The sender by gamertag, at either service: the operation is 1 at one and 2 at the other.
+    for (uint16_t operation : {uint16_t{1}, uint16_t{2}}) {
+        FriendsRun run;
+        std::string name = "operation " + std::to_string(operation) + " for the gamertag this sign-in asked";
+        Check(name + ": the list is kept", run.Begin());
+        Milliseconds &now = run.console.world.now;
+        Check(name + ": a request by gamertag starts", run.friends.RequestFriendByGamertag("delta", now), presence::ChangeResult::RUNNING);
+        run.Run(Milliseconds(1000));
+        run.Queue(0, {MakeChange(6, DELTA, operation, 0, "Delta")}, 3, 0x01);
+        Check(name + ": the first state the title reads is \"sent\", and no other", Follow(&run, DELTA, 4), "0x40000000 ");
+        Check(name + ": the request by gamertag ends with it", run.friends.GetNameRequestResult(), presence::ChangeResult::DONE);
+        Check(name + ": an answer to the user's own request is refused", run.friends.AcceptRequest(DELTA, now) == presence::ChangeResult::REFUSED &&
+                                                                             run.friends.GetChangeCode() == 0x80152004);
+    }
+    // The sender by id.
+    for (uint16_t operation : {uint16_t{1}, uint16_t{2}}) {
+        FriendsRun run;
+        std::string name = "operation " + std::to_string(operation) + " for the user this sign-in asked";
+        Check(name + ": the list is kept", run.Begin());
+        Milliseconds &now = run.console.world.now;
+        Check(name + ": a request starts", run.friends.RequestFriend(DELTA, now), presence::ChangeResult::RUNNING);
+        Check(name + ": and is taken", run.FinishChange(), presence::ChangeResult::DONE);
+        run.Queue(1, {MakeChange(6, DELTA, operation, 0, "Delta")}, 3, 0x02);
+        Check(name + ": the first state the title reads is \"sent\", and no other", Follow(&run, DELTA, 4), "0x40000000 ");
+    }
+    // A request the fetched list holds keeps its side, whatever a change says of it afterwards; and a presence item
+    // cannot put it on both.
     {
         FriendsRun run;
-        Check("the sender's list is kept", run.Begin());
-        run.Queue(0, {MakeChange(6, DELTA, 1, 0, "Delta")}, 3, 0x01);
-        Check("a request sent: the first state the title reads is \"sent\", and no other", Follow(&run, DELTA, 4), "0x40000000 ");
-    }
-    // What a service must queue for the receiver to make its list show "sent" first and "received" later.
-    {
-        FriendsRun run;
-        Check("a list is kept", run.Begin());
-        run.Queue(0, {MakeChange(6, DELTA, 1, 0, "Delta")}, 3, 0x01);
-        std::string first = Follow(&run, DELTA, 4);
-        run.Queue(1, {MakeChange(7, DELTA, 2, 0, "Delta")}, 5, 0x02);
-        std::string second = Follow(&run, DELTA, 6);
-        Check("an item of operation 1 shows \"sent\"", first, "0x40000000 ");
-        Check("until a later item of operation 2 for the same user shows \"received\"", second, "0x40000000 0x80000000 ");
+        Check("a list with a request received is kept", run.Begin());
+        Milliseconds &now = run.console.world.now;
+        run.Queue(0, {MakeChange(6, BETA, 1, 0, "Beta")}, 3, 0x01);
+        Check("a change that numbers the request the other way round leaves the fetched entry \"received\"", Follow(&run, BETA, 4), "0x80000000 ");
+        run.Queue(2, {MakePresence(BETA, TITLE_ID, 0x40000001, MakeRun(8, 0x31), {}, {})}, 5, 0x04);
+        Check("and so does a presence item that carries the other side's bit", Follow(&run, BETA, 6), "0x80000000 ");
+        Check("the request can still be accepted", run.friends.AcceptRequest(BETA, now), presence::ChangeResult::RUNNING);
     }
 }
 
@@ -832,13 +860,13 @@ void TestChanges()
     Check("and is taken", run.FinishChange(), presence::ChangeResult::DONE);
     Check("as message 0x3EE for the requester", run.LastMessage().header.type == 0x3EE &&
                                                     Dump(std::span(run.LastMessage().whole).subspan(0x28)) == DumpLittleEndian(BETA));
-    Check("the entry stays a request until the service confirms", ListEntries(run.friends.GetFriends()),
-          "Beta:80000000 Gamma:40000000 Alpha:00000000 ");
+    Check("the entry is a friend once the service has taken the accept", ListEntries(run.friends.GetFriends()),
+          "Gamma:40000000 Alpha:00000000 Beta:00000000 ");
 
     static_cast<void>(run.friends.TakeChanged());
     Check("a removal starts", run.friends.RemoveFriend(ALPHA, now), presence::ChangeResult::RUNNING);
     Check("the entry leaves the title's sight at once", ListEntries(run.friends.GetFriends()) + (run.friends.TakeChanged() ? "changed" : "unchanged"),
-          "Beta:80000000 Gamma:40000000 changed");
+          "Gamma:40000000 Beta:00000000 changed");
     Check("and the removal is taken", run.FinishChange() == presence::ChangeResult::DONE && run.LastMessage().header.type == 0x3ED);
 
     Check("a decline for good starts", run.friends.DeclineRequest(BETA, true, now), presence::ChangeResult::RUNNING);

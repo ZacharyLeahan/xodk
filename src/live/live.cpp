@@ -63,6 +63,9 @@ LogLevel logLevel = LogLevel::NONE;
 logon::Phase loggedPhase = logon::Phase::IDLE;
 uint32_t loggedClockCorrections = 0;
 int64_t loggedClockCorrectionSeconds = 0;
+bool loggedMachineAccountRecovery = false;
+bool loggedMachineAccountRestored = false;
+uint32_t loggedMachineCopiesTried = 0;
 
 const char *DescribeSignInState(SignInState state)
 {
@@ -122,6 +125,8 @@ const char *DescribeEventKind(EventKind kind)
         return "profile request done";
     case EventKind::REGISTRATION_REQUEST_DONE:
         return "registration request done";
+    case EventKind::CONSOLE_ACCOUNT_REQUEST_DONE:
+        return "console account request done";
     }
     return "unknown";
 }
@@ -561,12 +566,16 @@ Result ResultOfSignIn(logon::Result result, uint32_t serviceCode)
     case logon::Result::SERVICE_REFUSED:
         return ResultOfServiceCode(serviceCode);
     case logon::Result::MACHINE_UNKNOWN:
+    case logon::Result::MACHINE_ACCOUNT_UNUSABLE:
         return Result::CONSOLE_NOT_REGISTERED;
+    case logon::Result::MACHINE_REFUSED:
+        return Result::NO_CONSOLE_CREDENTIALS;
+    case logon::Result::MACHINE_ACCOUNT_PROVEN:
+        return Result::SUCCESS;
     case logon::Result::CLOCK_SKEW:
         return Result::CLOCK_SKEW;
     case logon::Result::NAME_LOOKUP_TIMED_OUT:
     case logon::Result::NAME_LOOKUP_FAILED:
-    case logon::Result::MACHINE_REFUSED:
     case logon::Result::MACHINE_ACCOUNT_FAILED:
     case logon::Result::MACHINE_ACCOUNT_TIMED_OUT:
     case logon::Result::AUTHENTICATION_FAILED:
@@ -659,6 +668,28 @@ void LogClockCorrection()
     Log(LogLevel::STATES, "console clock was %+lld s off; set from the service", static_cast<long long>(seconds - loggedClockCorrectionSeconds));
     loggedClockCorrections = count;
     loggedClockCorrectionSeconds = seconds;
+}
+
+// A STATES line when a sign-in turns to a new machine account because the stored one got no answer.
+void LogMachineAccountRecovery()
+{
+    bool tried = signIn->logon.WasMachineAccountRecoveryTried();
+    if (tried && !loggedMachineAccountRecovery) {
+        Log(LogLevel::STATES, "the service is there and gave the machine account (%.*s) no reply to accept: %u replies not understood",
+            static_cast<int>(signIn->logon.GetStoredMachineDomain().size()), signIn->logon.GetStoredMachineDomain().data(),
+            static_cast<unsigned>(signIn->logon.GetUnusableReplyCount()));
+    }
+    loggedMachineAccountRecovery = tried;
+    bool restored = signIn->logon.WasMachineAccountRestored();
+    if (restored && !loggedMachineAccountRestored) {
+        Log(LogLevel::STATES, "the machine account kept for the users' domain was written back into the console's store (%.*s)",
+            static_cast<int>(signIn->logon.GetStoredMachineDomain().size()), signIn->logon.GetStoredMachineDomain().data());
+    }
+    loggedMachineAccountRestored = restored;
+    uint32_t copies = signIn->logon.GetMachineCopiesTried();
+    if (copies > loggedMachineCopiesTried)
+        Log(LogLevel::STATES, "trying a kept machine account without a service, number %u", static_cast<unsigned>(copies));
+    loggedMachineCopiesTried = copies;
 }
 
 // A sign-in that ended because the service refuses the console's time says so whatever the level set: the console's
@@ -809,6 +840,79 @@ Result GetStoredUserDetails(UserId user, StoredUserDetails *details)
     return Result::SUCCESS;
 }
 
+Result GetConsoleAccount(ConsoleAccount *account)
+{
+    *account = ConsoleAccount{};
+    keys::ConsoleAccess &console = GetConsoleAccess();
+    keys::ConsoleIdentity identity = console.ReadIdentity();
+    keys::AccountRecord machine;
+    keys::Result loaded = keys::LoadMachineAccount(console, console.ReadTitleIdentity().environmentTag.data(), identity.hardDiskKey, &machine);
+    if (loaded == keys::Result::SUCCESS) {
+        static_assert(sizeof(account->name) == sizeof(machine.gamertag) && sizeof(account->domain) == sizeof(machine.domain));
+        account->name = machine.gamertag;
+        account->domain = machine.domain;
+    }
+    machine = keys::AccountRecord{};
+    if (loaded == keys::Result::SUCCESS)
+        return Result::SUCCESS;
+    return loaded == keys::Result::READ_FAILED ? Result::FAILED : Result::NO_ACCOUNT;
+}
+
+Result UseConsoleAccount(std::string_view domain)
+{
+    if (domain.empty() || domain.size() >= DOMAIN_BYTES)
+        return Result::INVALID_ARGUMENT;
+    if (signInState == SignInState::SIGNING_IN || IsProfileRequestRunning())
+        return Result::BUSY;
+    keys::ConsoleAccess &console = GetConsoleAccess();
+    keys::ConsoleIdentity identity = console.ReadIdentity();
+    keys::TitleIdentity title = console.ReadTitleIdentity();
+    keys::AccountRecord stored;
+    keys::Result loaded = keys::LoadMachineAccount(console, title.environmentTag.data(), identity.hardDiskKey, &stored);
+    if (loaded == keys::Result::READ_FAILED)
+        return Result::FAILED;
+    bool hasStored = loaded == keys::Result::SUCCESS;
+    if (hasStored && ticket_cache::IsSameDomain(std::string_view(stored.domain.data(), strnlen(stored.domain.data(), stored.domain.size())), domain))
+        return Result::SUCCESS;
+    stored = keys::AccountRecord{};
+    keys::AccountRecord kept;
+    if (!ticket_cache::FindMachineAccount(GetCacheStorage(), identity.hardDiskKey, ticket_cache::MakeServiceAccountKey(domain), &kept))
+        return Result::NO_ACCOUNT;
+    keys::Result replaced = logon::ReplaceStoredMachineAccount(console, GetCacheStorage(), title.environmentTag.data(), identity.hardDiskKey, kept);
+    kept = keys::AccountRecord{};
+    if (replaced != keys::Result::SUCCESS)
+        return Result::FAILED;
+    Log(LogLevel::STATES, "the console's machine account is now the one kept for %.*s", static_cast<int>(domain.size()), domain.data());
+    return Result::SUCCESS;
+}
+
+Result StoreConsoleAccount(const NewConsoleAccount &account)
+{
+    bool textsFit = !account.name.empty() && account.name.size() < GAMERTAG_BYTES && !account.domain.empty() && account.domain.size() < DOMAIN_BYTES &&
+                    !account.realm.empty() && account.realm.size() < REALM_BYTES;
+    if (account.id == 0 || account.key == std::array<std::byte, 16>{} || !textsFit)
+        return Result::INVALID_ARGUMENT;
+    if (signInState == SignInState::SIGNING_IN || IsProfileRequestRunning())
+        return Result::BUSY;
+    keys::ConsoleAccess &console = GetConsoleAccess();
+    keys::ConsoleIdentity identity = console.ReadIdentity();
+    keys::AccountRecord record;
+    record.userId = account.id;
+    std::copy(account.name.begin(), account.name.end(), record.gamertag.begin());
+    std::copy(account.domain.begin(), account.domain.end(), record.domain.begin());
+    std::copy(account.realm.begin(), account.realm.end(), record.realm.begin());
+    static_assert(sizeof(record.key) == sizeof(account.key));
+    std::memcpy(record.key.data(), account.key.data(), record.key.size());
+    keys::Result replaced =
+        logon::ReplaceStoredMachineAccount(console, GetCacheStorage(), console.ReadTitleIdentity().environmentTag.data(), identity.hardDiskKey, record);
+    record = keys::AccountRecord{};
+    if (replaced != keys::Result::SUCCESS)
+        return replaced == keys::Result::INVALID_FIELD ? Result::INVALID_ARGUMENT : Result::FAILED;
+    Log(LogLevel::STATES, "a machine account for %.*s was written into the console's store", static_cast<int>(account.domain.size()),
+        account.domain.data());
+    return Result::SUCCESS;
+}
+
 Result DeleteStoredUser(UserId user)
 {
     if (signInState == SignInState::SIGNING_IN || signInState == SignInState::SIGNED_IN || IsProfileRequestRunning())
@@ -848,6 +952,13 @@ Result ClearKeptTickets()
         break;
     }
     return Result::FAILED;
+}
+
+Result ClearKeptMachineAccounts()
+{
+    if (signInState == SignInState::SIGNING_IN || IsProfileRequestRunning())
+        return Result::BUSY;
+    return ticket_cache::ClearMachineAccounts(GetCacheStorage()) ? Result::SUCCESS : Result::FAILED;
 }
 
 // --- Signing in
@@ -916,6 +1027,7 @@ SignInState Update()
         signIn->users.Update(now);
         LogStep();
         LogClockCorrection();
+        LogMachineAccountRecovery();
         if (signInState == SignInState::SIGNING_IN)
             StepSignIn(established, now);
         else if (signInState == SignInState::SIGNED_IN && established != logon::Result::ESTABLISHED)
@@ -1198,6 +1310,15 @@ Diagnostics GetDiagnostics()
     diagnostics.clockSkewErrors = signIn->logon.GetClockSkewErrorCount();
     diagnostics.clockSkewSeconds = static_cast<int32_t>(std::clamp<int64_t>(signIn->logon.GetClockCorrectionSeconds(), INT32_MIN, INT32_MAX));
     diagnostics.clockCorrected = signIn->logon.GetClockCorrectionCount() > 0;
+    diagnostics.machineAccountRecoveryTried = signIn->logon.WasMachineAccountRecoveryTried();
+    diagnostics.machineAccountCreated = signIn->logon.WasMachineAccountCreated();
+    diagnostics.machineAccountRestored = signIn->logon.WasMachineAccountRestored();
+    diagnostics.machineAccountCopiesTried = static_cast<uint8_t>(std::min<uint32_t>(signIn->logon.GetMachineCopiesTried(), UINT8_MAX));
+    diagnostics.ticketRepliesNotUnderstood = signIn->logon.GetUnusableReplyCount();
+    diagnostics.ticketReplyNotUnderstoodType = signIn->logon.GetUnusableReplyType();
+    std::string_view machineDomain = signIn->logon.GetStoredMachineDomain();
+    std::copy_n(machineDomain.begin(), std::min(machineDomain.size(), diagnostics.machineAccountDomain.size() - 1),
+                diagnostics.machineAccountDomain.begin());
     const sessions::ExchangeTrace &trace = signIn->peers.GetExchangeTrace();
     diagnostics.keyExchangesReceived = trace.count;
     diagnostics.keyExchangesDropped = signIn->peers.GetDroppedMessageCount();

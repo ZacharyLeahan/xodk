@@ -20,6 +20,7 @@
 #include <xodk/network/sockets.hpp>
 #include <xodk/network/tls.hpp>
 #include "network/stack_thread.h"
+#include "online/services/services.h"
 #include "online/sessions/console_stack.h"
 
 namespace xodk::live {
@@ -90,6 +91,21 @@ static std::chrono::milliseconds GetTimeLeft(std::chrono::steady_clock::time_poi
 // How long one wait for the reply lasts before the exchange looks at its cancel flag again.
 static constexpr std::chrono::milliseconds CANCEL_CHECK_PERIOD{200};
 
+// How long the rest of a reply is waited for once its first line has come: what a host costs that neither says how
+// long its reply is nor closes the connection.
+static constexpr std::chrono::milliseconds REPLY_REST_LIMIT{3000};
+
+// Whether a reply has come whole: its headers have ended, and its body is as long as its Content-Length says. A head
+// that cannot be read ends the reading too. A reply without a Content-Length is whole when its host closes.
+static bool IsReplyWhole(std::span<const std::byte> reply)
+{
+    online::services::ReplyHead head;
+    online::services::HeadState state = online::services::ParseReplyHead(reply, &head);
+    if (state == online::services::HeadState::INCOMPLETE)
+        return false;
+    return state == online::services::HeadState::MALFORMED || (head.hasContentLength && reply.size() - head.headBytes >= head.contentLength);
+}
+
 Result ExchangeWithHost(const char *host, uint16_t port, std::span<const std::byte> request, std::chrono::milliseconds limit,
                         const std::atomic<bool> &cancelled, std::span<std::byte> reply, size_t *replyBytes)
 {
@@ -116,11 +132,17 @@ Result ExchangeWithHost(const char *host, uint16_t port, std::span<const std::by
     network::Result sent = network::Send(connection, request, nullptr, GetTimeLeft(start, limit));
     if (sent != network::Result::SUCCESS)
         return sent == network::Result::TIMED_OUT ? Result::TIMED_OUT : Result::CONNECTION_LOST;
-    // The reply's first line is all that is read: the connection is closed with the socket.
+    // The reply's first line is what the request's result needs; the rest says more to a caller that reads it, and
+    // is not worth a failure. The connection is closed with the socket.
+    bool hasFirstLine = false;
+    auto firstLineTime = start;
     while (*replyBytes < reply.size()) {
         if (cancelled.load())
             return Result::CANCELLED;
-        if (std::chrono::steady_clock::now() - start >= limit)
+        auto now = std::chrono::steady_clock::now();
+        if (hasFirstLine && (now - start >= limit || now - firstLineTime >= REPLY_REST_LIMIT))
+            break;
+        if (now - start >= limit)
             return Result::TIMED_OUT;
         size_t received = 0;
         network::Result taken =
@@ -131,7 +153,11 @@ Result ExchangeWithHost(const char *host, uint16_t port, std::span<const std::by
             break;
         std::span<std::byte> fresh = reply.subspan(*replyBytes, received);
         *replyBytes += received;
-        if (std::find(fresh.begin(), fresh.end(), std::byte{'\n'}) != fresh.end())
+        if (!hasFirstLine && std::find(fresh.begin(), fresh.end(), std::byte{'\n'}) != fresh.end()) {
+            hasFirstLine = true;
+            firstLineTime = std::chrono::steady_clock::now();
+        }
+        if (hasFirstLine && IsReplyWhole(reply.first(*replyBytes)))
             break;
     }
     return *replyBytes > 0 ? Result::SUCCESS : Result::CONNECTION_LOST;

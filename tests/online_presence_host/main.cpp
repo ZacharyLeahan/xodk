@@ -303,6 +303,20 @@ void TestReplyHead()
         {"X-Err: 80154012\r\nX-Err: 1F4", true, false, 0x000001F4},
         {"X-Err: 0x80154012\r\nX-Err: 80154012", true, false, 0x80154012},
         {"X-Err: 80154012\r\nX-Err: 0x80154012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        // A failure code in decimal is read as one; whatever is a failure code in hexadecimal stays hexadecimal, and
+        // nothing else changes: 0, small numbers, a decimal success value, 17 digits.
+        {"X-Err: 2148864009", true, false, 0x80151009},
+        {"X-Err: 2147483648", true, false, 0x80000000},
+        {"X-Err: 4294967295", true, false, 0xFFFFFFFF},
+        {"X-Err: 80151009", true, false, 0x80151009},
+        {"X-Err: 0", true, false, 0},
+        {"X-Err: 10", true, false, 0x10},
+        {"X-Err: 500", true, false, 0x500},
+        {"X-Err: 2147483647", true, false, 0x47483647},
+        {"X-Err: 4294967296", true, false, 0x94967296},
+        {"X-Err: 02148864009", true, false, 0x80151009},
+        {"X-Err: 21488640090000000", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 2148864009 refused", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
     };
     for (const CodeCase &codeCase : codeCases) {
         services::HeadState state = ParseHead(std::string("HTTP/1.0 200 OK\r\n") + codeCase.line + "\r\n\r\n", &head);
@@ -313,6 +327,12 @@ void TestReplyHead()
         Check(std::string("the service code of \"") + codeCase.line + "\"", got, wanted);
     }
     Check("an unreadable service code is a failure code", (services::CODE_REPLY_NOT_UNDERSTOOD & 0x80000000) != 0);
+    Check("a code read from decimal says so", ParseHead("HTTP/1.0 200 OK\r\nX-Err: 2148864009\r\n\r\n", &head) == services::HeadState::COMPLETE &&
+                                                  head.isServiceCodeDecimal && !head.isServiceCodeUnreadable);
+    Check("a code read from hexadecimal does not", ParseHead("HTTP/1.0 200 OK\r\nX-Err: 80151009\r\n\r\n", &head) == services::HeadState::COMPLETE &&
+                                                       !head.isServiceCodeDecimal);
+    Check("the delay flags are not read from decimal",
+          ParseHead("HTTP/1.0 200 OK\r\nX-DelayFlags: 2148864009\r\n\r\n", &head) == services::HeadState::COMPLETE && head.delayFlags == 0x48864009);
     Check("a failure status and a code", ParseHead("HTTP/1.0 500 x\r\nX-Err: 80154012\r\n\r\n", &head) == services::HeadState::COMPLETE &&
                                              head.status == 500 && head.hasServiceCode && head.serviceCode == 0x80154012);
     Check("a failure status and a code of 0", ParseHead("HTTP/1.0 500 x\r\nX-Err: 0\r\n\r\n", &head) == services::HeadState::COMPLETE &&

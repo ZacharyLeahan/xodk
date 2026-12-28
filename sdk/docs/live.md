@@ -54,9 +54,28 @@ own gateway from there on.
   one, as long as its gateway answers, until the ticket has aged or the title has another version: a build for
   another service gets its own `XODK_TITLE_VERSION`. A gateway from a kept ticket that does not answer costs one
   round of repeats; Live then fetches new tickets, through DNS, and tries once more.
+- `live::ClearKeptMachineAccounts()` removes the machine accounts kept for each service (see `Diagnostics`,
+  `machineAccountRestored`).
 - `live::ClearKeptTickets()` clears every kept ticket (all users, all titles), so the next sign-in asks the DNS
   servers; the users' sign-in times, friends and mute lists stay. It needs no sign-in and answers `BUSY` while one is
   under way. XODK Dash calls it when its XBOX LIVE or IP ADDRESS tab applies other DNS servers.
+- `live::GetConsoleAccount(&account)` reads the name and domain of the machine account the console stores
+  (`SN.` and the serial number, and the issuing service's domain), without a sign-in: `NO_ACCOUNT` for none, `FAILED`
+  when the disk cannot be read.
+- `live::StartConsoleAccountRequest()` makes the console's stored machine account the active service's with no
+  user: the console presents the account to the service's authentication server and ends there (one datagram when
+  the account is right; no service ticket, no gateway). When the service does not accept it, kept accounts are tried
+  and a new one is asked for, as in a sign-in. It ends with `CONSOLE_ACCOUNT_REQUEST_DONE` and
+  `GetConsoleAccountRequestResult()`: `SUCCESS`, `CONSOLE_NOT_REGISTERED`, `NO_CONSOLE_CREDENTIALS`,
+  `SERVICE_UNREACHABLE` or `CANCELLED` (`CancelConsoleAccountRequest()`); `Diagnostics::machineAccountCreated` and
+  `machineAccountRecoveryTried` say whether the account was right already. `BUSY` beside a sign-in or a profile
+  request, which answer `BUSY` while it runs.
+- `live::StoreConsoleAccount(account)` writes a machine account a service gave the console by other means (its id,
+  name, domain, realm and key) into the console's store, the displaced record kept; `StartConsoleAccountRequest`
+  then proves it.
+- `live::UseConsoleAccount(domain)` puts the machine account kept for a service's domain into the console's store,
+  without a sign-in, for a dashboard that switches the console's service: the title started next presents it.
+  `NO_ACCOUNT` when none is kept for the domain (nothing changes), `BUSY` during a sign-in.
 - A dashboard's profile screen reads `live::GetStoredUserDetails(user, &details)` (domain, realm, account slot, the
   time of the last sign-in on this console; never the account's key) and removes a user from the console with
   `live::DeleteStoredUser(user)`: the user's account slots are written over and freed, its sign-in time, friends list
@@ -82,7 +101,9 @@ own gateway from there on.
   A request ends in one of these ways, which a screen tells apart: `SUCCESS`; `SERVICE_FAILED`, the service answered
   with a failure code of its own, and `GetProfileServiceCode()` has the number (a service may use such a code for an
   answer that is no error to the person, such as a request it took and answers by e-mail: what a code means is the
-  service's to say, and Live passes it through); `INVALID_REPLY`, the reply was not understood (a code that is not
+  service's to say, and Live passes it through; every service request reads the code from the reply's `X-Err` header
+  as bare hexadecimal digits, and also takes a failure code written in decimal, `2148864009` for 0x80151009, when the
+  digits are no failure code in hexadecimal); `INVALID_REPLY`, the reply was not understood (a code that is not
   bare hexadecimal digits, a failure status without a code, a record that is no account) and nothing was stored;
   `CONSOLE_NOT_REGISTERED`, the service does not know this console or refused its keys; `CLOCK_SKEW`, the service
   refuses the console's date and time; `SERVICE_UNREACHABLE`, `SERVICE_NOT_GRANTED`,
@@ -121,8 +142,16 @@ own gateway from there on.
   the key); 401 `CONSOLE_KEYS_REFUSED` (it knows this serial number with other keys); 429 `THROTTLED`; 422
   `FIELD_REFUSED` (the service refused a field of the request); any other status, 400 among them, `SERVICE_FAILED` with
   `GetRegistrationRequestStatus()`; and `SERVICE_UNREACHABLE`, `CONNECTION_LOST`, `TIMED_OUT` or `INVALID_REPLY`
-  when no status came. `CancelRegistrationRequest()` ends a request as `CANCELLED` at once; `live::Shutdown()`
-  cancels one under way and waits for its thread.
+  when no status came. A service may also say what it did with `StartRegistrationRequest`, in the JSON text of its
+  reply's body: `GetRegistrationRequestOutcome()` is `KEY_SENT` (200 with `"result":"key-sent"`: a new registration,
+  its key on its way), `KEY_SENT_AGAIN` (`"key-resent"`: a new key for an address the service knows, the key sent
+  before revoked), `WAITING_FOR_APPROVAL` (`"requested"`: recorded until the service's operator approves it) or
+  `TOO_SOON` (429 with `"error":"wait"`: a key for this address went out moments ago), and for `TOO_SOON`
+  `GetRegistrationRetrySeconds()` is the reply's `"retry_after"` cut to 0 to 3600 (0 when it is missing, negative or
+  no number). `UNKNOWN` is no failure: a body that is missing, is no JSON or names a word this SDK does not know
+  leaves the result what the status made it, and so do the other two requests. The body is read when one of the two
+  is first called, so a title that calls neither links no JSON reader. `CancelRegistrationRequest()` ends a request
+  as `CANCELLED` at once; `live::Shutdown()` cancels one under way and waits for its thread.
 
 ```make
 XODK_TITLE_ID := AB-001
@@ -225,7 +254,8 @@ wait for `NextEvent`; a title may ignore them and poll.
 |---|---|---|
 | `NO_NETWORK` | no cable or no address (from `StartSignIn`) | points the player at the dashboard's network settings |
 | `SERVICE_UNREACHABLE` | a server's name has no address, a server did not answer, or the 90 seconds ran out | offers to try again |
-| `CONSOLE_NOT_REGISTERED` | the service does not know this console or refused its keys (its machine account server answered the console's request for an account with Kerberos error 6, 24 or 18; `Diagnostics::ticketServerError` has the code), at once | says that the console must be registered with the service first |
+| `CONSOLE_NOT_REGISTERED` | the service does not know this console or refused its keys (a ticket server answered the console's machine account, or its request for one, with a Kerberos error the sign-in trusts and has no other path for: 6, 24 and 18, which services give an unknown console, and any other, a policy refusal among them; `Diagnostics::ticketServerError` has the code), at once; or the service answers a user and gives the console no machine account, the stored one and a new one alike (`Diagnostics::machineAccountRecoveryTried`) | says that the console must be registered with the service first |
+| `NO_CONSOLE_CREDENTIALS` | the console needs a machine account and has no serial number and online key of its own to ask for one with (`GetConsoleCredentialsStatus`), at once | says that this console cannot use the service |
 | `CLOCK_SKEW` | the service refuses the console's date and time. A sign-in sets the console's clock from the service's answer and asks again without a word; this result comes only when that did not help (the service refused the time three times in one exchange) or the service's time was not usable (before 2025). `GetDiagnostics` has the figures, and one line goes to the debug output whatever the log level | asks the player to set the date and time in the dashboard |
 | `SERVERS_BUSY` | the service asks to try again later | tries again later |
 | `UPDATE_REQUIRED` | the service refuses this version of the title | plays offline: XODK has no title update |
@@ -608,7 +638,7 @@ void StepFriends()
 |---|---|---|
 | `RequestFriend(port, user)` | asks a user, by ID, to be a friend; the entry shows as `requestSent` once the service confirms it | `INVALID_ARGUMENT` for the user's own ID, `ALREADY_IN_LIST` for a friend, `TABLE_FULL` with 100 entries |
 | `RequestFriendByGamertag(port, gamertag)` | asks the user with that gamertag (1 to 15 characters, case ignored). The list must be watched: the request ends when the service's verdict comes through it, within 60 seconds, with `GAMERTAG_REQUEST_DONE` and `GetGamertagRequestResult(port)`: `SUCCESS`, `NOT_IN_LIST` for a gamertag the service does not know, `ALREADY_IN_LIST`, `SERVICE_FAILED` or `TIMED_OUT` | `BUSY` while an earlier request by gamertag waits for its verdict (the user's other changes go on beside it), `INVALID_ARGUMENT` for a name that is empty, too long or the user's own, `FAILED` for a list that is not watched, `ALREADY_IN_LIST` for a gamertag the list shows, `TABLE_FULL` |
-| `AnswerFriendRequest(port, user, ACCEPT)` | accepts a request the list shows as `requestReceived`; the entry becomes a friend when the service confirms it | `NOT_IN_LIST`, `INVALID_ARGUMENT` for a request this user sent |
+| `AnswerFriendRequest(port, user, ACCEPT)` | accepts a request the list shows as `requestReceived`; the entry becomes a friend when the service has taken the accept. An entry is on one side of a request, never both: the side comes from the list the sign-in fetched and from this sign-in's own requests (services number a list change's two request operations either way round, so the number is not trusted) | `NOT_IN_LIST`, `INVALID_ARGUMENT` for a request this user sent |
 | `AnswerFriendRequest(port, user, DECLINE or BLOCK)` | declines it, with `BLOCK` for good; the entry leaves the list at once | the same |
 | `RemoveFriend(port, user)` | removes a friend, or takes back a request this user sent; the entry leaves the list at once | |
 | `MuteUser(port, user)`, `UnmuteUser(port, user)` | mutes a user's voice, and ends the mute; `GetMutedUsers` changes when the service has taken it | `INVALID_ARGUMENT` for the user's own ID |
@@ -812,6 +842,10 @@ has the codes behind it, and `GetDiagnostics()` gives them with the counters:
 | `ticketServerError` | the Kerberos error (RFC 4120) that ended the sign-in |
 | `ignoredTicketServerErrors`, `ignoredTicketServerErrorCode` | error messages of the ticket servers that were not acted on because their text is not the nonce of the request they answer, and the code of the last one: above 0 with a sign-in that timed out, the service's errors are the cause |
 | `clockCorrected`, `clockSkewSeconds`, `clockSkewErrors` | the last sign-in: whether it set the console's system clock from the service's time, the seconds the clock was off by before (the console's time minus the service's), and how many times a ticket server answered that the console's time is too far from its own (Kerberos error 37). A correction is silent but for a line at `LogLevel::STATES` |
+| `machineAccountDomain` | the domain of the machine account the console's store held for the last sign-in. A console holds one machine account, the one written last; when this is not the domain of the users that sign in, the console was last set up for another service |
+| `machineAccountRestored` | before its first exchange the last sign-in wrote the machine account it keeps for the users' domain back into the console's store, which held another service's. XODK keeps a copy of the machine account after every sign-in whose machine exchange succeeded, by the users' domain, eight at most, in `XodkMachineAccounts.bin` beside the kept tickets and protected as they are; a record that leaves the console's store is kept too. `ClearKeptMachineAccounts()` removes the copies; `ClearKeptTickets` and `DeleteStoredUser` do not |
+| `machineAccountRecoveryTried`, `machineAccountCopiesTried` | the last sign-in turned from its machine account: the request made with it was refused, or got no reply the sign-in accepts although the service is there. The service is there when a ticket server answered a user of the sign-in, or sent the machine's request a datagram the sign-in cannot accept (two such datagrams end that request at once, in about two seconds; a sign-in of the console alone, as a profile request makes it, goes by them). The kept machine accounts without a service are tried, two at most, then the service is asked for a new machine account, once; one that works is stored and kept for the service. A server that sends nothing ends the sign-in as not reachable. When nothing helps the result is `CONSOLE_NOT_REGISTERED`. Lines at `LogLevel::STATES` |
+| `ticketRepliesNotUnderstood`, `ticketReplyNotUnderstoodType` | datagrams of the ticket servers that the last sign-in could not use (no Kerberos message, an error message that does not read, a reply that does not open with the account's key) and counted as no answer, and the first byte of the last one (`0x7E`: an error message). Above 0 with a sign-in that timed out, the server did answer |
 | `keyExchangesReceived`, `keyExchangesDropped` | key-exchange messages from other consoles, and the ones that failed a check |
 | `longestLockHoldMicroseconds` | the longest a Live call, `live::Update` included, has held the network's lock in this sign-in |
 | `longestNetworkWaitMicroseconds` | the longest the network's thread has waited for that lock in this sign-in: how long a packet's handling was put off |

@@ -89,7 +89,9 @@ void Logon::UpdateExchange(Milliseconds now)
     size_t size = 0;
     Endpoint from;
     while (interfaces.transport->Receive(kerberos::CLIENT_PORT, received, &size, &from)) {
-        Reply reply = HandleServerDatagram(received.first(size));
+        bool fromServer = std::find(host.addresses.addresses.begin(), host.addresses.addresses.begin() + host.addresses.count, from.address) !=
+                          host.addresses.addresses.begin() + host.addresses.count;
+        Reply reply = HandleServerDatagram(received.first(size), fromServer);
         if (reply == Reply::ACCEPTED || reply == Reply::FAILED)
             return;
         if (reply == Reply::RESEND)
@@ -192,7 +194,7 @@ kerberos::Result Logon::BuildRequest(uint32_t nonce, std::span<std::byte> datagr
 
 // --- Replies
 
-Logon::Reply Logon::HandleServerDatagram(std::span<const std::byte> datagram)
+Logon::Reply Logon::HandleServerDatagram(std::span<const std::byte> datagram, bool fromServer)
 {
     kerberos::MessageType type = kerberos::IdentifyMessage(datagram);
     std::span<const uint32_t> nonces = std::span(exchange.nonces).first(exchange.nonceCount);
@@ -200,7 +202,8 @@ Logon::Reply Logon::HandleServerDatagram(std::span<const std::byte> datagram)
         kerberos::KDCError error;
         if (kerberos::ParseKDCError(datagram, &error) != kerberos::Result::SUCCESS) {
             unreadableErrorCount++;
-            return Reply::IGNORED;
+            NoteUnusableReply(datagram);
+            return NoteUnacceptedReply(fromServer);
         }
         // An error that names none of the request's nonces may be anybody's: it is counted for the log and not acted on.
         if (!kerberos::IsErrorTrusted(error, nonces)) {
@@ -208,18 +211,49 @@ Logon::Reply Logon::HandleServerDatagram(std::span<const std::byte> datagram)
             ignoredErrorCode = error.code;
             ignoredErrorTextBytes = std::min(error.text.size(), ignoredErrorText.size());
             std::copy_n(error.text.begin(), ignoredErrorTextBytes, ignoredErrorText.begin());
-            return Reply::IGNORED;
+            return NoteUnacceptedReply(fromServer);
         }
         return HandleServerError(error);
     }
     kerberos::KDCReply reply;
-    if (kerberos::ParseKDCReply(datagram, &reply) != kerberos::Result::SUCCESS)
-        return Reply::IGNORED;
+    if (kerberos::ParseKDCReply(datagram, &reply) != kerberos::Result::SUCCESS) {
+        NoteUnusableReply(datagram);
+        return NoteUnacceptedReply(fromServer);
+    }
+    Reply taken = Reply::IGNORED;
     if (phase == Phase::SERVICE_TICKET)
-        return type == kerberos::MessageType::TGS_REPLY ? HandleServiceReply(reply) : Reply::IGNORED;
-    if (type != kerberos::MessageType::AS_REPLY)
+        taken = type == kerberos::MessageType::TGS_REPLY ? HandleServiceReply(reply) : Reply::IGNORED;
+    else if (type == kerberos::MessageType::AS_REPLY)
+        taken = phase == Phase::MACHINE_ACCOUNT ? HandleAccountReply(reply) : HandleChainReply(reply);
+    if (taken == Reply::IGNORED)
+        NoteUnusableReply(datagram);
+    return taken;
+}
+
+// A datagram from the exchange's server that is no reply the sign-in accepts: one it does not understand, or an error
+// it does not act on. It proves that the server is there. For the machine's exchange (the stored account in the
+// chain, and a new account asked for in the stored one's place) UNACCEPTED_REPLY_LIMIT of them end the exchange as
+// one without an accepted reply: the other sends would draw the same. A reply that reads and is not this exchange's
+// (a late copy of an earlier one) does not count.
+Logon::Reply Logon::NoteUnacceptedReply(bool fromServer)
+{
+    if (!fromServer)
         return Reply::IGNORED;
-    return phase == Phase::MACHINE_ACCOUNT ? HandleAccountReply(reply) : HandleChainReply(reply);
+    exchange.unacceptedReplies++;
+    bool machineExchange = (phase == Phase::COMBINED_TICKET && chainIndex == chainUserCount) ||
+                           (phase == Phase::MACHINE_ACCOUNT && machineAccountRecoveryTried);
+    if (!machineExchange || exchange.unacceptedReplies < UNACCEPTED_REPLY_LIMIT)
+        return Reply::IGNORED;
+    FailExchange(true, 0);
+    return Reply::FAILED;
+}
+
+// A datagram of a ticket server that the sign-in cannot use counts as no answer; it is counted, with its first byte,
+// so that a log tells a server that answers in a form of its own from one that is silent.
+void Logon::NoteUnusableReply(std::span<const std::byte> datagram)
+{
+    unusableReplyCount++;
+    unusableReplyType = datagram.empty() ? 0 : std::to_integer<uint8_t>(datagram[0]);
 }
 
 Logon::Reply Logon::HandleServerError(const kerberos::KDCError &error)
@@ -313,6 +347,7 @@ void Logon::FinishAccountSave()
         return;
     }
     // A new account has no cached tickets, and when the service refuses it too no further one is asked for.
+    machineAccountCreated = true;
     hasMachineAccount = true;
     trustMachineAccount = false;
     useCombinedCache = false;
@@ -408,31 +443,56 @@ void Logon::FailExchange(bool timedOut, int32_t errorCode)
     serverErrorCode = errorCode;
     bool unknownOrRefused = errorCode == kerberos::ERROR_CLIENT_UNKNOWN || errorCode == kerberos::ERROR_PREAUTHENTICATION_FAILED;
     if (phase == Phase::MACHINE_ACCOUNT) {
-        // Unknown, wrong keys or revoked: services differ in which of the three they answer an unknown console with.
-        if (timedOut)
-            Fail(Result::MACHINE_ACCOUNT_TIMED_OUT, DETAIL_MACHINE_ACCOUNT_TIMED_OUT);
-        else if (unknownOrRefused || errorCode == kerberos::ERROR_CLIENT_REVOKED)
-            Fail(Result::MACHINE_UNKNOWN, DETAIL_MACHINE_REFUSED);
+        // An error the sign-in trusts and has no other path for (the clock's and the echo's have theirs) is the
+        // service's refusal of this console, whatever its code: the service is there and gives the console no
+        // account. Unknown, wrong keys and revoked, which services answer an unknown console with, have the service
+        // library's code for a refused machine; any other keeps the code of a request that failed. No answer at all
+        // is the machine account's failure once the sign-in has turned from a stored account that the service did
+        // answer, and a server that cannot be reached otherwise.
+        if (!timedOut)
+            Fail(Result::MACHINE_UNKNOWN, unknownOrRefused || errorCode == kerberos::ERROR_CLIENT_REVOKED ? DETAIL_MACHINE_REFUSED
+                                                                                                     : DETAIL_MACHINE_ACCOUNT_FAILED);
+        else if (machineAccountRecoveryTried)
+            Fail(Result::MACHINE_ACCOUNT_UNUSABLE, DETAIL_MACHINE_ACCOUNT_TIMED_OUT);
         else
-            Fail(Result::MACHINE_ACCOUNT_FAILED, DETAIL_MACHINE_ACCOUNT_FAILED);
+            Fail(Result::MACHINE_ACCOUNT_TIMED_OUT, DETAIL_MACHINE_ACCOUNT_TIMED_OUT);
         return;
     }
     if (phase == Phase::COMBINED_TICKET) {
+        bool machine = chainIndex == chainUserCount;
         if (timedOut) {
+            // The service is there (a ticket server answered a user's request of this chain, or sent this exchange
+            // something the sign-in cannot accept) and gave the request made with the stored machine account no
+            // accepted reply: the account is taken for another service's (a console used with several holds the one
+            // written last), kept ones are tried and a new one is asked for, once. A server that sent nothing may be
+            // down, and with a kept ticket of this machine account to stand in the account was this service's: both
+            // stay the plain time-out.
+            bool serviceAnswered = chainIndex > 0 || exchange.unacceptedReplies > 0;
+            if (machine && serviceAnswered && trustMachineAccount && !hasCombinedFallback) {
+                machineAccountRecoveryTried = true;
+                TurnToAnotherMachineAccount();
+                return;
+            }
+            if (machine && serviceAnswered && machineAccountRecoveryTried) {
+                Fail(Result::MACHINE_ACCOUNT_UNUSABLE, DETAIL_MACHINE_ACCOUNT_TIMED_OUT);
+                return;
+            }
             FailStep(Result::AUTHENTICATION_TIMED_OUT, DETAIL_AUTHENTICATION_TIMED_OUT);
             return;
         }
-        bool machine = chainIndex == chainUserCount;
         if (machine && trustMachineAccount) {
-            // The service refuses the stored machine account: a new one is asked for, once.
-            trustMachineAccount = false;
-            useCombinedCache = false;
-            useServiceCache = false;
-            hasCombinedFallback = false;
-            EnterMachineAccount();
+            // The service refuses the machine account in use: a kept one is tried, then a new one asked for, once.
+            TurnToAnotherMachineAccount();
             return;
         }
-        if (!machine && unknownOrRefused) {
+        // A trusted error is the service's refusal, never a server that cannot be reached: of the machine account
+        // when a new one was refused like the stored one, else of the user. A user's refusal with another code than
+        // "unknown" or "wrong key" still lets a kept ticket that is past the middle of its life stand in.
+        if (machine) {
+            Fail(Result::MACHINE_UNKNOWN, DETAIL_AUTHENTICATION_FAILED);
+            return;
+        }
+        if (unknownOrRefused || !hasCombinedFallback) {
             Fail(Result::INVALID_USER, DETAIL_AUTHENTICATION_FAILED);
             return;
         }

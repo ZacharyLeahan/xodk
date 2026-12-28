@@ -24,6 +24,7 @@
 #include <mbedtls/rsa.h>
 #include <mutex>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1367,6 +1368,29 @@ void TestProfileRequest()
         service.codeLine.clear();
         static_cast<void>(TakeEvents());
 
+        // A service that writes its refusal's code in decimal over a record of zeros: a refusal with the real code.
+        live::ProfileRecovery refused;
+        refused.gamertag = "NewPlayer";
+        service.codeLine = "X-Err: 2148864009";
+        service.body.assign(580, std::byte{0});
+        live::SetLogLevel(live::LogLevel::STATES);
+        CheckResult("a recovery starts at a service that writes its codes in decimal", live::StartRecoverProfile(refused), live::Result::SUCCESS);
+        events = SettleProfileRequest(&rig);
+        Check("it ends as the service's refusal, with the code", std::string(live::DescribeResult(live::GetProfileRequestResult())) + " " +
+                                                                     Hex(live::GetProfileServiceCode()),
+              std::string(live::DescribeResult(live::Result::SERVICE_FAILED)) + " 0x80151009");
+        Check("with a line in the log", std::ranges::any_of(logLines, [](const std::string &line) {
+            return line.find("wrote its code in decimal: read as 0x80151009") != std::string::npos;
+        }));
+        live::SetLogLevel(live::LogLevel::NONE);
+        service.codeLine = "X-Err: 80151009";
+        CheckResult("the same code in hexadecimal", live::StartRecoverProfile(refused), live::Result::SUCCESS);
+        static_cast<void>(SettleProfileRequest(&rig));
+        Check("ends the same way", std::string(live::DescribeResult(live::GetProfileRequestResult())) + " " + Hex(live::GetProfileServiceCode()),
+              std::string(live::DescribeResult(live::Result::SERVICE_FAILED)) + " 0x80151009");
+        service.codeLine.clear();
+        static_cast<void>(TakeEvents());
+
         // A code above zero is no refusal of a creation.
         keys::AccountRecord another = MakeAccount(0x0009000000000DF1, "Another", "PASSPORT.NET", 0x46);
         service.AnswerAccount(another);
@@ -1523,6 +1547,338 @@ void TestProfileRequest()
         static_cast<void>(rig.SignInFirst());
         Check("error " + std::to_string(code) + " for the console's first credentials: not registered, the code kept",
               live::GetSignInResult() == live::Result::CONSOLE_NOT_REGISTERED && live::GetDiagnostics().ticketServerError == code);
+    }
+    // A console that holds another service's machine account: the service answers the user and not that account. The
+    // sign-in asks for a new one and goes on, and says so only to who looks.
+    {
+        Rig rig;
+        rig.world.servers.silentForClient = "SN.123456789012@xbox.com";
+        rig.world.servers.silentForClientCount = 6;
+        rig.world.servers.newAccount = MakeAccount(0xFA00000000001234, "SN.123456789012", "XBOX.COM", 0x90);
+        live::SetLogLevel(live::LogLevel::STATES);
+        static_cast<void>(rig.SignInFirst());
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("a sign-in whose stored machine account gets no answer succeeds", live::GetSignInState() == live::SignInState::SIGNED_IN);
+        Check("the diagnostics say that a new machine account was asked for", diagnostics.machineAccountRecoveryTried);
+        Check("with a line at the STATES level", std::ranges::any_of(logLines, [](const std::string &line) {
+            return line.find("is there and gave the machine account") != std::string::npos;
+        }));
+        xodk_live_diagnostics fromC;
+        xodk_live_get_diagnostics(&fromC);
+        Check("and the C API says the same", fromC.machine_account_recovery_tried);
+    }
+    {
+        Rig rig;
+        static_cast<void>(rig.SignInFirst());
+        Check("a sign-in that needed none says so", live::GetSignInState() == live::SignInState::SIGNED_IN &&
+                                                        !live::GetDiagnostics().machineAccountRecoveryTried && logLines.empty());
+    }
+    {
+        Rig rig;
+        rig.world.servers.silentForClient = "SN.123456789012@xbox.com";
+        rig.world.servers.silentForClientCount = 1000;
+        rig.world.servers.newAccount = MakeAccount(0xFA00000000001234, "SN.123456789012", "XBOX.COM", 0x90);
+        static_cast<void>(rig.SignInFirst());
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("a service that answers the user and no machine account", DescribeEnd(), WantedEnd(live::Result::CONSOLE_NOT_REGISTERED));
+        Check("the diagnostics name the machine account's step", diagnostics.machineAccountRecoveryTried && diagnostics.detailCode == 0x80151907);
+    }
+    {
+        Rig rig;
+        rig.world.servers.silentForClient = "SN.123456789012@xbox.com";
+        rig.world.servers.silentForClientCount = 1000;
+        rig.world.console.identity.hasOnlineKey = false;
+        static_cast<void>(rig.SignInFirst());
+        Check("the same on a console with nothing to ask for a machine account with", DescribeEnd(), WantedEnd(live::Result::NO_CONSOLE_CREDENTIALS));
+        Check("its detail code", live::GetDiagnostics().detailCode == 0x80151905 && live::GetDiagnostics().machineAccountRecoveryTried);
+    }
+    // A console set up for another service: its machine account is answered with error messages that do not read, and
+    // the service gives no new one. The diagnostics say that the server answered, and whose the machine account is.
+    {
+        Rig rig;
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account is put into the console's store",
+              keys::SaveMachineAccount(rig.world.console, "", rig.world.console.identity.hardDiskKey, foreign) == keys::Result::SUCCESS);
+        rig.world.servers.shiftedErrorForClient = "SN.123456789012@insignia.live";
+        rig.world.servers.shiftedErrorCount = 1000;
+        rig.world.servers.silentForClient = SERIAL_NUMBER;
+        rig.world.servers.silentForClientCount = 1000;
+        static_cast<void>(rig.SignInFirst());
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("a sign-in on a console set up for another service", DescribeEnd(), WantedEnd(live::Result::CONSOLE_NOT_REGISTERED));
+        Check("the replies that were not understood are counted, with their first byte",
+              diagnostics.ticketRepliesNotUnderstood == 2 && diagnostics.ticketReplyNotUnderstoodType == 0x7E);
+        Check("the machine account's domain and the step", std::string(diagnostics.machineAccountDomain.data()) == "insignia.live" &&
+                                                               diagnostics.machineAccountRecoveryTried && diagnostics.detailCode == 0x80151907);
+        xodk_live_diagnostics fromC;
+        xodk_live_get_diagnostics(&fromC);
+        Check("and the C API says the same", fromC.ticket_replies_not_understood == 2 && fromC.ticket_reply_not_understood_type == 0x7E &&
+                                                 std::string(fromC.machine_account_domain) == "insignia.live");
+    }
+    // A good sign-in keeps the machine account; when other software replaces the console's, the next sign-in puts it
+    // back before its first exchange. ClearKeptMachineAccounts removes the copies, ClearKeptTickets does not.
+    {
+        Rig rig;
+        static_cast<void>(rig.SignInFirst());
+        live::SignOut();
+        rig.Run(Milliseconds(300));
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account replaces the console's",
+              keys::SaveMachineAccount(rig.world.console, "", rig.world.console.identity.hardDiskKey, foreign) == keys::Result::SUCCESS);
+        CheckResult("the kept tickets are cleared", live::ClearKeptTickets(), live::Result::SUCCESS);
+        live::SetLogLevel(live::LogLevel::STATES);
+        static_cast<void>(rig.SignInFirst());
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("the next sign-in succeeds with the kept machine account put back",
+              live::GetSignInState() == live::SignInState::SIGNED_IN && diagnostics.machineAccountRestored && !diagnostics.machineAccountRecoveryTried &&
+                  diagnostics.machineAccountCopiesTried == 0);
+        Check("with a line at the STATES level", std::ranges::any_of(logLines, [](const std::string &line) {
+            return line.find("was written back into the console's store") != std::string::npos;
+        }));
+        CheckResult("the kept machine accounts are removed", live::ClearKeptMachineAccounts(), live::Result::SUCCESS);
+        Check("and are gone", rig.world.tickets.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS).empty() &&
+                                  xodk_live_clear_kept_machine_accounts() == XODK_LIVE_SUCCESS);
+    }
+    // The console's own account, read without a sign-in: its name and domain, none, and a disk that cannot be read.
+    {
+        Rig rig;
+        live::ConsoleAccount account{};
+        CheckResult("the stored machine account is read without a sign-in", live::GetConsoleAccount(&account), live::Result::SUCCESS);
+        Check("its name as presented and its domain", std::string(account.name.data()) + "@" + account.domain.data(), "SN.123456789012@xbox.com");
+        Check("no datagram was sent for it", rig.world.network.history.empty());
+        xodk_live_console_account fromC;
+        Check("the C API says the same", xodk_live_get_console_account(&fromC) == XODK_LIVE_SUCCESS &&
+                                             std::string(fromC.name) == account.name.data() && std::string(fromC.domain) == account.domain.data());
+        std::array<std::byte, keys::SECTOR_BYTES> empty{};
+        Check("the machine account's sector is written over",
+              rig.world.console.WriteSector(keys::LocateSector(keys::MACHINE_ACCOUNT_SECTOR, ""), empty));
+        account.name[0] = 'x';
+        CheckResult("a console without a machine account", live::GetConsoleAccount(&account), live::Result::NO_ACCOUNT);
+        Check("gives an account of zeros", account.name[0] == '\0' && account.domain[0] == '\0');
+        rig.world.console.readFails = true;
+        CheckResult("a disk that cannot be read", live::GetConsoleAccount(&account), live::Result::FAILED);
+        rig.world.console.readFails = false;
+    }
+    // A dashboard that switches the console's service puts the machine account kept for the service's domain into the
+    // console's store, without a sign-in.
+    {
+        Rig rig;
+        const keys::ConsoleKey hardDiskKey = rig.world.console.identity.hardDiskKey;
+        int sectorWrites = rig.world.console.sectorWrites;
+        CheckResult("no account is kept for a service the console never signed in at", live::UseConsoleAccount("xb.live"), live::Result::NO_ACCOUNT);
+        CheckResult("the stored account's own domain needs nothing", live::UseConsoleAccount("XBOX.com"), live::Result::SUCCESS);
+        Check("and nothing was written for either", rig.world.tickets.GetFile(ticket_cache::CacheKind::MACHINE_ACCOUNTS).empty() &&
+                                                        rig.world.console.sectorWrites == sectorWrites);
+        CheckResult("an empty domain", live::UseConsoleAccount(""), live::Result::INVALID_ARGUMENT);
+        CheckResult("a domain longer than an account holds", live::UseConsoleAccount("a-domain-of-twenty.x"), live::Result::INVALID_ARGUMENT);
+        // The console signs in, which keeps its machine account for the users' domain; then other software puts
+        // another service's in its place.
+        static_cast<void>(rig.SignInFirst());
+        live::SignOut();
+        rig.Run(Milliseconds(300));
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account replaces the console's",
+              keys::SaveMachineAccount(rig.world.console, "", hardDiskKey, foreign) == keys::Result::SUCCESS);
+        size_t datagrams = rig.world.network.history.size();
+        CheckResult("the account kept for the first service is put back", live::UseConsoleAccount("xbox.com"), live::Result::SUCCESS);
+        live::ConsoleAccount account{};
+        Check("the console's store holds it again", live::GetConsoleAccount(&account) == live::Result::SUCCESS &&
+                                                        std::string(account.domain.data()) == "xbox.com");
+        std::array<keys::AccountRecord, ticket_cache::MACHINE_ACCOUNT_SLOTS> copies;
+        Check("the displaced account is kept without a service",
+              ticket_cache::ListUnassignedMachineAccounts(rig.world.tickets, hardDiskKey, copies) == 1 &&
+                  std::string(copies[0].domain.data()) == "insignia.live");
+        Check("without a datagram", rig.world.network.history.size(), datagrams);
+        Check("the C API does the same", xodk_live_use_console_account("xbox.com") == XODK_LIVE_SUCCESS &&
+                                             xodk_live_use_console_account("xb.live") == XODK_LIVE_NO_ACCOUNT &&
+                                             xodk_live_use_console_account(nullptr) == XODK_LIVE_INVALID_ARGUMENT);
+        live::SignInOptions options;
+        options.players[0].user = rig.first.userId;
+        CheckResult("a sign-in starts", rig.Start(options), live::Result::SUCCESS);
+        CheckResult("the account cannot be changed while it runs", live::UseConsoleAccount("insignia.live"), live::Result::BUSY);
+    }
+    // A profile request signs the console in alone. At a service that answers the stored machine account of another
+    // service with errors that do not read, the request's sign-in asks for a new account and goes on; where the
+    // service gives none, the request ends with the machine account's result, in seconds.
+    {
+        Rig rig;
+        AccountsService service(&rig);
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account is put into the console's store",
+              keys::SaveMachineAccount(rig.world.console, "", rig.world.console.identity.hardDiskKey, foreign) == keys::Result::SUCCESS);
+        rig.world.servers.shiftedErrorForClient = "SN.123456789012@insignia.live";
+        rig.world.servers.shiftedErrorCount = 1000;
+        rig.world.servers.newAccount = MakeAccount(0xFA00000000001234, "SN.123456789012", "XBOX.COM", 0x90);
+        service.body = {std::byte{1}, std::byte{0}, std::byte{4}, std::byte{'N'}, std::byte{'e'}, std::byte{'w'}, std::byte{'1'}};
+        CheckResult("a gamertag check starts on a console set up for another service", live::StartCheckGamertag("NewPlayer"), live::Result::SUCCESS);
+        static_cast<void>(SettleProfileRequest(&rig));
+        CheckResult("it is answered: the console got a machine account of this service", live::GetProfileRequestResult(), live::Result::SUCCESS);
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("after two replies that were not understood", diagnostics.machineAccountRecoveryTried && diagnostics.ticketRepliesNotUnderstood == 2);
+        live::ConsoleAccount account{};
+        Check("the console's account is the new one", live::GetConsoleAccount(&account) == live::Result::SUCCESS &&
+                                                          std::string(account.domain.data()) == "xbox.com");
+        CheckResult("and is kept for its domain: a dashboard finds it there", live::UseConsoleAccount("xbox.com"), live::Result::SUCCESS);
+    }
+    {
+        Rig rig;
+        AccountsService service(&rig);
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account is put into the console's store",
+              keys::SaveMachineAccount(rig.world.console, "", rig.world.console.identity.hardDiskKey, foreign) == keys::Result::SUCCESS);
+        rig.world.servers.shiftedErrorForClient = "SN.123456789012@insignia.live";
+        rig.world.servers.shiftedErrorCount = 1000;
+        rig.world.servers.principals.erase(SERIAL_NUMBER);
+        Milliseconds started = rig.world.now;
+        CheckResult("a gamertag check starts at a service that gives the console no account", live::StartCheckGamertag("NewPlayer"), live::Result::SUCCESS);
+        static_cast<void>(SettleProfileRequest(&rig));
+        CheckResult("it ends with the machine account's result", live::GetProfileRequestResult(), live::Result::CONSOLE_NOT_REGISTERED);
+        Check("in seconds, with the other service's domain in the diagnostics",
+              (rig.world.now - started).count() < 8000 && std::string(live::GetDiagnostics().machineAccountDomain.data()) == "insignia.live" &&
+                  service.seen.empty());
+    }
+    // The console's account alone, for a dashboard that has switched the console's service.
+    {
+        Rig rig;
+        auto Settle = [&rig]() {
+            std::string events;
+            for (int frame = 0; frame < 3000 && live::GetConsoleAccountRequestResult() == live::Result::RUNNING; frame++) {
+                static_cast<void>(rig.Frame());
+                events += TakeEvents();
+            }
+            return events;
+        };
+        size_t gatewayDatagrams = rig.world.gateway.exchanges.size();
+        CheckResult("a console account request starts", live::StartConsoleAccountRequest(), live::Result::SUCCESS);
+        CheckResult("it runs", live::GetConsoleAccountRequestResult(), live::Result::RUNNING);
+        live::SignInOptions options;
+        options.players[0].user = rig.first.userId;
+        CheckResult("no sign-in while it runs", rig.Start(options), live::Result::BUSY);
+        CheckResult("no profile request while it runs", live::StartCheckGamertag("NewPlayer"), live::Result::BUSY);
+        CheckResult("no second one", live::StartConsoleAccountRequest(), live::Result::BUSY);
+        std::string events = Settle();
+        CheckResult("the stored account is the service's", live::GetConsoleAccountRequestResult(), live::Result::SUCCESS);
+        Check("with its own event, and no profile request's",
+              events, std::to_string(static_cast<int>(live::EventKind::CONSOLE_ACCOUNT_REQUEST_DONE)) + ":" + live::DescribeResult(live::Result::SUCCESS));
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("it was already: nothing turned from, nothing made, one request and no gateway",
+              !diagnostics.machineAccountRecoveryTried && !diagnostics.machineAccountCreated && diagnostics.ticketDatagramsSent == 1 &&
+                  diagnostics.gatewayDatagramsSent == 0 && rig.world.gateway.exchanges.size() == gatewayDatagrams);
+        Check("the C API reads the same result", xodk_live_get_console_account_request_result() == XODK_LIVE_SUCCESS);
+        // On a console set up for another service the request gets the console a new account.
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account replaces the console's",
+              keys::SaveMachineAccount(rig.world.console, "", rig.world.console.identity.hardDiskKey, foreign) == keys::Result::SUCCESS);
+        CheckResult("the kept copies are removed, as on a console that never was at this service", live::ClearKeptMachineAccounts(), live::Result::SUCCESS);
+        rig.world.servers.shiftedErrorForClient = "SN.123456789012@insignia.live";
+        rig.world.servers.shiftedErrorCount = 1000;
+        rig.world.servers.newAccount = MakeAccount(0xFA00000000001234, "SN.123456789012", "XBOX.COM", 0x90);
+        CheckResult("a second request starts", xodk_live_start_console_account_request() == XODK_LIVE_SUCCESS ? live::Result::SUCCESS : live::Result::FAILED,
+                    live::Result::SUCCESS);
+        static_cast<void>(Settle());
+        CheckResult("the service gave the console an account", live::GetConsoleAccountRequestResult(), live::Result::SUCCESS);
+        live::ConsoleAccount account{};
+        Check("which is stored, and the diagnostics say that it is new",
+              live::GetDiagnostics().machineAccountCreated && live::GetConsoleAccount(&account) == live::Result::SUCCESS &&
+                  std::string(account.domain.data()) == "xbox.com");
+        // A service that gives none, and a cancelled request.
+        Check("the other service's account is put back",
+              keys::SaveMachineAccount(rig.world.console, "", rig.world.console.identity.hardDiskKey, foreign) == keys::Result::SUCCESS);
+        CheckResult("the kept copies are removed again", live::ClearKeptMachineAccounts(), live::Result::SUCCESS);
+        rig.world.servers.principals.erase(SERIAL_NUMBER);
+        CheckResult("a third request starts", live::StartConsoleAccountRequest(), live::Result::SUCCESS);
+        static_cast<void>(Settle());
+        CheckResult("the service gives this console no account", live::GetConsoleAccountRequestResult(), live::Result::CONSOLE_NOT_REGISTERED);
+        CheckResult("a fourth request starts", live::StartConsoleAccountRequest(), live::Result::SUCCESS);
+        static_cast<void>(rig.Frame());
+        live::CancelConsoleAccountRequest();
+        CheckResult("a cancelled request says so", live::GetConsoleAccountRequestResult(), live::Result::CANCELLED);
+        static_cast<void>(TakeEvents());
+        CheckResult("and a sign-in can start after it", rig.Start(options), live::Result::SUCCESS);
+    }
+    // A service that answers the console's machine account and its request for a new one with a policy refusal the
+    // sign-in trusts is there and refuses the console: never "not reachable".
+    {
+        Rig rig;
+        rig.world.servers.errorCode = 12;
+        rig.world.servers.errorCount = 2;
+        CheckResult("a console account request starts at a service that refuses the console by policy", live::StartConsoleAccountRequest(),
+                    live::Result::SUCCESS);
+        for (int frame = 0; frame < 3000 && live::GetConsoleAccountRequestResult() == live::Result::RUNNING; frame++)
+            static_cast<void>(rig.Frame());
+        CheckResult("the service gives this console no account", live::GetConsoleAccountRequestResult(), live::Result::CONSOLE_NOT_REGISTERED);
+        live::Diagnostics diagnostics = live::GetDiagnostics();
+        Check("after two datagrams, with the error's code", diagnostics.ticketDatagramsSent == 2 && diagnostics.ticketServerError == 12 &&
+                                                                diagnostics.detailCode == 0x80151906);
+        static_cast<void>(TakeEvents());
+    }
+    // A machine account a service gave the console by other means is written into the store, the displaced one kept,
+    // and a console account request then proves it.
+    {
+        Rig rig;
+        const keys::ConsoleKey hardDiskKey = rig.world.console.identity.hardDiskKey;
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account is in the console's store",
+              keys::SaveMachineAccount(rig.world.console, "", hardDiskKey, foreign) == keys::Result::SUCCESS);
+        live::NewConsoleAccount given{};
+        given.id = 0xFA00000000001234;
+        given.name = "SN.123456789012";
+        given.domain = "xbox.com";
+        given.realm = "XBOX.COM";
+        const keys::AccountRecord own = MakeAccount(0xFA00000000001234, "SN.123456789012", "XBOX.COM", 0x90);
+        std::memcpy(given.key.data(), own.key.data(), given.key.size());
+        CheckResult("the service's account is stored", live::StoreConsoleAccount(given), live::Result::SUCCESS);
+        live::ConsoleAccount account{};
+        Check("the console's store holds it", live::GetConsoleAccount(&account) == live::Result::SUCCESS &&
+                                                  std::string(account.name.data()) + "@" + account.domain.data() == "SN.123456789012@xbox.com");
+        std::array<keys::AccountRecord, ticket_cache::MACHINE_ACCOUNT_SLOTS> copies;
+        Check("the displaced account is kept without a service",
+              ticket_cache::ListUnassignedMachineAccounts(rig.world.tickets, hardDiskKey, copies) == 1 &&
+                  std::string(copies[0].domain.data()) == "insignia.live");
+        CheckResult("a console account request starts", live::StartConsoleAccountRequest(), live::Result::SUCCESS);
+        for (int frame = 0; frame < 3000 && live::GetConsoleAccountRequestResult() == live::Result::RUNNING; frame++)
+            static_cast<void>(rig.Frame());
+        CheckResult("the service takes the stored account", live::GetConsoleAccountRequestResult(), live::Result::SUCCESS);
+        Check("which was right as stored", !live::GetDiagnostics().machineAccountRecoveryTried);
+        static_cast<void>(TakeEvents());
+        live::NewConsoleAccount bad = given;
+        bad.id = 0;
+        CheckResult("an id of 0", live::StoreConsoleAccount(bad), live::Result::INVALID_ARGUMENT);
+        bad = given;
+        bad.key = {};
+        CheckResult("a key of zeros", live::StoreConsoleAccount(bad), live::Result::INVALID_ARGUMENT);
+        bad = given;
+        bad.name = "SN.1234567890123";
+        CheckResult("a name of 16 characters", live::StoreConsoleAccount(bad), live::Result::INVALID_ARGUMENT);
+        bad = given;
+        bad.realm = "";
+        CheckResult("no realm", live::StoreConsoleAccount(bad), live::Result::INVALID_ARGUMENT);
+        xodk_live_new_console_account fromC{};
+        fromC.id = given.id;
+        fromC.name = "SN.123456789012";
+        fromC.domain = "xbox.com";
+        fromC.realm = "XBOX.COM";
+        std::memcpy(fromC.key, own.key.data(), sizeof(fromC.key));
+        Check("the C API stores the same, and refuses a missing text",
+              xodk_live_store_console_account(&fromC) == XODK_LIVE_SUCCESS && xodk_live_store_console_account(nullptr) == XODK_LIVE_INVALID_ARGUMENT);
+        live::SignInOptions options;
+        options.players[0].user = rig.first.userId;
+        CheckResult("a sign-in starts", rig.Start(options), live::Result::SUCCESS);
+        CheckResult("no account is stored while it runs", live::StoreConsoleAccount(given), live::Result::BUSY);
     }
     // A console whose clock is an hour behind: the sign-in sets it from the service's answer and says so only to who looks.
     {
@@ -3666,18 +4022,31 @@ void TestFriendChanges()
     Check("a call that is refused leaves no event and no change under way",
           TakePortEvents().empty() && live::GetFriendsRequestResult(0) == live::Result::SUCCESS);
     // The service's verdict on the request comes through the queue.
+    live::SetLogLevel(live::LogLevel::STATES);
+    logLines.clear();
     QueueItems(&rig, rig.first.userId, 1, {MakeChange(6, GAMMA, 1, "Gamma")});
     rig.Run(Milliseconds(6000));
     Check("the request shows in the list once the service confirms it", ListFriends(0), "Beta[request received] Gamma[request sent] Alpha[] ");
+    Check("the list change has a line at the STATES level, with the user's id cut to four digits", std::ranges::any_of(logLines, [](const std::string &line) {
+        return line.starts_with("live: friends list change: queue 1, operation 1, code 0x00000000, user ...") &&
+               line.ends_with("state 0x00000000 to 0x40000000, this sign-in's own request");
+    }));
+    logLines.clear();
+    CheckResult("an answer to a request this user sent is refused", live::AnswerFriendRequest(0, GAMMA, live::RequestAnswer::DECLINE),
+                live::Result::INVALID_ARGUMENT);
+    Check("and the refusal has a line with its code", std::ranges::any_of(logLines, [](const std::string &line) {
+        return line.find("a friends change was refused at its start: \"invalid argument\", code 0x80152004") != std::string::npos;
+    }));
+    live::SetLogLevel(live::LogLevel::NONE);
     static_cast<void>(TakePortEvents());
     CheckResult("an answer to a request this user sent", live::AnswerFriendRequest(0, GAMMA, live::RequestAnswer::ACCEPT), live::Result::INVALID_ARGUMENT);
 
     CheckResult("the received request is accepted", live::AnswerFriendRequest(0, BETA, live::RequestAnswer::ACCEPT), live::Result::SUCCESS);
     Check("the service takes the acceptance", FinishChange(&rig, 0) == live::Result::SUCCESS && rig.service.messages.back().header.type == 0x3EE);
-    Check("the entry changes when the service confirms it", ListFriends(0), "Beta[request received] Gamma[request sent] Alpha[] ");
+    Check("the user is a friend once the service has taken the accept", ListFriends(0), "Gamma[request sent] Alpha[] Beta[] ");
     QueueItems(&rig, rig.first.userId, 1, {MakeChange(7, BETA, 3, "Beta")});
     rig.Run(Milliseconds(6000));
-    Check("which makes the user a friend", ListFriends(0), "Gamma[request sent] Alpha[] Beta[] ");
+    Check("and the list change that follows says the same", ListFriends(0), "Gamma[request sent] Alpha[] Beta[] ");
     static_cast<void>(TakePortEvents());
 
     CheckResult("the request this user sent is taken back", live::RemoveFriend(0, GAMMA), live::Result::SUCCESS);
@@ -4744,6 +5113,141 @@ void TestRegistration()
                   events == registrationEvent + live::DescribeResult(transport));
     }
     exchangeResult = live::Result::SUCCESS;
+
+    // What a request for a registration's reply says beside its status: the outcome, and for a request that came too
+    // soon the seconds to wait. A reply that says nothing, or nothing known, is no failure.
+    auto makeReply = [](const std::string &statusLine, const std::string &body) {
+        return statusLine + "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    };
+    const std::string ok = "HTTP/1.1 200 OK";
+    const std::string tooMany = "HTTP/1.1 429 Too Many Requests";
+    struct OutcomeCase {
+        const char *name;
+        std::string reply;
+        live::Result result;
+        live::RegistrationOutcome outcome;
+        uint32_t retrySeconds;
+    };
+    using live::RegistrationOutcome;
+    const OutcomeCase outcomeCases[] = {
+        {"a key was sent", makeReply(ok, "{\"success\":true,\"result\":\"key-sent\"}"), live::Result::SUCCESS, RegistrationOutcome::KEY_SENT, 0},
+        {"a key was sent again", makeReply(ok, "{\"success\":true,\"result\":\"key-resent\"}"), live::Result::SUCCESS,
+         RegistrationOutcome::KEY_SENT_AGAIN, 0},
+        {"the request waits for approval", makeReply(ok, "{\"success\":true,\"result\":\"requested\"}"), live::Result::SUCCESS,
+         RegistrationOutcome::WAITING_FOR_APPROVAL, 0},
+        {"a reply without a result", makeReply(ok, "{\"success\":true}"), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a result word that is not known", makeReply(ok, "{\"success\":true,\"result\":\"queued\"}"), live::Result::SUCCESS,
+         RegistrationOutcome::UNKNOWN, 0},
+        {"a result in other letters", makeReply(ok, "{\"success\":true,\"result\":\"KEY-SENT\"}"), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a result that is no text", makeReply(ok, "{\"success\":true,\"result\":5}"), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a status line alone", "HTTP/1.1 200 OK\r\n", live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"headers without a body", makeReply(ok, ""), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a body that is no JSON", makeReply(ok, "key-sent"), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a body that is cut short", makeReply(ok, "{\"success\":true,\"result\":\"key-se"), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a body that is an array", makeReply(ok, "[\"key-sent\"]"), live::Result::SUCCESS, RegistrationOutcome::UNKNOWN, 0},
+        {"a body longer than what is kept", makeReply(ok, "{\"result\":\"key-sent\",\"note\":\"" + std::string(300, 'a') + "\"}"), live::Result::SUCCESS,
+         RegistrationOutcome::UNKNOWN, 0},
+        {"a chunked body", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n25\r\n{\"success\":true,\"result\":\"key-sent\"}\r\n0\r\n\r\n",
+         live::Result::SUCCESS, RegistrationOutcome::KEY_SENT, 0},
+        {"an error word with a success", makeReply(ok, "{\"success\":true,\"error\":\"wait\",\"retry_after\":42}"), live::Result::SUCCESS,
+         RegistrationOutcome::UNKNOWN, 0},
+        {"too soon with the seconds", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":42}"), live::Result::THROTTLED,
+         RegistrationOutcome::TOO_SOON, 42},
+        {"too soon without the seconds", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\"}"), live::Result::THROTTLED,
+         RegistrationOutcome::TOO_SOON, 0},
+        {"too soon with seconds below zero", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":-5}"), live::Result::THROTTLED,
+         RegistrationOutcome::TOO_SOON, 0},
+        {"too soon with zero seconds", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":0}"), live::Result::THROTTLED,
+         RegistrationOutcome::TOO_SOON, 0},
+        {"too soon with the most seconds", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":3600}"), live::Result::THROTTLED,
+         RegistrationOutcome::TOO_SOON, 3600},
+        {"too soon with more seconds than that", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":3601}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 3600},
+        {"too soon with huge seconds", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":99999999999999}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 3600},
+        {"too soon with seconds past 64 bits", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":1e30}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 3600},
+        {"too soon with a fraction", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":12.9}"), live::Result::THROTTLED,
+         RegistrationOutcome::TOO_SOON, 12},
+        {"too soon with seconds in a text", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":\"42\"}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 0},
+        {"too soon with seconds that are a word", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":\"soon\"}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 0},
+        {"too soon with seconds that are null", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":null}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 0},
+        {"too soon with seconds that are true", makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":true}"),
+         live::Result::THROTTLED, RegistrationOutcome::TOO_SOON, 0},
+        {"too many requests", makeReply(tooMany, "{\"success\":false,\"error\":\"limit\"}"), live::Result::THROTTLED, RegistrationOutcome::UNKNOWN, 0},
+        {"too many requests with seconds", makeReply(tooMany, "{\"success\":false,\"error\":\"limit\",\"retry_after\":30}"), live::Result::THROTTLED,
+         RegistrationOutcome::UNKNOWN, 0},
+        {"too many requests without a body", "HTTP/1.1 429 Too Many Requests\r\n", live::Result::THROTTLED, RegistrationOutcome::UNKNOWN, 0},
+        {"a refused field with a result", makeReply("HTTP/1.1 422 Unprocessable Content", "{\"success\":false,\"error\":\"field\",\"result\":\"key-sent\"}"),
+         live::Result::FIELD_REFUSED, RegistrationOutcome::UNKNOWN, 0},
+        {"a request the service could not read", makeReply("HTTP/1.1 400 Bad Request", "{\"success\":false,\"error\":\"unreadable\"}"),
+         live::Result::SERVICE_FAILED, RegistrationOutcome::UNKNOWN, 0},
+        {"a service that is not available", makeReply("HTTP/1.1 503 Service Unavailable", "{\"success\":false,\"error\":\"unavailable\"}"),
+         live::Result::SERVICE_FAILED, RegistrationOutcome::UNKNOWN, 0},
+    };
+    request.email = "person@example.com";
+    for (const OutcomeCase &outcomeCase : outcomeCases) {
+        exchangeReply = outcomeCase.reply;
+        bool started = live::StartRegistrationRequest(request) == live::Result::SUCCESS;
+        bool unknownMeanwhile = live::GetRegistrationRequestOutcome() == RegistrationOutcome::UNKNOWN && live::GetRegistrationRetrySeconds() == 0;
+        events = SettleRegistration(&rig);
+        Check(std::string("a request's reply: ") + outcomeCase.name,
+              std::string(started && unknownMeanwhile ? "" : "not started, or an outcome while it ran: ") +
+                  live::DescribeResult(live::GetRegistrationRequestResult()) + ", " +
+                  live::DescribeRegistrationOutcome(live::GetRegistrationRequestOutcome()) + ", " +
+                  std::to_string(live::GetRegistrationRetrySeconds()) + " " + events,
+              std::string(live::DescribeResult(outcomeCase.result)) + ", " + live::DescribeRegistrationOutcome(outcomeCase.outcome) + ", " +
+                  std::to_string(outcomeCase.retrySeconds) + " " + registrationEvent + live::DescribeResult(outcomeCase.result));
+    }
+    // The C API reads the same, and the answer stays until the next request starts.
+    exchangeReply = makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":42}");
+    CheckResult("a request that comes too soon starts", live::StartRegistrationRequest(request), live::Result::SUCCESS);
+    static_cast<void>(SettleRegistration(&rig));
+    Check("the C API has the outcome and the seconds",
+          xodk_live_get_registration_request_outcome() == XODK_LIVE_REGISTRATION_OUTCOME_TOO_SOON && xodk_live_get_registration_retry_seconds() == 42 &&
+              xodk_live_get_registration_request_result() == XODK_LIVE_THROTTLED);
+    Check("and asked again it answers the same",
+          live::GetRegistrationRequestOutcome() == RegistrationOutcome::TOO_SOON && live::GetRegistrationRetrySeconds() == 42);
+    Check("every outcome has words of its own", [] {
+        std::set<std::string> words;
+        for (int outcome = XODK_LIVE_REGISTRATION_OUTCOME_UNKNOWN; outcome <= XODK_LIVE_REGISTRATION_OUTCOME_TOO_SOON; outcome++)
+            words.insert(xodk_live_describe_registration_outcome(static_cast<xodk_live_registration_outcome>(outcome)));
+        return words.size() == 5 && !words.contains("unknown");
+    }());
+    // The other two requests have no outcome, whatever their replies say.
+    exchangeReply = makeReply(ok, "{\"success\":true,\"result\":\"key-sent\"}");
+    CheckResult("a console registration whose reply names a result starts", live::StartConsoleRegistration(registration), live::Result::SUCCESS);
+    static_cast<void>(SettleRegistration(&rig));
+    Check("it has no outcome", live::GetRegistrationRequestResult() == live::Result::SUCCESS &&
+                                   live::GetRegistrationRequestOutcome() == RegistrationOutcome::UNKNOWN);
+    exchangeReply = makeReply(tooMany, "{\"success\":false,\"error\":\"wait\",\"retry_after\":42}");
+    CheckResult("a request for a recovery key that is told to wait starts", live::StartRecoveryKeyRequest(recovery), live::Result::SUCCESS);
+    static_cast<void>(SettleRegistration(&rig));
+    Check("it is throttled without an outcome or seconds",
+          live::GetRegistrationRequestResult() == live::Result::THROTTLED && live::GetRegistrationRequestOutcome() == RegistrationOutcome::UNKNOWN &&
+              live::GetRegistrationRetrySeconds() == 0);
+    // A request that got no reply has none either, and a cancelled one forgets the outcome before it.
+    exchangeReply = makeReply(ok, "{\"success\":true,\"result\":\"key-sent\"}");
+    exchangeResult = live::Result::TIMED_OUT;
+    CheckResult("a request whose exchange times out starts", live::StartRegistrationRequest(request), live::Result::SUCCESS);
+    static_cast<void>(SettleRegistration(&rig));
+    Check("it has no outcome", live::GetRegistrationRequestResult() == live::Result::TIMED_OUT &&
+                                   live::GetRegistrationRequestOutcome() == RegistrationOutcome::UNKNOWN);
+    exchangeResult = live::Result::SUCCESS;
+    CheckResult("a request whose key is sent starts", live::StartRegistrationRequest(request), live::Result::SUCCESS);
+    static_cast<void>(SettleRegistration(&rig));
+    Check("its outcome is read", live::GetRegistrationRequestOutcome() == RegistrationOutcome::KEY_SENT);
+    isExchangeHeld = true;
+    CheckResult("the next request starts", live::StartRegistrationRequest(request), live::Result::SUCCESS);
+    live::CancelRegistrationRequest();
+    isExchangeHeld = false;
+    Check("cancelled, it has no outcome", live::GetRegistrationRequestResult() == live::Result::CANCELLED &&
+                                              live::GetRegistrationRequestOutcome() == RegistrationOutcome::UNKNOWN);
+    exchangeReply = "HTTP/1.1 200 OK\r\n";
+    static_cast<void>(TakeEvents());
 
     // One request at a time, whichever of the three.
     isExchangeHeld = true;

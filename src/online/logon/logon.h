@@ -62,10 +62,10 @@ enum class Result : uint8_t {
     NAME_LOOKUP_TIMED_OUT,      // a server's name got no answer
     NAME_LOOKUP_FAILED,         // a server's name has no address
     MACHINE_REFUSED,            // the console has no credentials to ask for a machine account with
-    MACHINE_UNKNOWN,            // the service's machine account server does not know this console or refused its keys
+    MACHINE_UNKNOWN,            // the service does not know this console or refuses it: a trusted error for its machine account or its request for one
     MACHINE_ACCOUNT_FAILED,     // the machine account request failed in another way
     MACHINE_ACCOUNT_TIMED_OUT,  // the machine account server did not answer
-    INVALID_USER,               // the service does not know a user or refuses the user's key
+    INVALID_USER,               // the service does not know a user or refuses the user: a trusted error for the user's request
     AUTHENTICATION_FAILED,      // the authentication server refused a request, or one could not be sent
     AUTHENTICATION_TIMED_OUT,   // the authentication server did not answer
     SERVICE_TICKET_FAILED,      // the ticket-granting server refused the request
@@ -81,9 +81,18 @@ enum class Result : uint8_t {
     SERVERS_TOO_BUSY,           // the presence service is busy: try again later
     PRESENCE_FAILED,            // the presence service did not take the users: GetDetailCode has its code
     CLOCK_SKEW,                 // a server still refuses the console's time after the clock was set from its errors, or its time is not usable
+    MACHINE_ACCOUNT_UNUSABLE,   // a ticket server answered a user and not the stored machine account, and a new one was not had or not answered
+    MACHINE_ACCOUNT_PROVEN,     // a request for the machine account alone: its exchange succeeded, and the sign-in ended there
 };
 
 [[nodiscard]] const char *DescribeResult(Result result);
+
+// Writes account into the console's store as its machine account. The record it takes the place of is kept first,
+// as a copy without a service (ticket_cache.h, "Machine accounts kept by service"), so that no machine account is
+// ever lost: a later sign-in at the service it is for finds and adopts it. Nothing is written when the store holds
+// this account already.
+[[nodiscard]] keys::Result ReplaceStoredMachineAccount(keys::ConsoleAccess &console, ticket_cache::CacheStorage &storage, std::string_view environmentTag,
+                                                       const keys::ConsoleKey &hardDiskKey, const keys::AccountRecord &account);
 
 // The codes the service's own client library gives a title, for a title or a port that reports them.
 inline constexpr uint32_t CODE_SUCCESS = 0;
@@ -263,6 +272,13 @@ struct Request {
 
     // False: fetch new tickets whatever the cache holds, and do not fall back on an older cached ticket.
     bool useTicketCache = true;
+
+    // True: the sign-in is for the machine account alone. It ends, MACHINE_ACCOUNT_PROVEN, once the machine's exchange
+    // with the authentication server has succeeded: no service ticket is asked for and no gateway is spoken to (the
+    // request names a service as any request does, and none is asked for). The
+    // machine accounts kept by service are tried and a new one asked for as in any sign-in, and the store and the
+    // kept copies are left as a sign-in leaves them.
+    bool machineAccountOnly = false;
 };
 
 enum class ServiceState : uint8_t {
@@ -323,6 +339,14 @@ inline constexpr Milliseconds TICKET_TIMEOUT{2000};
 inline constexpr uint32_t REQUEST_ATTEMPTS = 6;
 // A request the server answers with "clock skew" or "pre-authentication required" is sent again at once, this often.
 inline constexpr uint32_t IMMEDIATE_RESENDS = 2;
+
+// How many datagrams from a ticket server that the sign-in cannot accept (not understood, or errors it does not act
+// on) end the machine's exchange at once: the server has answered, and more sends would draw the same. Two, so that
+// one stray datagram does not.
+inline constexpr uint32_t UNACCEPTED_REPLY_LIMIT = 2;
+
+// How many kept machine accounts without a service one sign-in tries in place of a stored one that failed.
+inline constexpr size_t MACHINE_COPY_TRIALS = 2;
 
 // The earliest time a server's clock-skew error may set the console's clock to: 2025-01-01 00:00:00 UTC, before
 // any release of this library. An error with an earlier time (a zero time among them) is not applied.
@@ -545,6 +569,37 @@ public:
     [[nodiscard]] int64_t GetClockCorrectionSeconds() const;
     [[nodiscard]] bool WasServerTimeRefused() const;
 
+    // The machine account in this sign-in. A console holds one, the one written last, and a console used with several
+    // services needs each service's own; another service's ticket server refuses a request made with it or gives it
+    // no reply the sign-in accepts. So the sign-in keeps copies (ticket_cache.h, "Machine accounts kept by service"):
+    //   - After a machine exchange that succeeded, the account is kept for the service, which is known by the domain
+    //     of the users that sign in (a machine account's own domain for a sign-in without a user).
+    //   - Before the first exchange, when the stored account's domain is not the users' and a copy is kept for their
+    //     domain, that copy is written back into the console's store and used: WasMachineAccountRestored.
+    //   - When the machine's exchange is refused, or ends without an accepted reply although the service is there
+    //     (WasMachineAccountRecoveryTried), the copies kept without a service are tried, MACHINE_COPY_TRIALS at most
+    //     (GetMachineCopiesTried), then the service is asked for a new account, once. The service is there when a
+    //     ticket server answered a user's exchange of the chain, or sent the machine's exchange a datagram from its
+    //     own address that the sign-in cannot accept (one it does not understand, or an error it does not act on); a
+    //     sign-in of the console alone has only the second. UNACCEPTED_REPLY_LIMIT such datagrams end the machine's
+    //     exchange without waiting for its other sends. A server that sends nothing may be down: such a sign-in
+    //     times out as ever, whatever its shape.
+    //   - A record that leaves the console's store is kept as a copy without a service, never dropped.
+    [[nodiscard]] bool WasMachineAccountRestored() const;
+    [[nodiscard]] bool WasMachineAccountRecoveryTried() const;
+    // True once this sign-in stored a machine account the service newly gave the console.
+    [[nodiscard]] bool WasMachineAccountCreated() const;
+    [[nodiscard]] uint32_t GetMachineCopiesTried() const;
+
+    // The domain of the machine account the console's store held when the sign-in began its exchanges; empty for none.
+    [[nodiscard]] std::string_view GetStoredMachineDomain() const;
+
+    // How many datagrams of the ticket servers this sign-in could not use and counted as no answer (a reply that is no
+    // Kerberos message, an error message that does not read, a reply that does not open with the account's key), and
+    // the first byte of the last one, for a log: such a server did answer.
+    [[nodiscard]] uint32_t GetUnusableReplyCount() const;
+    [[nodiscard]] uint8_t GetUnusableReplyType() const;
+
     // How many datagrams this sign-in took for error messages of the Kerberos servers and could not read.
     [[nodiscard]] uint32_t GetUnreadableErrorCount() const;
 
@@ -565,6 +620,7 @@ private:
         Milliseconds resendAt{0};
         std::array<uint32_t, REQUEST_ATTEMPTS + IMMEDIATE_RESENDS> nonces{};
         size_t nonceCount = 0;
+        uint32_t unacceptedReplies = 0;  // datagrams from the server's address that were not understood or not acted on
     };
 
     // One server's name and what it resolved to.
@@ -586,9 +642,12 @@ private:
     static constexpr uint32_t WORK_COMPUTE_PUBLIC_VALUE = 1U << 8;
     static constexpr uint32_t WORK_CHECK_RESPONSE = 1U << 9;
     static constexpr uint32_t WORK_DELETE_REFUSED_TICKETS = 1U << 10;
+    static constexpr uint32_t WORK_REMEMBER_MACHINE_ACCOUNT = 1U << 11;
+    static constexpr uint32_t WORK_FIND_MACHINE_COPY = 1U << 12;
     // The work whose outcome nothing waits for: it is done whatever becomes of the sign-in.
     static constexpr uint32_t WORK_WITHOUT_OUTCOME =
-        WORK_DELETE_SERVICE_TICKETS | WORK_STORE_COMBINED_TICKET | WORK_STORE_SERVICE_TICKET | WORK_DELETE_REFUSED_TICKETS;
+        WORK_DELETE_SERVICE_TICKETS | WORK_STORE_COMBINED_TICKET | WORK_STORE_SERVICE_TICKET | WORK_DELETE_REFUSED_TICKETS |
+        WORK_REMEMBER_MACHINE_ACCOUNT;
 
     // The step that waits for slow work's outcome.
     enum class Waiting : uint8_t {
@@ -602,6 +661,7 @@ private:
         DETECTION_PUBLIC_VALUE,  // the public value for the gateway of a NAT type decision
         OTHER_RESPONSE,          // a response to that exchange or to the exchange of a service's own association
         SERVICE_PUBLIC_VALUE,    // the public value for a service's own association
+        MACHINE_COPY,            // a kept machine account to try in place of the one that failed
     };
 
     // The slow work that waits or runs, with what it needs beside the sign-in's own state and what it found.
@@ -624,6 +684,10 @@ private:
         gateway::PublicValue publicValue{};
         gateway::Result responseResult = gateway::Result::SUCCESS;
         gateway::Association established;
+        bool machineAccountRestored = false;       // the first step wrote a kept machine account back into the store
+        bool hasMachineCopy = false;               // a kept machine account to try was found:
+        keys::AccountRecord machineCopy;           // this one
+        bool rememberedIsCopy = false;             // the account to remember is such a copy, not yet in the console's store
         bool dropCombinedEntry = false;            // the kept tickets to delete: the combined ticket with this key,
         ticket_cache::CombinedKey combinedEntryKey{};
         bool dropServiceEntry = false;             // and the service ticket with this one
@@ -673,12 +737,21 @@ private:
     [[nodiscard]] bool ResolveServer(Host *host);
     [[nodiscard]] kerberos::Result BuildRequest(uint32_t nonce, std::span<std::byte> datagram, size_t *size);
     [[nodiscard]] kerberos::ASRequestInput MakeAuthenticationInput() const;
-    [[nodiscard]] Reply HandleServerDatagram(std::span<const std::byte> datagram);
+    [[nodiscard]] Reply HandleServerDatagram(std::span<const std::byte> datagram, bool fromServer);
+    [[nodiscard]] Reply NoteUnacceptedReply(bool fromServer);
     [[nodiscard]] Reply HandleServerError(const kerberos::KDCError &error);
+    void NoteUnusableReply(std::span<const std::byte> datagram);
     [[nodiscard]] bool CorrectClock(uint64_t serverTime);
     void FailClockSkew();
     [[nodiscard]] Reply HandleAccountReply(const kerberos::KDCReply &reply);
     void FinishAccountSave();
+    void RestoreMachineAccount(std::string_view environmentTag);
+    [[nodiscard]] keys::Result ReplaceStoredMachineAccount(std::string_view environmentTag, const keys::AccountRecord &account);
+    void RememberMachineAccount(std::string_view environmentTag);
+    void FindMachineCopy();
+    void TurnToAnotherMachineAccount();
+    void FinishMachineCopy();
+    [[nodiscard]] std::string_view GetServiceDomain() const;
     [[nodiscard]] Reply HandleChainReply(const kerberos::KDCReply &reply);
     [[nodiscard]] Reply HandleServiceReply(const kerberos::KDCReply &reply);
     void FailExchange(bool timedOut, int32_t errorCode);
@@ -759,6 +832,17 @@ private:
     uint32_t clockSkewErrorCount = 0;
     uint32_t clockCorrectionCount = 0;
     bool serverTimeRefused = false;
+    bool machineAccountRecoveryTried = false;
+    bool machineAccountRestored = false;
+    bool machineAccountCreated = false;
+    bool machineAccountOnly = false;
+    bool isMachineCopyOnTrial = false;  // the machine account in use is a kept copy that the console's store does not hold yet
+    std::array<keys::AccountRecord, MACHINE_COPY_TRIALS + 1> failedMachineAccounts{};  // the stored one and the copies tried
+    size_t failedMachineAccountCount = 0;
+    uint32_t machineCopiesTried = 0;
+    std::array<char, keys::DOMAIN_BYTES> storedMachineDomain{};
+    uint32_t unusableReplyCount = 0;
+    uint8_t unusableReplyType = 0;
     int64_t clockCorrectionSeconds = 0;
 
     // The console, the title and the machine account.

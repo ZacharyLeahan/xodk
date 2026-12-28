@@ -84,8 +84,10 @@ void StopSessionStack();
 [[nodiscard]] bool FillRandomBytes(std::span<std::byte> bytes);
 
 // One exchange with a host over a TCP connection of its own: the host (a name or an IPv4 address in text) is looked
-// up, request is sent, and what comes back is taken into reply until its first line has ended, reply is full or the
-// host closes. It waits for the network, limit at most in all: called from a thread of its own, never from a frame.
+// up, request is sent, and what comes back is taken into reply until the reply is whole (its headers have ended and
+// its body is as long as its Content-Length says), reply is full or the host closes. Once the reply's first line has
+// come the rest is waited for 3 seconds at most, and a reply that ends there or at limit is taken as far as it came:
+// its status is what counts. It waits for the network, limit at most in all: called from a thread of its own, never from a frame.
 // The caller sets cancelled from another thread to end it: it is looked at between the exchange's steps and several
 // times a second while the reply is waited for, and the connection is closed then; a name look-up or a connection
 // that is being made runs to its own end first. SUCCESS with *replyBytes of reply; SERVICE_UNREACHABLE (no address,

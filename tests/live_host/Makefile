@@ -7,7 +7,7 @@
 # service of tests/online_logon_host, the simulated presence service of tests/online_presence_host, the simulated
 # matchmaking service of tests/online_matchmaking_host, the simulated statistics service of tests/online_statistics_host
 # and the simulated console of tests/online_sessions_host, RSA's platform of tests/crypto_host and its private-key
-# side from Mbed TLS itself, for the sealed registration requests, and a
+# side from Mbed TLS itself, for the sealed registration requests, the JSON reader on yyjson for their replies, and a
 # C file that calls the C API (c_checks.c, as C17). It prints a PASS or FAIL line per check; the run fails when one fails.
 # One test runs a second thread in the network thread's place, to show that it is not held up by the sign-in's disk
 # work. The code takes packets from the network, so the test runs under the address and undefined-behaviour sanitizers and
@@ -23,6 +23,7 @@ LIVE := $(XODK)/src/live
 ONLINE := $(XODK)/src/online
 CRYPTO := $(XODK)/src/crypto
 NETWORK := $(XODK)/src/network
+FILES := $(XODK)/src/runtime/files
 TEST := $(XODK)/tests/live_host
 LOGON_TEST := $(XODK)/tests/online_logon_host
 PRESENCE_TEST := $(XODK)/tests/online_presence_host
@@ -36,6 +37,7 @@ SANITIZERS ?= $(HOST_TEST_SANITIZERS)
 
 SOURCES := $(LIVE)/live.cpp $(LIVE)/sessions.cpp $(LIVE)/friends.cpp $(LIVE)/statistics.cpp $(LIVE)/profiles.cpp \
     $(LIVE)/registration.cpp $(LIVE)/c_api.cpp $(ONLINE)/accounts/messages.cpp $(ONLINE)/registration/registration.cpp \
+    $(FILES)/json/json.cpp $(FILES)/safe_save/safe_save.cpp \
     $(CRYPTO)/base64/base64.cpp $(CRYPTO)/cipher/aes_gcm.cpp $(CRYPTO)/rsa/rsa.cpp $(CRYPTO_TEST)/host_platform.cpp \
     $(ONLINE)/keys/storage_keys.cpp $(ONLINE)/keys/configuration_sectors.cpp $(ONLINE)/keys/account_records.cpp \
     $(ONLINE)/keys/machine_credentials.cpp $(ONLINE)/keys/account_store.cpp $(ONLINE)/kerberos/der.cpp $(ONLINE)/kerberos/encryption.cpp \
@@ -72,6 +74,9 @@ LIVE_HEADERS := $(LIVE)/profiles.hpp $(LIVE)/profiles.h $(LIVE)/registration.hpp
     $(LIVE)/live.hpp $(LIVE)/live.h $(LIVE)/sessions.hpp $(LIVE)/sessions.h $(LIVE)/friends.hpp $(LIVE)/friends.h \
     $(LIVE)/statistics.hpp $(LIVE)/statistics.h
 NETWORK_HEADERS := $(NETWORK)/network.hpp $(NETWORK)/network.h
+FILES_HEADERS := $(FILES)/json/json.hpp $(FILES)/safe_save/safe_save.hpp
+# The same switches as make/yyjson.mk.
+YYJSON_FLAGS := -isystem $(XODK)/third_party/yyjson/src -DYYJSON_DISABLE_INCR_READER=1 -DYYJSON_DISABLE_FILE=1
 # The same switches as make/mbedtls/mbedtls.mk. The link drops what the crypto area does not reach.
 MBEDTLS := $(XODK)/third_party/mbedtls
 MBEDTLS_FLAGS := -isystem $(MBEDTLS)/include -I$(XODK)/make/mbedtls -DMBEDTLS_CONFIG_FILE='"xodk_mbedtls_config.h"'
@@ -83,22 +88,27 @@ MBEDTLS_OBJECTS += $(BUILD)/c/mbedtls_psa_stubs.o
 WARNINGS := -Wall -Wextra -Werror
 FLAGS := -O1 -g -pthread $(WARNINGS) $(SANITIZERS) -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE -D_GLIBCXX_ASSERTIONS \
     -I$(BUILD)/include -I$(XODK)/src -I$(TEST) -I$(PRESENCE_TEST) -I$(LOGON_TEST) -I$(MATCHMAKING_TEST) -I$(SESSIONS_TEST) -I$(STATISTICS_TEST) \
-    -I$(CRYPTO_TEST) $(MBEDTLS_FLAGS)
+    -I$(CRYPTO_TEST) $(MBEDTLS_FLAGS) $(YYJSON_FLAGS)
 
 .PHONY: all run clean
 all: run
 
 # The public headers the code names where the SDK puts them (<xodk/live/live.hpp>, <xodk/crypto/hash.hpp>, ...).
 $(BUILD)/include.stamp: $(firstword $(MAKEFILE_LIST))
-	@mkdir -p $(BUILD)/include/xodk/crypto $(BUILD)/include/xodk/live $(BUILD)/include/xodk/network
+	@mkdir -p $(BUILD)/include/xodk/crypto $(BUILD)/include/xodk/live $(BUILD)/include/xodk/network $(BUILD)/include/xodk/runtime/files
 	ln -sf $(CRYPTO_HEADERS) $(BUILD)/include/xodk/crypto/
 	ln -sf $(LIVE_HEADERS) $(BUILD)/include/xodk/live/
 	ln -sf $(NETWORK_HEADERS) $(BUILD)/include/xodk/network/
+	ln -sf $(FILES_HEADERS) $(BUILD)/include/xodk/runtime/files/
 	touch $@
 
 $(BUILD)/c/%.o: $(MBEDTLS)/library/%.c $(firstword $(MAKEFILE_LIST))
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=gnu11 -O1 -g -w -ffunction-sections $(MBEDTLS_FLAGS) -I$(MBEDTLS)/library -c $< -o $@
+
+$(BUILD)/yyjson.o: $(XODK)/third_party/yyjson/src/yyjson.c $(firstword $(MAKEFILE_LIST))
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -O1 -g -ffunction-sections $(YYJSON_FLAGS) -c $< -o $@
 
 # The C API's caller, as a C title compiles it.
 $(BUILD)/c_checks.o: $(TEST)/c_checks.c $(TEST)/c_checks.h $(LIVE_HEADERS) $(NETWORK_HEADERS) $(BUILD)/include.stamp $(firstword $(MAKEFILE_LIST))
@@ -106,14 +116,14 @@ $(BUILD)/c_checks.o: $(TEST)/c_checks.c $(TEST)/c_checks.h $(LIVE_HEADERS) $(NET
 	$(HOST_CC) -std=c17 -pedantic -O1 -g $(WARNINGS) $(SANITIZERS) -I$(BUILD)/include -I$(TEST) -c $< -o $@
 
 # Each source is compiled by itself, so that a change to the test compiles the test alone.
-$(BUILD)/objects/%.o: $(XODK)/%.cpp $(HEADERS) $(CRYPTO_HEADERS) $(NETWORK_HEADERS) $(BUILD)/include.stamp $(firstword $(MAKEFILE_LIST))
+$(BUILD)/objects/%.o: $(XODK)/%.cpp $(HEADERS) $(CRYPTO_HEADERS) $(NETWORK_HEADERS) $(FILES_HEADERS) $(BUILD)/include.stamp $(firstword $(MAKEFILE_LIST))
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++23 $(FLAGS) -c $< -o $@
 
 OBJECTS := $(patsubst $(XODK)/%.cpp,$(BUILD)/objects/%.o,$(SOURCES))
 
-$(BUILD)/live_host: $(OBJECTS) $(BUILD)/c_checks.o $(MBEDTLS_OBJECTS)
-	$(HOST_CXX) $(FLAGS) $(OBJECTS) $(BUILD)/c_checks.o $(MBEDTLS_OBJECTS) $(HOST_TEST_DROP_UNUSED) -o $@
+$(BUILD)/live_host: $(OBJECTS) $(BUILD)/c_checks.o $(BUILD)/yyjson.o $(MBEDTLS_OBJECTS)
+	$(HOST_CXX) $(FLAGS) $(OBJECTS) $(BUILD)/c_checks.o $(BUILD)/yyjson.o $(MBEDTLS_OBJECTS) $(HOST_TEST_DROP_UNUSED) -o $@
 
 run: $(BUILD)/live_host
 	timeout 300 $(BUILD)/live_host

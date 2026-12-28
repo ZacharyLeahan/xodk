@@ -147,6 +147,22 @@ struct QueueItem {
     bool accepted = false;
 };
 
+// An item of a queue as it was applied, for a log: nothing of it is a secret.
+struct AppliedItem {
+    uint16_t queue = 0;
+    uint16_t operation = 0;    // a list change's
+    uint32_t code = 0;         // and its result
+    uint32_t itemState = 0;    // a presence item's state flags, as sent
+    uint64_t userId = 0;
+    uint32_t stateBefore = 0;  // the entry's state before the item and after it (0 for a user without an entry)
+    uint32_t stateAfter = 0;
+    bool isOwnRequest = false;
+};
+
+// How many of the sign-in's own requests are remembered, and how many applied items wait for a log.
+inline constexpr size_t OWN_REQUESTS_KEPT = 16;
+inline constexpr size_t APPLIED_ITEMS_KEPT = 8;
+
 enum class DequeueStep : uint8_t {
     ITEM,
     END,         // every item was read
@@ -234,7 +250,13 @@ public:
     // Applies an item of a queue. ownSession is the session the user is in. The outcome of a change of the list: 0,
     // CODE_INVALID_ARGUMENT for a change that cannot be made, CODE_FAILED for an add to a full list; 0 for the items of
     // the other queues.
-    [[nodiscard]] uint32_t Apply(uint16_t queue, const QueueItem &item, const SessionId &ownSession);
+    // isOwnRequest says whether the user is known to have asked the item's user to be a friend (a request this
+    // sign-in sent): it decides which side of a pending request a list change's new entry is on.
+    [[nodiscard]] uint32_t Apply(uint16_t queue, const QueueItem &item, const SessionId &ownSession, bool isOwnRequest = false);
+
+    // The user's own accept of a request was taken by the service: the entry is a friend from now on, without waiting
+    // for the list change that says the same. Nothing for a user who is not in the list.
+    void ConfirmFriend(uint64_t userId);
 
     // Hides the user's entry: what a removal, a decline and a block by the user do at once.
     void Hide(uint64_t userId);
@@ -260,7 +282,7 @@ public:
 
 private:
     [[nodiscard]] FriendEntry *Add(uint64_t userId);
-    [[nodiscard]] uint32_t ApplyChange(const QueueItem &item);
+    [[nodiscard]] uint32_t ApplyChange(const QueueItem &item, bool isOwnRequest);
     void ApplyPresence(const QueueItem &item, const SessionId &ownSession);
 
     std::array<FriendEntry, MAXIMUM_FRIENDS> entries{};
@@ -358,6 +380,10 @@ public:
     // (CODE_LIST_FULL), an entry of that gamertag that is not hidden, a request of either direction included
     // (CODE_USER_ALREADY_EXISTS). Gamertags are compared without regard to case.
     [[nodiscard]] ChangeResult RequestFriendByGamertag(std::string_view gamertag, Milliseconds now);
+
+    // The queue items applied since the last call, oldest first, into items (APPLIED_ITEMS_KEPT at most are kept);
+    // returns how many. For a log.
+    [[nodiscard]] size_t TakeAppliedItems(std::span<AppliedItem> items);
     [[nodiscard]] ChangeResult GetNameRequestResult() const;
     [[nodiscard]] uint32_t GetNameRequestCode() const;
     [[nodiscard]] const services::Call &GetNameRequestCall() const;
@@ -393,6 +419,9 @@ private:
     [[nodiscard]] ChangeResult RefuseNameRequest(ChangeResult reason, uint32_t failureCode);
     void UpdateNameRequest(Milliseconds now);
     void FinishNameRequest(uint32_t itemCode);
+    [[nodiscard]] bool TakeOwnRequest(const QueueItem &item);
+    [[nodiscard]] bool IsNamedRequest(const QueueItem &item) const;
+    void NoteAppliedItem(uint16_t queue, const QueueItem &item, uint32_t stateBefore, uint32_t stateAfter, bool isOwnRequest);
     void StartDequeue(uint16_t queue, Milliseconds now);
     void TakeDequeueReply(Milliseconds now);
     void FailDequeue(uint32_t failureCode, Milliseconds now);
@@ -405,6 +434,17 @@ private:
     bool isFetching = false;
     bool hasChanged = false;
     bool hasMuteChanged = false;
+
+    // The requests this sign-in sent, by the user's id or, for one made by gamertag, the name: what tells the user's
+    // own pending request from another user's when a list change adds one.
+    std::array<uint64_t, OWN_REQUESTS_KEPT> requestedIds{};
+    std::array<std::array<char, MAXIMUM_NAMED_GAMERTAG_BYTES + 1>, OWN_REQUESTS_KEPT> requestedNames{};
+    size_t requestedIdCount = 0;
+    size_t requestedNameCount = 0;
+
+    // The items applied last, for a log.
+    std::array<AppliedItem, APPLIED_ITEMS_KEPT> appliedItems{};
+    size_t appliedItemsWaiting = 0;
 
     FriendList list;
     std::array<uint64_t, MAXIMUM_MUTED_USERS> mutedUsers{};

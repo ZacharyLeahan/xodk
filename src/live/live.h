@@ -112,6 +112,45 @@ typedef struct xodk_live_stored_user_details {
 // disk.
 xodk_live_result xodk_live_get_stored_user_details(uint64_t user, xodk_live_stored_user_details *details);
 
+// The console's own account at the service, as the console stores it: its name as presented and its domain.
+typedef struct xodk_live_console_account {
+    char name[XODK_LIVE_GAMERTAG_BYTES];
+    char domain[XODK_LIVE_DOMAIN_BYTES];
+} xodk_live_console_account;
+
+// XODK_LIVE_SUCCESS; XODK_LIVE_NO_ACCOUNT when the console stores none; XODK_LIVE_FAILED when the disk could not be
+// read. Needs no sign-in and no network; reads the disk.
+xodk_live_result xodk_live_get_console_account(xodk_live_console_account *account);
+
+// Makes the console's stored machine account the one kept for the service with this domain (a string that ends in a
+// zero), for a dashboard that switches the console to another service. XODK_LIVE_SUCCESS when the stored account is
+// that service's, already or now; XODK_LIVE_NO_ACCOUNT when none is kept for the domain and nothing changed;
+// XODK_LIVE_INVALID_ARGUMENT; XODK_LIVE_BUSY while a sign-in is under way; XODK_LIVE_FAILED when the disk failed.
+xodk_live_result xodk_live_use_console_account(const char *domain);
+
+// A machine account a service gave the console by other means than a sign-in's own request for one. The texts end in
+// a zero; key is the account's 16 bytes in the clear.
+typedef struct xodk_live_new_console_account {
+    uint64_t id;
+    const char *name;
+    const char *domain;
+    const char *realm;
+    uint8_t key[16];
+} xodk_live_new_console_account;
+
+// Writes the account into the console's store as its machine account; the record it displaces is kept.
+// XODK_LIVE_SUCCESS, XODK_LIVE_INVALID_ARGUMENT, XODK_LIVE_BUSY, XODK_LIVE_FAILED.
+xodk_live_result xodk_live_store_console_account(const xodk_live_new_console_account *account);
+
+// Starts a request that makes the console's stored machine account the one of the service the console's DNS servers
+// lead to, with no user; it ends with XODK_LIVE_EVENT_CONSOLE_ACCOUNT_REQUEST_DONE. XODK_LIVE_SUCCESS: under way;
+// XODK_LIVE_BUSY while a sign-in or another request runs. The result: XODK_LIVE_SUCCESS,
+// XODK_LIVE_CONSOLE_NOT_REGISTERED, XODK_LIVE_NO_CONSOLE_CREDENTIALS, XODK_LIVE_SERVICE_UNREACHABLE,
+// XODK_LIVE_CANCELLED, XODK_LIVE_RUNNING while it runs.
+xodk_live_result xodk_live_start_console_account_request(void);
+xodk_live_result xodk_live_get_console_account_request_result(void);
+void xodk_live_cancel_console_account_request(void);
+
 // Removes a stored user from this console: its account slots are written over and freed, and its kept sign-in time,
 // friends list and mute list and every kept sign-in ticket are cleared. XODK_LIVE_NO_ACCOUNT for a user that is not
 // stored; XODK_LIVE_BUSY while a sign-in is under way or stands. Reads and writes the disk.
@@ -179,6 +218,9 @@ void xodk_live_shutdown(void);
 // Clears the sign-in tickets the console keeps on its hard disk, for a console moved to another service; needs no
 // sign-in. XODK_LIVE_BUSY while a sign-in is under way.
 xodk_live_result xodk_live_clear_kept_tickets(void);
+// Removes the machine accounts XODK keeps for each service beside the tickets; the console's own machine account
+// stays. XODK_LIVE_BUSY while a sign-in is under way.
+xodk_live_result xodk_live_clear_kept_machine_accounts(void);
 
 // A user of the sign-in.
 typedef struct xodk_live_signed_in_user {
@@ -260,6 +302,7 @@ typedef enum xodk_live_event_kind {
     XODK_LIVE_EVENT_GAMERTAG_REQUEST_DONE,      // port, result: the user's friend request by gamertag ended (friends.h)
     XODK_LIVE_EVENT_PROFILE_REQUEST_DONE,       // result: a profile's creation or recovery or a gamertag check ended (profiles.h)
     XODK_LIVE_EVENT_REGISTRATION_REQUEST_DONE,  // result: a request to a service's registration interface ended (registration.h)
+    XODK_LIVE_EVENT_CONSOLE_ACCOUNT_REQUEST_DONE,  // result: xodk_live_start_console_account_request's request ended
 } xodk_live_event_kind;
 
 // What happened. The fields a kind does not name are 0.
@@ -334,6 +377,13 @@ typedef struct xodk_live_diagnostics {
     uint32_t clock_skew_errors;                  // the last sign-in: the ticket servers' answers that the console's time is off
     int32_t clock_skew_seconds;                  // the console's time minus the service's before the clock was set from them
     bool clock_corrected;                        // the console's system clock was set from the service's time
+    bool machine_account_recovery_tried;         // the sign-in turned from its machine account: no reply to accept
+    bool machine_account_created;                // the sign-in stored a machine account the service newly gave
+    bool machine_account_restored;               // the machine account kept for the users' domain was written back
+    uint8_t machine_account_copies_tried;        // kept machine accounts without a service that were tried
+    uint8_t ticket_reply_not_understood_type;    // the first byte of the last reply counted below
+    uint32_t ticket_replies_not_understood;      // the ticket servers' datagrams that could not be used
+    char machine_account_domain[XODK_LIVE_DOMAIN_BYTES];  // the stored machine account's domain; empty for none
 } xodk_live_diagnostics;
 
 void xodk_live_get_diagnostics(xodk_live_diagnostics *diagnostics);

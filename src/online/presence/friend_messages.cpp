@@ -394,7 +394,7 @@ void FriendList::ClearState(uint64_t userId, uint32_t bits)
 // the entry's version is not above the change's, or is a mark, and an older change counts as made all the same. A
 // removal deletes the entry unless the entry is newer than the change. A change that was made under a version that
 // is no mark makes the list's version one higher.
-uint32_t FriendList::ApplyChange(const QueueItem &item)
+uint32_t FriendList::ApplyChange(const QueueItem &item, bool isOwnRequest)
 {
     if (item.operation > static_cast<uint16_t>(ListOperation::REMOVE_OTHER))
         return CODE_INVALID_ARGUMENT;
@@ -425,13 +425,24 @@ uint32_t FriendList::ApplyChange(const QueueItem &item)
     }
     if (!IsMark(entry->version) && entry->version > item.listVersion)
         return 0;
+    // Which side of a pending request the entry is on. The two operations that add a pending request name the side:
+    // 1 "this user asked", 2 "the other asked". Services are seen to number them either way round, so the number does
+    // not decide. An entry that is a pending request already (from the list the sign-in fetched, whose status the
+    // services agree on, or from an earlier change) keeps its side. A new one is this user's own request when this
+    // sign-in sent one for that user, and the other user's otherwise: a user signs in on one console at a time, so a
+    // request of the user's own that this sign-in did not send comes with the fetched list, not as a change.
+    uint32_t pendingSide = IsMark(entry->version) ? 0 : entry->state & (FRIEND_SENT_REQUEST | FRIEND_RECEIVED_REQUEST);
+    bool addsRequest = item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_SENT) ||
+                       item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_RECEIVED);
     entry->version = item.listVersion;
     entry->gamertag = item.gamertag;
     entry->state &= ~(FRIEND_SENT_REQUEST | FRIEND_RECEIVED_REQUEST);
-    if (item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_SENT))
+    if (addsRequest && pendingSide == FRIEND_SENT_REQUEST)
         entry->state |= FRIEND_SENT_REQUEST;
-    else if (item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_RECEIVED))
+    else if (addsRequest && pendingSide == FRIEND_RECEIVED_REQUEST)
         entry->state |= FRIEND_RECEIVED_REQUEST;
+    else if (addsRequest)
+        entry->state |= isOwnRequest ? FRIEND_SENT_REQUEST : FRIEND_RECEIVED_REQUEST;
     if (!IsMark(item.listVersion))
         version++;
     Sort();
@@ -455,7 +466,9 @@ void FriendList::ApplyPresence(const QueueItem &item, const SessionId &ownSessio
         entry->version = VERSION_HIDDEN;
     }
     entry->titleId = item.titleId;
-    entry->state = (entry->state & FRIEND_KEPT_BITS) | item.stateFlags;
+    // The request's two bits are the list's and a list change's alone: a presence item never sets them, so that an
+    // entry is on one side of a request and never on both.
+    entry->state = (entry->state & FRIEND_KEPT_BITS) | (item.stateFlags & ~(FRIEND_SENT_REQUEST | FRIEND_RECEIVED_REQUEST));
     entry->sessionId = item.sessionId;
     entry->stateData = item.stateData;
     entry->stateDataBytes = item.stateDataBytes;
@@ -468,12 +481,21 @@ void FriendList::ApplyPresence(const QueueItem &item, const SessionId &ownSessio
     Sort();
 }
 
-uint32_t FriendList::Apply(uint16_t queue, const QueueItem &item, const SessionId &ownSession)
+void FriendList::ConfirmFriend(uint64_t userId)
+{
+    FriendEntry *entry = Find(userId);
+    if (entry == nullptr || entry->version == VERSION_HIDDEN)
+        return;
+    entry->state &= ~(FRIEND_SENT_REQUEST | FRIEND_RECEIVED_REQUEST);
+    Sort();
+}
+
+uint32_t FriendList::Apply(uint16_t queue, const QueueItem &item, const SessionId &ownSession, bool isOwnRequest)
 {
     switch (queue) {
     case QUEUE_NUMBER_REQUESTS:
     case QUEUE_NUMBER_CHANGES:
-        return ApplyChange(item);
+        return ApplyChange(item, isOwnRequest);
     case QUEUE_NUMBER_PRESENCE:
         ApplyPresence(item, ownSession);
         break;

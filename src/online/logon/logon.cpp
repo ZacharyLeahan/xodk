@@ -93,6 +93,10 @@ const char *DescribeResult(Result result)
         return "the presence service did not take the users";
     case Result::CLOCK_SKEW:
         return "a server refuses the console's time";
+    case Result::MACHINE_ACCOUNT_UNUSABLE:
+        return "the service answers a user and not the console's machine account";
+    case Result::MACHINE_ACCOUNT_PROVEN:
+        return "the service took the console's machine account";
     }
     return "unknown";
 }
@@ -219,6 +223,17 @@ void Logon::Reset()
     clockSkewErrorCount = 0;
     clockCorrectionCount = 0;
     serverTimeRefused = false;
+    machineAccountRecoveryTried = false;
+    machineAccountRestored = false;
+    machineAccountCreated = false;
+    machineAccountOnly = false;
+    isMachineCopyOnTrial = false;
+    failedMachineAccounts = {};
+    failedMachineAccountCount = 0;
+    machineCopiesTried = 0;
+    storedMachineDomain = {};
+    unusableReplyCount = 0;
+    unusableReplyType = 0;
     clockCorrectionSeconds = 0;
     hasMachineAccount = false;
     trustMachineAccount = true;
@@ -281,6 +296,7 @@ Result Logon::Start(const Request &request, Milliseconds now)
             hosts[index].name = name;
         }
     }
+    machineAccountOnly = request.machineAccountOnly;
     useCombinedCache = request.useTicketCache;
     useServiceCache = request.useTicketCache;
     allowCachedFallback = request.useTicketCache;
@@ -447,13 +463,19 @@ void Logon::RunSlowWork()
         work.dropServiceEntry = false;
     }
     if ((work.running & WORK_SAVE_MACHINE_ACCOUNT) != 0)
-        work.machineAccountResult = keys::SaveMachineAccount(*interfaces.console, environmentTag, identity.hardDiskKey, machineAccount);
+        work.machineAccountResult = ReplaceStoredMachineAccount(environmentTag, machineAccount);
     if ((work.running & WORK_NOTE_LOGON_TIMES) != 0) {
         static_cast<void>(ticket_cache::StoreLogonTimes(storage, identity.hardDiskKey, std::span(work.logonUserIds).first(work.logonUserCount),
                                                         work.systemTime));
     }
-    if ((work.running & WORK_LOAD_MACHINE_ACCOUNT) != 0)
+    if ((work.running & WORK_LOAD_MACHINE_ACCOUNT) != 0) {
         work.machineAccountResult = keys::LoadMachineAccount(*interfaces.console, environmentTag, identity.hardDiskKey, &machineAccount);
+        RestoreMachineAccount(environmentTag);
+    }
+    if ((work.running & WORK_REMEMBER_MACHINE_ACCOUNT) != 0)
+        RememberMachineAccount(environmentTag);
+    if ((work.running & WORK_FIND_MACHINE_COPY) != 0)
+        FindMachineCopy();
     if ((work.running & WORK_STORE_COMBINED_TICKET) != 0)
         static_cast<void>(ticket_cache::StoreCombinedTicket(storage, identity.hardDiskKey, ownerKeys, combinedTicket));
     if ((work.running & WORK_STORE_SERVICE_TICKET) != 0) {
@@ -498,6 +520,9 @@ void Logon::FinishSlowWork(Milliseconds now)
         break;
     case Waiting::MACHINE_ACCOUNT_SAVED:
         FinishAccountSave();
+        break;
+    case Waiting::MACHINE_COPY:
+        FinishMachineCopy();
         break;
     case Waiting::COMBINED_TICKET_LOOKUP:
         FinishCombinedLookup();
@@ -697,6 +722,148 @@ void Logon::FinishFirstStep()
         return;
     }
     hasMachineAccount = work.machineAccountResult == keys::Result::SUCCESS;
+    machineAccountRestored = work.machineAccountRestored;
+    if (hasMachineAccount)
+        storedMachineDomain = machineAccount.domain;
+    EnterMachineAccount();
+}
+
+// --- Machine accounts kept by service
+
+keys::Result ReplaceStoredMachineAccount(keys::ConsoleAccess &console, ticket_cache::CacheStorage &storage, std::string_view environmentTag,
+                                         const keys::ConsoleKey &hardDiskKey, const keys::AccountRecord &account)
+{
+    keys::AccountRecord displaced;
+    bool hadOne = keys::LoadMachineAccount(console, environmentTag, hardDiskKey, &displaced) == keys::Result::SUCCESS;
+    if (hadOne && ticket_cache::IsSameMachineAccount(displaced, account))
+        return keys::Result::SUCCESS;
+    if (hadOne) {
+        ticket_cache::MachineAccountKey entryKey = ticket_cache::MakeUnassignedAccountKey(displaced, hardDiskKey);
+        static_cast<void>(ticket_cache::StoreMachineAccount(storage, hardDiskKey, entryKey, displaced));
+    }
+    displaced = keys::AccountRecord{};
+    return keys::SaveMachineAccount(console, environmentTag, hardDiskKey, account);
+}
+
+// The domain this sign-in's service is known by: the one in the account of the first user that signs in; empty for a
+// sign-in without a user.
+std::string_view Logon::GetServiceDomain() const
+{
+    if (chainUserCount == 0)
+        return {};
+    return std::string_view(chainUsers[0].domain.data(), GetTextLength(chainUsers[0].domain));
+}
+
+// Part of the first step's work, after the stored machine account was read. When its domain is not the users' (or
+// the console holds none) and a copy is kept for the users' domain, the copy takes the stored account's place in the
+// console's store, where other software on the console finds it too, and the sign-in uses it. A domain that differs
+// is a hint and no refusal: a service may write one domain into its users' accounts and another into its machine
+// accounts, and then the copy kept for it is the stored account and nothing is written.
+void Logon::RestoreMachineAccount(std::string_view environmentTag)
+{
+    work.machineAccountRestored = false;
+    std::string_view serviceDomain = GetServiceDomain();
+    bool stored = work.machineAccountResult == keys::Result::SUCCESS;
+    if (serviceDomain.empty() || work.machineAccountResult == keys::Result::READ_FAILED)
+        return;
+    std::string_view storedDomain(machineAccount.domain.data(), GetTextLength(machineAccount.domain));
+    if (stored && ticket_cache::IsSameDomain(storedDomain, serviceDomain))
+        return;
+    keys::AccountRecord kept;
+    if (!ticket_cache::FindMachineAccount(*interfaces.ticketCache, identity.hardDiskKey, ticket_cache::MakeServiceAccountKey(serviceDomain), &kept))
+        return;
+    if (stored && ticket_cache::IsSameMachineAccount(kept, machineAccount))
+        return;
+    if (ReplaceStoredMachineAccount(environmentTag, kept) != keys::Result::SUCCESS)
+        return;
+    machineAccount = kept;
+    work.machineAccountResult = keys::Result::SUCCESS;
+    work.machineAccountRestored = true;
+}
+
+keys::Result Logon::ReplaceStoredMachineAccount(std::string_view environmentTag, const keys::AccountRecord &account)
+{
+    return logon::ReplaceStoredMachineAccount(*interfaces.console, *interfaces.ticketCache, environmentTag, identity.hardDiskKey, account);
+}
+
+// The machine's exchange succeeded: the account is this service's. A kept copy on trial goes into the console's
+// store and is no longer without a service; the account is kept for the service's domain, which writes nothing when
+// it is kept already. A copy that cannot be written is written by a later sign-in.
+void Logon::RememberMachineAccount(std::string_view environmentTag)
+{
+    if (work.rememberedIsCopy) {
+        if (ReplaceStoredMachineAccount(environmentTag, machineAccount) != keys::Result::SUCCESS)
+            return;
+        ticket_cache::DeleteMachineAccount(*interfaces.ticketCache, identity.hardDiskKey,
+                                           ticket_cache::MakeUnassignedAccountKey(machineAccount, identity.hardDiskKey));
+        work.rememberedIsCopy = false;
+    }
+    std::string_view serviceDomain = GetServiceDomain();
+    if (serviceDomain.empty())
+        serviceDomain = std::string_view(machineAccount.domain.data(), GetTextLength(machineAccount.domain));
+    if (serviceDomain.empty())
+        return;
+    static_cast<void>(ticket_cache::StoreMachineAccount(*interfaces.ticketCache, identity.hardDiskKey,
+                                                        ticket_cache::MakeServiceAccountKey(serviceDomain), machineAccount));
+}
+
+// The first kept machine account without a service that this sign-in has not found to fail.
+void Logon::FindMachineCopy()
+{
+    work.hasMachineCopy = false;
+    std::array<keys::AccountRecord, ticket_cache::MACHINE_ACCOUNT_SLOTS> copies;
+    size_t count = ticket_cache::ListUnassignedMachineAccounts(*interfaces.ticketCache, identity.hardDiskKey, copies);
+    for (size_t index = 0; index < count && !work.hasMachineCopy; index++) {
+        bool failed = false;
+        for (size_t known = 0; known < failedMachineAccountCount; known++)
+            failed = failed || ticket_cache::IsSameMachineAccount(copies[index], failedMachineAccounts[known]);
+        if (!failed) {
+            work.machineCopy = copies[index];
+            work.hasMachineCopy = true;
+        }
+    }
+    copies = {};
+}
+
+// The machine's exchange failed with the account in use, which may be another service's. The account is noted as
+// failed, and the kept accounts without a service are looked through for one to try; when the trials are used up, the
+// service is asked for a new account.
+void Logon::TurnToAnotherMachineAccount()
+{
+    if (failedMachineAccountCount < failedMachineAccounts.size()) {
+        failedMachineAccounts[failedMachineAccountCount] = machineAccount;
+        failedMachineAccountCount++;
+    }
+    useCombinedCache = false;
+    useServiceCache = false;
+    hasCombinedFallback = false;
+    if (machineCopiesTried < MACHINE_COPY_TRIALS) {
+        NoteSlowWork(WORK_FIND_MACHINE_COPY, Waiting::MACHINE_COPY);
+        return;
+    }
+    work.hasMachineCopy = false;
+    FinishMachineCopy();
+}
+
+// A kept account to try runs the chain again in the stored account's place; the console's store takes it only when
+// its exchange succeeds. Without one, the service is asked for a new account, once.
+void Logon::FinishMachineCopy()
+{
+    if (work.hasMachineCopy) {
+        machineAccount = work.machineCopy;
+        work.machineCopy = keys::AccountRecord{};
+        work.hasMachineCopy = false;
+        hasMachineAccount = true;
+        isMachineCopyOnTrial = true;
+        machineCopiesTried++;
+        EnterCombinedTicket();
+        return;
+    }
+    // The new account takes the place of the stored one, whose other fields it keeps.
+    if (isMachineCopyOnTrial && failedMachineAccountCount > 0)
+        machineAccount = failedMachineAccounts[0];
+    isMachineCopyOnTrial = false;
+    trustMachineAccount = false;
     EnterMachineAccount();
 }
 
@@ -768,7 +935,19 @@ void Logon::FinishCombinedTicket(bool fromCache)
     if (!fromCache) {
         // The new ticket takes the kept one's place in the cache: nothing of the kept one is left to delete.
         keptCombinedTicketRefused = false;
-        NoteSlowWork(WORK_STORE_COMBINED_TICKET, Waiting::NONE);
+        // The machine's exchange succeeded: its account is this service's, and is kept for it.
+        work.rememberedIsCopy = isMachineCopyOnTrial;
+        isMachineCopyOnTrial = false;
+        NoteSlowWork(WORK_STORE_COMBINED_TICKET | WORK_REMEMBER_MACHINE_ACCOUNT, Waiting::NONE);
+    }
+    // A request for the machine account alone ends here: the account is the service's.
+    if (machineAccountOnly) {
+        phase = Phase::FINISHED;
+        result = Result::MACHINE_ACCOUNT_PROVEN;
+        detailCode = 0;
+        serviceCode = CODE_SUCCESS;
+        DropAwaitedWork();
+        return;
     }
     EnterServiceTicket(0);
 }
@@ -1066,6 +1245,41 @@ int64_t Logon::GetClockCorrectionSeconds() const
 bool Logon::WasServerTimeRefused() const
 {
     return serverTimeRefused;
+}
+
+bool Logon::WasMachineAccountRecoveryTried() const
+{
+    return machineAccountRecoveryTried;
+}
+
+bool Logon::WasMachineAccountCreated() const
+{
+    return machineAccountCreated;
+}
+
+bool Logon::WasMachineAccountRestored() const
+{
+    return machineAccountRestored;
+}
+
+uint32_t Logon::GetMachineCopiesTried() const
+{
+    return machineCopiesTried;
+}
+
+std::string_view Logon::GetStoredMachineDomain() const
+{
+    return std::string_view(storedMachineDomain.data(), GetTextLength(storedMachineDomain));
+}
+
+uint32_t Logon::GetUnusableReplyCount() const
+{
+    return unusableReplyCount;
+}
+
+uint8_t Logon::GetUnusableReplyType() const
+{
+    return unusableReplyType;
 }
 
 uint64_t Logon::GetMachineId() const

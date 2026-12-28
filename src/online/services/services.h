@@ -264,6 +264,7 @@ struct ReplyHead {
     bool hasServiceCode = false;  // the X-Err header: the service's own result
     uint32_t serviceCode = 0;     // of the last X-Err line; CODE_REPLY_NOT_UNDERSTOOD for a value that cannot be read
     bool isServiceCodeUnreadable = false;  // that line's value is not 1 to 16 hexadecimal digits and nothing else
+    bool isServiceCodeDecimal = false;     // that line's value was a failure code written in decimal, and read as one
     bool hasDelay = false;        // the X-Delay header: milliseconds between requests of this kind from now on
     uint32_t delayMilliseconds = 0;
     bool hasDelayFlags = false;   // an X-DelayFlags header with a bit above THROTTLE_FLAGS_MASK: this kind's flags from now on
@@ -282,9 +283,12 @@ enum class HeadState : uint8_t {
 // starts after the line's first space and is 1 to 16 hexadecimal digits to the line's end, of which the low 32 bits
 // count; without a space or without a value it is 0; the last X-Err line stands. A value that is anything else (a
 // 0x prefix, a sign, a blank or text after the digits, 17 digits) makes the reply a failure with
-// CODE_REPLY_NOT_UNDERSTOOD, never a success. X-Delay is read as the decimal digits its value starts with (none: 0) and
-// skipped when negative or above MAXIMUM_DELAY_MILLISECONDS. X-DelayFlags is read as an X-Err value from behind its
-// colon, and skipped when it cannot be read or sets no bit above THROTTLE_FLAGS_MASK.
+// CODE_REPLY_NOT_UNDERSTOOD, never a success. One spelling beside the original client's is read: a value of decimal
+// digits alone that is a 32-bit failure code (2147483648 to 4294967295) counts as that code when its hexadecimal
+// reading is none (it does not fit 32 bits, or its top bit is clear); "80151009" stays hexadecimal. X-Delay is read
+// as the decimal digits its value starts with (none: 0) and skipped when negative or above
+// MAXIMUM_DELAY_MILLISECONDS. X-DelayFlags is read as an X-Err value in hexadecimal from behind its colon, and skipped
+// when it cannot be read or sets no bit above THROTTLE_FLAGS_MASK.
 [[nodiscard]] HeadState ParseReplyHead(std::span<const std::byte> bytes, ReplyHead *head);
 
 // --- One request and its reply

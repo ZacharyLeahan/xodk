@@ -10,8 +10,10 @@
 #include "online/ticket_cache/ticket_cache.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <new>
+#include <xodk/crypto/hash.hpp>
 #include "online/byte_fields.h"
 
 namespace xodk::online::ticket_cache {
@@ -191,6 +193,130 @@ bool StoreServiceTicket(CacheStorage &storage, const keys::ConsoleKey &hardDiskK
     if (file.bytes == nullptr || StoreCacheEntry(CacheKind::SERVICE_TICKET, hardDiskKey, file.Get(), indexData, record) != Result::SUCCESS)
         return false;
     return storage.WriteCacheFile(CacheKind::SERVICE_TICKET, file.Get());
+}
+
+// --- Machine accounts kept by service
+
+namespace {
+
+// The first byte of a copy's key: whose it is.
+constexpr std::byte ACCOUNT_KEY_UNASSIGNED{0};
+constexpr std::byte ACCOUNT_KEY_SERVICE_DOMAIN{1};
+constexpr size_t ACCOUNT_KEY_VALUE_OFFSET = 4;
+
+using StoredAccount = std::array<std::byte, keys::ACCOUNT_RECORD_BYTES>;
+
+char LowerCase(char character)
+{
+    return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
+}
+
+}  // namespace
+
+MachineAccountKey MakeServiceAccountKey(std::string_view domain)
+{
+    MachineAccountKey entryKey{};
+    entryKey[0] = ACCOUNT_KEY_SERVICE_DOMAIN;
+    size_t length = std::min(domain.size(), entryKey.size() - ACCOUNT_KEY_VALUE_OFFSET);
+    for (size_t index = 0; index < length; index++)
+        entryKey[ACCOUNT_KEY_VALUE_OFFSET + index] = static_cast<std::byte>(LowerCase(domain[index]));
+    return entryKey;
+}
+
+bool IsSameDomain(std::string_view first, std::string_view second)
+{
+    return std::ranges::equal(first, second, [](char one, char other) {
+        return LowerCase(one) == LowerCase(other);
+    });
+}
+
+MachineAccountKey MakeUnassignedAccountKey(const keys::AccountRecord &account, const keys::ConsoleKey &hardDiskKey)
+{
+    std::array<std::byte, sizeof(uint64_t) + keys::GAMERTAG_BYTES + keys::DOMAIN_BYTES + keys::REALM_BYTES + keys::KEY_BYTES> plain{};
+    WriteLittleEndian<uint64_t>(plain, 0, account.userId);
+    size_t position = sizeof(uint64_t);
+    std::memcpy(plain.data() + position, account.gamertag.data(), account.gamertag.size());
+    position += account.gamertag.size();
+    std::memcpy(plain.data() + position, account.domain.data(), account.domain.size());
+    position += account.domain.size();
+    std::memcpy(plain.data() + position, account.realm.data(), account.realm.size());
+    position += account.realm.size();
+    std::memcpy(plain.data() + position, account.key.data(), account.key.size());
+    crypto::hash::SHA1Digest digest = crypto::hash::ComputeHMACSHA1(hardDiskKey, plain);
+    plain.fill(std::byte{0});
+    MachineAccountKey entryKey{};
+    entryKey[0] = ACCOUNT_KEY_UNASSIGNED;
+    std::copy_n(digest.begin(), entryKey.size() - ACCOUNT_KEY_VALUE_OFFSET, entryKey.begin() + ACCOUNT_KEY_VALUE_OFFSET);
+    return entryKey;
+}
+
+bool IsSameMachineAccount(const keys::AccountRecord &first, const keys::AccountRecord &second)
+{
+    return first.userId == second.userId && first.gamertag == second.gamertag && first.domain == second.domain && first.realm == second.realm &&
+           first.key == second.key;
+}
+
+bool FindMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, const MachineAccountKey &entryKey, keys::AccountRecord *account)
+{
+    *account = keys::AccountRecord{};
+    LoadedFile file = LoadFile(storage, CacheKind::MACHINE_ACCOUNTS, hardDiskKey, false);
+    if (file.bytes == nullptr)
+        return false;
+    MachineAccountKey indexData;
+    StoredAccount record;
+    if (FindCacheEntry(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file.Get(), entryKey, indexData, record) != Result::SUCCESS)
+        return false;
+    return keys::ParseAccountRecord(record, keys::ProtectMachineAccount(hardDiskKey), account) == keys::Result::SUCCESS;
+}
+
+bool StoreMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, const MachineAccountKey &entryKey,
+                         const keys::AccountRecord &account)
+{
+    StoredAccount record;
+    if (keys::WriteAccountRecord(account, keys::ProtectMachineAccount(hardDiskKey), record) != keys::Result::SUCCESS)
+        return false;
+    LoadedFile file = LoadFile(storage, CacheKind::MACHINE_ACCOUNTS, hardDiskKey, true);
+    if (file.bytes == nullptr)
+        return false;
+    MachineAccountKey indexData;
+    StoredAccount kept;
+    keys::AccountRecord keptAccount;
+    bool isKept = FindCacheEntry(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file.Get(), entryKey, indexData, kept) == Result::SUCCESS &&
+                  keys::ParseAccountRecord(kept, keys::ProtectMachineAccount(hardDiskKey), &keptAccount) == keys::Result::SUCCESS &&
+                  IsSameMachineAccount(keptAccount, account);
+    if (isKept)
+        return true;
+    if (StoreCacheEntry(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file.Get(), entryKey, record) != Result::SUCCESS)
+        return false;
+    return storage.WriteCacheFile(CacheKind::MACHINE_ACCOUNTS, file.Get());
+}
+
+void DeleteMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, const MachineAccountKey &entryKey)
+{
+    DeleteTicket(storage, CacheKind::MACHINE_ACCOUNTS, hardDiskKey, entryKey);
+}
+
+size_t ListUnassignedMachineAccounts(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<keys::AccountRecord> accounts)
+{
+    LoadedFile file = LoadFile(storage, CacheKind::MACHINE_ACCOUNTS, hardDiskKey, false);
+    if (file.bytes == nullptr)
+        return 0;
+    size_t count = 0;
+    for (size_t slot = 0; slot < MACHINE_ACCOUNT_SLOTS && count < accounts.size(); slot++) {
+        MachineAccountKey indexData;
+        StoredAccount record;
+        if (ReadCacheSlot(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file.Get(), slot, indexData, record) != Result::SUCCESS ||
+            indexData[0] != ACCOUNT_KEY_UNASSIGNED)
+            continue;
+        if (keys::ParseAccountRecord(record, keys::ProtectMachineAccount(hardDiskKey), &accounts[count]) == keys::Result::SUCCESS)
+            count++;
+    }
+    return count;
+}
+
+bool ClearMachineAccounts(CacheStorage &storage)
+{
+    return storage.DeleteCacheFile(CacheKind::MACHINE_ACCOUNTS);
 }
 
 // --- Clearing the tickets

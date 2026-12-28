@@ -40,6 +40,7 @@ enum class Kind : uint8_t {
     CREATION,
     RECOVERY,
     GAMERTAG_CHECK,
+    CONSOLE_ACCOUNT,  // no request to the accounts service: the sign-in of the console's machine account alone
 };
 
 enum class Step : uint8_t {
@@ -75,6 +76,7 @@ ProfileRequest *request = nullptr;
 
 // How the last request ended, and what it left for the title.
 Result requestResult = Result::SUCCESS;
+Result consoleAccountResult = Result::SUCCESS;
 uint32_t requestServiceCode = 0;
 bool hasNewProfile = false;
 StoredUser newProfile{};
@@ -90,6 +92,8 @@ const char *DescribeKind(Kind kind)
         return "profile recovery";
     case Kind::GAMERTAG_CHECK:
         return "gamertag check";
+    case Kind::CONSOLE_ACCOUNT:
+        return "console account request";
     }
     return "unknown";
 }
@@ -103,6 +107,8 @@ const char *GetPath(Kind kind)
         return accounts::RECOVERY_PATH;
     case Kind::GAMERTAG_CHECK:
         return accounts::RESERVATION_PATH;
+    case Kind::CONSOLE_ACCOUNT:
+        break;
     }
     return "";
 }
@@ -125,9 +131,10 @@ void FinishRequest(Result result)
         static_cast<unsigned>(requestServiceCode));
     WipeRequest();
     request->step = Step::IDLE;
-    requestResult = result;
+    bool consoleAccount = request->kind == Kind::CONSOLE_ACCOUNT;
+    (consoleAccount ? consoleAccountResult : requestResult) = result;
     Event event{};
-    event.kind = EventKind::PROFILE_REQUEST_DONE;
+    event.kind = consoleAccount ? EventKind::CONSOLE_ACCOUNT_REQUEST_DONE : EventKind::PROFILE_REQUEST_DONE;
     event.result = result;
     PushEvent(event);
 }
@@ -250,6 +257,12 @@ Result BeginRequest(Kind kind)
     logon::Request signInRequest;
     const std::array<uint32_t, 1> serviceIds = {logon::SERVICE_ACCOUNTS};
     signInRequest.serviceIds = serviceIds;
+    // The console's account alone is proved by the machine's own exchange, asked for anew: a kept ticket proves
+    // nothing about the service the console's DNS servers lead to now.
+    if (kind == Kind::CONSOLE_ACCOUNT) {
+        signInRequest.machineAccountOnly = true;
+        signInRequest.useTicketCache = false;
+    }
     ServiceLock lock;
     logon::Result started = signIn->logon.Start(signInRequest, GetFrameTime());
     if (started != logon::Result::RUNNING) {
@@ -260,7 +273,7 @@ Result BeginRequest(Kind kind)
     }
     request->kind = kind;
     request->step = Step::SIGNING_IN;
-    requestResult = Result::RUNNING;
+    (kind == Kind::CONSOLE_ACCOUNT ? consoleAccountResult : requestResult) = Result::RUNNING;
     requestServiceCode = 0;
     hasNewProfile = false;
     newProfile = StoredUser{};
@@ -314,6 +327,8 @@ void TakeReply()
     const services::ReplyHead &head = request->call.GetReplyHead();
     bool hasReadableCode = head.hasServiceCode && !head.isServiceCodeUnreadable;
     uint32_t code = request->call.GetCode(logon::CODE_FAILED);
+    if (head.isServiceCodeDecimal)
+        Log(LogLevel::STATES, "the accounts service wrote its code in decimal: read as 0x%08X", static_cast<unsigned>(head.serviceCode));
     std::span<const std::byte> body = request->call.GetReplyBody();
     accounts::ReplyResult read = accounts::ReplyResult::SUCCESS;
     size_t nameCount = 0;
@@ -370,6 +385,12 @@ void StepProfiles(logon::Result established, logon::Milliseconds now)
     case Step::SIGNING_IN:
         if (established == logon::Result::RUNNING)
             break;
+        // The console's account is all that was asked for: the service took it.
+        if (request->kind == Kind::CONSOLE_ACCOUNT && established == logon::Result::MACHINE_ACCOUNT_PROVEN) {
+            LeaveService();
+            FinishRequest(Result::SUCCESS);
+            break;
+        }
         if (established != logon::Result::ESTABLISHED) {
             Result failed = ResultOfSignIn(established, signIn->logon.GetServiceCode());
             Log(LogLevel::STATES, "the sign-in of the console ended: \"%s\", service code 0x%08X, ticket server error %d",
@@ -611,7 +632,30 @@ void CancelProfileRequest()
     Log(LogLevel::STATES, "the %s was cancelled", DescribeKind(request->kind));
     WipeRequest();
     request->step = Step::IDLE;
-    requestResult = Result::CANCELLED;
+    (request->kind == Kind::CONSOLE_ACCOUNT ? consoleAccountResult : requestResult) = Result::CANCELLED;
+}
+
+// --- The console's account alone
+
+Result StartConsoleAccountRequest()
+{
+    Result idle = CheckIdle();
+    if (idle != Result::SUCCESS)
+        return idle;
+    if (GetRequestMemory() == nullptr)
+        return Result::OUT_OF_MEMORY;
+    return BeginRequest(Kind::CONSOLE_ACCOUNT);
+}
+
+Result GetConsoleAccountRequestResult()
+{
+    return consoleAccountResult;
+}
+
+void CancelConsoleAccountRequest()
+{
+    if (IsProfileRequestRunning() && request->kind == Kind::CONSOLE_ACCOUNT)
+        CancelProfileRequest();
 }
 
 }  // namespace xodk::live

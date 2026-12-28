@@ -75,6 +75,26 @@ xodk_live_result xodk_live_get_registration_request_result(void);
 // The HTTP status the service answered the last request with; 0 when it got no reply.
 uint32_t xodk_live_get_registration_request_status(void);
 
+// What the service did with a request for a registration, from its reply's body. A service need not say: UNKNOWN is
+// no failure.
+typedef enum xodk_live_registration_outcome {
+    XODK_LIVE_REGISTRATION_OUTCOME_UNKNOWN,               // the reply does not say; also for the other two requests
+    XODK_LIVE_REGISTRATION_OUTCOME_KEY_SENT,              // a new registration: its key is on its way
+    XODK_LIVE_REGISTRATION_OUTCOME_KEY_SENT_AGAIN,        // a new key is on its way; the key sent before no longer works
+    XODK_LIVE_REGISTRATION_OUTCOME_WAITING_FOR_APPROVAL,  // recorded: a key is sent once the service's operator approved
+    XODK_LIVE_REGISTRATION_OUTCOME_TOO_SOON,              // XODK_LIVE_THROTTLED because a key was sent moments ago
+} xodk_live_registration_outcome;
+
+const char *xodk_live_describe_registration_outcome(xodk_live_registration_outcome outcome);
+
+// The outcome of the last request.
+xodk_live_registration_outcome xodk_live_get_registration_request_outcome(void);
+
+// For XODK_LIVE_REGISTRATION_OUTCOME_TOO_SOON, the seconds to wait before the next request, at most
+// XODK_LIVE_MAX_REGISTRATION_RETRY_SECONDS; 0 when the service named none, and for every other outcome.
+#define XODK_LIVE_MAX_REGISTRATION_RETRY_SECONDS 3600
+uint32_t xodk_live_get_registration_retry_seconds(void);
+
 // Ends the request under way without an event: its result is XODK_LIVE_CANCELLED.
 void xodk_live_cancel_registration_request(void);
 

@@ -65,12 +65,14 @@ enum class Result : uint8_t {
     STORAGE_FAILED,        // a profile request: the service made or returned the account, and the console did not store it
     CANCELLED,             // the request was cancelled by the title
     INVALID_REPLY,         // the service's reply was not understood: no code of the service's, and nothing was taken from it
-    CONSOLE_NOT_REGISTERED,  // the service does not know this console or refused its keys
+    CONSOLE_NOT_REGISTERED,  // the service does not know this console or refused its keys, or it answers a user and gives
+                             // the console no machine account (Diagnostics::machineAccountRecoveryTried)
     CONSOLE_KEYS_REFUSED,    // a console registration: the service knows this console's serial number with other keys
     KEY_REFUSED,             // a console registration: the service does not take the registration or recovery key given
     FIELD_REFUSED,           // a request to a service's registration interface: the service refused a field of the request
-    NO_CONSOLE_CREDENTIALS,  // a console registration: a console its kernel reports as a development kit, or one without
-                             // a serial number of 12 digits or an online key, has nothing of its own to register
+    NO_CONSOLE_CREDENTIALS,  // a console registration, or a sign-in that needs a machine account: a console its kernel
+                             // reports as a development kit, or one without a serial number of 12 digits or an online
+                             // key, has nothing of its own to register or to ask for a machine account with
     CLOCK_SKEW,              // the service refuses the console's date and time, and setting the clock from the service's
                              // answer did not help or its time was not usable: GetDiagnostics has the figures
 };
@@ -124,6 +126,68 @@ struct StoredUserDetails {
 // this console's key. SUCCESS; NO_ACCOUNT, with details all zeros, when no slot holds a whole record of the user.
 // Reads the disk.
 [[nodiscard]] Result GetStoredUserDetails(UserId user, StoredUserDetails *details);
+
+// The console's own account at the service, as the console stores it: the machine account a sign-in presents after
+// the users' accounts. A console holds one, the one written last (Diagnostics::machineAccountRestored).
+struct ConsoleAccount {
+    std::array<char, GAMERTAG_BYTES> name;  // as presented, "SN." and the serial number for a retail console
+    std::array<char, DOMAIN_BYTES> domain;  // the domain of the service that issued it
+};
+
+// Reads the stored machine account's name and domain, for a dashboard's screen; its key stays where it is. SUCCESS;
+// NO_ACCOUNT, with account all zeros, when the console stores none (or one whose signature does not verify with this
+// console's key, which a sign-in takes for none too); FAILED when the disk could not be read. Needs no sign-in and
+// no network, and reads the disk: not a call for each frame.
+[[nodiscard]] Result GetConsoleAccount(ConsoleAccount *account);
+
+// Makes the console's stored machine account the one of the service with this domain (the domain the service writes
+// into its users' accounts), from the copies the sign-ins keep: for a dashboard that switches the console to another
+// service, so that the title started next, whatever its sign-in code, presents that service's account. SUCCESS when
+// the stored account has this domain already, or is the copy kept for it, and nothing was written; SUCCESS too when
+// the kept copy was written into the store, with the record it displaced kept as a copy. NO_ACCOUNT when no copy is
+// kept for the domain (no sign-in of this console's succeeded at that service since the copies are kept): nothing
+// changes. INVALID_ARGUMENT for a domain that is empty or longer than an account holds; BUSY while a sign-in is
+// under way or a profile request runs; FAILED when the disk could not be read or written. Needs no sign-in and no
+// network, and reads and writes the disk: not a call for each frame.
+[[nodiscard]] Result UseConsoleAccount(std::string_view domain);
+
+// A machine account a service gave the console by other means than a sign-in's own request for one (a registration
+// over the service's web interface, say).
+struct NewConsoleAccount {
+    uint64_t id;              // the machine's id at the service; not 0
+    std::string_view name;    // as the console presents it, "SN." and the serial number: 1 to 15 bytes
+    std::string_view domain;  // the service's domain: 1 to 19 bytes
+    std::string_view realm;   // the Kerberos realm the service's accounts use: 1 to 23 bytes
+    std::array<std::byte, 16> key;  // the account's key, in the clear; not all zeros. The caller wipes its copy
+};
+
+// Writes the account into the console's store as its machine account, as a sign-in writes one a service newly gave:
+// signed and with its key encrypted under the hard-disk key, and with the record it displaces kept among the machine
+// accounts the sign-ins keep. Nothing proves the account here: StartConsoleAccountRequest does. SUCCESS;
+// INVALID_ARGUMENT for an id of 0, a key of zeros or a text that is empty or too long; BUSY while a sign-in is under
+// way or a profile or console account request runs; FAILED when the disk could not be written. The key is neither
+// logged nor kept in memory after the call.
+[[nodiscard]] Result StoreConsoleAccount(const NewConsoleAccount &account);
+
+// Starts a request that makes the console's stored machine account the one of the service the console's DNS servers
+// lead to, with no user: for a dashboard that has switched the console's service, so that the console's account is
+// right before a profile is opened or a title started. The console presents its stored machine account to the
+// service's authentication server and ends there: no service ticket is asked for and no gateway spoken to. When the
+// service does not accept the account, the machine accounts the sign-ins keep are tried and then the service is asked
+// for a new one, as in any sign-in (Diagnostics, machineAccountRecoveryTried); an account that works is stored and
+// kept for its service, and a record it displaces is kept too. SUCCESS: under way; stepped by Update, it ends with a
+// CONSOLE_ACCOUNT_REQUEST_DONE event and GetConsoleAccountRequestResult: SUCCESS, the stored account is the service's
+// (it was already when Diagnostics::machineAccountRecoveryTried is false; else a kept one was put in its place, or,
+// with machineAccountCreated, a new one); CONSOLE_NOT_REGISTERED, the service is there and gives this console no
+// account; NO_CONSOLE_CREDENTIALS; SERVICE_UNREACHABLE, no server answered; CLOCK_SKEW; CANCELLED. Not started: BUSY
+// while a sign-in is under way or stands, or a profile request or another such request runs; NO_NETWORK;
+// OUT_OF_MEMORY. While it runs, StartSignIn and the profile requests answer BUSY: cancel it first.
+[[nodiscard]] Result StartConsoleAccountRequest();
+[[nodiscard]] Result GetConsoleAccountRequestResult();
+
+// Ends the request at once: its result is CANCELLED and no event comes. A machine account already written into the
+// console's store stays, with the record it displaced among the kept copies; one that was still on trial is dropped.
+void CancelConsoleAccountRequest();
 
 // Removes a stored user from this console, for a dashboard's profile screen: every account slot that holds the user is
 // written over, so that no record and no key stays on the disk, and freed; then the files kept beside the accounts
@@ -221,6 +285,14 @@ void Shutdown();
 // stands goes on with the tickets it holds in memory.
 [[nodiscard]] Result ClearKeptTickets();
 
+// Removes the machine accounts the sign-ins keep on the hard disk beside the tickets: the one that worked at each
+// service, and the ones the console's store held when another took their place (Diagnostics::machineAccountRestored
+// says what they are for). ClearKeptTickets and DeleteStoredUser leave them. The console's own machine account stays,
+// and the next good sign-in keeps it again. For a console that changes hands, or a service that moved its consoles to
+// new accounts. Needs no sign-in and no network, and writes the disk. SUCCESS also when none was kept; BUSY while a
+// sign-in is under way or a profile request runs; FAILED when the file cannot be removed.
+[[nodiscard]] Result ClearKeptMachineAccounts();
+
 // A user of the sign-in.
 struct SignedInUser {
     UserId id;                    // 0: nobody is signed in on this port; a guest has its user's id
@@ -317,6 +389,7 @@ enum class EventKind : uint8_t {
     GAMERTAG_REQUEST_DONE,      // port, result: the user's friend request by gamertag ended (friends.hpp)
     PROFILE_REQUEST_DONE,       // result: a profile's creation or recovery or a gamertag check ended (profiles.hpp)
     REGISTRATION_REQUEST_DONE,  // result: a request to a service's registration interface ended (registration.hpp)
+    CONSOLE_ACCOUNT_REQUEST_DONE,  // result: StartConsoleAccountRequest's request ended
 };
 
 // What happened. The fields a kind does not name are 0.
@@ -398,6 +471,21 @@ struct Diagnostics {
     int32_t clockSkewSeconds;                 // the seconds the console's clock was off by before it was set from those
                                               // answers: the console's time minus the service's, so negative for a clock behind
     bool clockCorrected;                      // the console's system clock was set from the service's time in the last sign-in
+    bool machineAccountRecoveryTried;         // the last sign-in turned from its machine account, another service's it
+                                              // seems: the service is there (it answered a user, or sent the machine's
+                                              // request datagrams the sign-in cannot accept) and gave that request no
+                                              // reply to accept. Kept machine accounts were tried, then the service
+                                              // asked for a new one
+    bool machineAccountCreated;               // the last sign-in stored a machine account the service newly gave the console
+    bool machineAccountRestored;              // before its first exchange the last sign-in wrote the machine account kept
+                                              // for the users' domain back into the console's store, which held another
+    uint8_t machineAccountCopiesTried;        // kept machine accounts without a service that the last sign-in tried
+    uint8_t ticketReplyNotUnderstoodType;     // the first byte of the last of the replies counted below (0x7E: an error message)
+    uint32_t ticketRepliesNotUnderstood;      // datagrams of the ticket servers that the last sign-in could not use and
+                                              // counted as no answer: the server did answer, in a form of its own
+    std::array<char, DOMAIN_BYTES> machineAccountDomain;  // the domain of the machine account the console's store held
+                                                          // for the last sign-in; empty for none. One that is not the
+                                                          // users' domain says the console was set up for another service
 };
 
 [[nodiscard]] Diagnostics GetDiagnostics();

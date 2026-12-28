@@ -101,7 +101,9 @@ enum class RequestAnswer : uint8_t {
 
 // Answers a request the list shows as received. NOT_IN_LIST for a user who is not in the list, INVALID_ARGUMENT for
 // a request this user sent. A declined request leaves the list at once; an accepted one becomes a friend when the
-// service confirms it.
+// service has taken the accept. Which side of a request an entry is on comes from the list the sign-in fetched and
+// from this sign-in's own requests: an entry a list change adds is this user's request when this sign-in sent one for
+// that user (by id or by gamertag), and the other user's otherwise.
 [[nodiscard]] Result AnswerFriendRequest(int port, UserId user, RequestAnswer answer);
 
 // Removes a friend, or takes back a request this user sent. The entry leaves the list at once.

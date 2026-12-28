@@ -119,7 +119,10 @@ bool StartNetwork()
    until the ticket has aged or the build has another `XODK_TITLE_VERSION`. Give a build for another service its own
    version, or clear the kept tickets when the console moves (`live::ClearKeptTickets()`, before `StartSignIn`; XODK
    Dash's XBOX LIVE tab does it), and read `ticketDatagramsSent` (0: cached tickets were used) before concluding which
-   service answered.
+   service answered. A console holds one machine account, the last service's: Live keeps each service's by the users'
+   domain and puts it back by itself (`Diagnostics::machineAccountRestored`, `machineAccountDomain`); a sign-in that
+   ends `CONSOLE_NOT_REGISTERED` with another domain there is a console set up for another service, so say whose.
+   `live::ClearKeptMachineAccounts()` removes the copies.
 4. **A sign-in writes to the console** (the machine's account, the ticket and list files, the clock when a server says
    it is off): say so in a test title's README, as the samples do.
 5. **Profiles are a dashboard's job, not a title's.** `<xodk/live/profiles.hpp>` creates an account

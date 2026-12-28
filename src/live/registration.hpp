@@ -17,7 +17,8 @@
 // alone can read it: AES-256-GCM under a key made for the request, and that key under RSA-OAEP with SHA-256. The
 // console's keys leave Live in no other form and are in no log line, and neither is a key or an address the person
 // typed. A request is stepped by live::Update and ends with an EventKind::REGISTRATION_REQUEST_DONE event;
-// GetRegistrationRequestResult says how, from the reply's status alone. One request of the three runs at a time.
+// GetRegistrationRequestResult says how, from the reply's status alone, and GetRegistrationRequestOutcome what a
+// service that says so did with a request for a registration. One request of the three runs at a time.
 // None needs a sign-in, a stored profile or a console the service knows; a sign-in or a profile request may run beside
 // it. The C API is <xodk/live/registration.h>.
 //
@@ -140,6 +141,32 @@ struct ConsoleRegistration {
 
 // The HTTP status the service answered the last request with; 0 when it got no reply.
 [[nodiscard]] uint32_t GetRegistrationRequestStatus();
+
+// What the service did with a request for a registration (StartRegistrationRequest), from the JSON text of its reply's
+// body. A service need not say: UNKNOWN is no failure, and GetRegistrationRequestResult stays the request's result.
+enum class RegistrationOutcome : uint8_t {
+    UNKNOWN,               // the reply does not say, or says it in a word this SDK does not know; also while a request
+                           // runs, before any, and for the other two requests
+    KEY_SENT,              // SUCCESS with "result":"key-sent": a new registration, and its key is on its way
+    KEY_SENT_AGAIN,        // SUCCESS with "result":"key-resent": the address has a registration; a new key is on its
+                           // way, and the key sent before no longer works
+    WAITING_FOR_APPROVAL,  // SUCCESS with "result":"requested": recorded, and a key is sent once the service's operator
+                           // has approved it
+    TOO_SOON,              // THROTTLED with "error":"wait": a key for this address was sent moments ago;
+                           // GetRegistrationRetrySeconds has the wait
+};
+
+[[nodiscard]] const char *DescribeRegistrationOutcome(RegistrationOutcome outcome);
+
+// The outcome of the last request. The reply's body is read when this or GetRegistrationRetrySeconds is first called
+// for a request, so a title that calls neither links no JSON reader.
+[[nodiscard]] RegistrationOutcome GetRegistrationRequestOutcome();
+
+// For TOO_SOON, the seconds the service asks the person to wait before the next request ("retry_after"), at most
+// MAX_REGISTRATION_RETRY_SECONDS; 0 when the reply names none, a negative one or one that is no number, and for every
+// other outcome.
+inline constexpr uint32_t MAX_REGISTRATION_RETRY_SECONDS = 3600;
+[[nodiscard]] uint32_t GetRegistrationRetrySeconds();
 
 // Ends the request under way without an event: its result is CANCELLED at once, and the next request may start. The
 // request's thread is told to stop and closes its connection at its next look, several times a second while it waits

@@ -37,6 +37,7 @@ static_assert(XODK_LIVE_FIELD_REFUSED == static_cast<int>(Result::FIELD_REFUSED)
 static_assert(XODK_LIVE_CLOCK_SKEW == static_cast<int>(Result::CLOCK_SKEW));
 static_assert(XODK_LIVE_EVENT_REGISTRATION_REQUEST_DONE == static_cast<int>(EventKind::REGISTRATION_REQUEST_DONE));
 static_assert(XODK_LIVE_EVENT_PROFILE_REQUEST_DONE == static_cast<int>(EventKind::PROFILE_REQUEST_DONE));
+static_assert(XODK_LIVE_EVENT_CONSOLE_ACCOUNT_REQUEST_DONE == static_cast<int>(EventKind::CONSOLE_ACCOUNT_REQUEST_DONE));
 static_assert(XODK_LIVE_MAX_GAMERTAG_NAMES == MAX_GAMERTAG_NAMES && XODK_LIVE_GAMERTAG_NAME_BYTES == sizeof(GamertagName));
 static_assert(XODK_LIVE_SERVICE_PRESENCE == static_cast<int>(Service::PRESENCE));
 static_assert(XODK_LIVE_OUT_OF_MEMORY == static_cast<int>(Result::OUT_OF_MEMORY) && XODK_LIVE_THROTTLED == static_cast<int>(Result::THROTTLED));
@@ -75,6 +76,10 @@ static_assert(offsetof(xodk_live_diagnostics, network_stack_bytes) == offsetof(D
 static_assert(offsetof(xodk_live_diagnostics, ignored_ticket_server_error_code) == offsetof(Diagnostics, ignoredTicketServerErrorCode));
 static_assert(offsetof(xodk_live_diagnostics, clock_skew_seconds) == offsetof(Diagnostics, clockSkewSeconds));
 static_assert(offsetof(xodk_live_diagnostics, clock_corrected) == offsetof(Diagnostics, clockCorrected));
+static_assert(offsetof(xodk_live_diagnostics, machine_account_recovery_tried) == offsetof(Diagnostics, machineAccountRecoveryTried));
+static_assert(offsetof(xodk_live_diagnostics, machine_account_copies_tried) == offsetof(Diagnostics, machineAccountCopiesTried));
+static_assert(offsetof(xodk_live_diagnostics, ticket_replies_not_understood) == offsetof(Diagnostics, ticketRepliesNotUnderstood));
+static_assert(offsetof(xodk_live_diagnostics, machine_account_domain) == offsetof(Diagnostics, machineAccountDomain));
 static_assert(sizeof(xodk_live_session_id) == sizeof(SessionId));
 static_assert(sizeof(xodk_live_session_key) == sizeof(SessionKey) && sizeof(xodk_live_console_address) == sizeof(ConsoleAddress));
 static_assert(sizeof(xodk_live_session) == sizeof(Session) && offsetof(xodk_live_session, key) == offsetof(Session, key));
@@ -192,6 +197,49 @@ extern "C" size_t xodk_live_get_stored_users(xodk_live_stored_user *users, size_
     return GetStoredUsers(std::span(reinterpret_cast<StoredUser *>(users), capacity));
 }
 
+static_assert(sizeof(xodk_live_console_account) == sizeof(ConsoleAccount));
+static_assert(offsetof(xodk_live_console_account, domain) == offsetof(ConsoleAccount, domain));
+
+extern "C" xodk_live_result xodk_live_get_console_account(xodk_live_console_account *account)
+{
+    return static_cast<xodk_live_result>(GetConsoleAccount(reinterpret_cast<ConsoleAccount *>(account)));
+}
+
+extern "C" xodk_live_result xodk_live_store_console_account(const xodk_live_new_console_account *account)
+{
+    if (account == nullptr || account->name == nullptr || account->domain == nullptr || account->realm == nullptr)
+        return XODK_LIVE_INVALID_ARGUMENT;
+    NewConsoleAccount stored{};
+    stored.id = account->id;
+    stored.name = account->name;
+    stored.domain = account->domain;
+    stored.realm = account->realm;
+    std::memcpy(stored.key.data(), account->key, stored.key.size());
+    Result result = StoreConsoleAccount(stored);
+    stored.key.fill(std::byte{0});
+    return static_cast<xodk_live_result>(result);
+}
+
+extern "C" xodk_live_result xodk_live_start_console_account_request(void)
+{
+    return static_cast<xodk_live_result>(StartConsoleAccountRequest());
+}
+
+extern "C" xodk_live_result xodk_live_get_console_account_request_result(void)
+{
+    return static_cast<xodk_live_result>(GetConsoleAccountRequestResult());
+}
+
+extern "C" void xodk_live_cancel_console_account_request(void)
+{
+    CancelConsoleAccountRequest();
+}
+
+extern "C" xodk_live_result xodk_live_use_console_account(const char *domain)
+{
+    return static_cast<xodk_live_result>(UseConsoleAccount(domain != nullptr ? std::string_view(domain) : std::string_view()));
+}
+
 extern "C" xodk_live_result xodk_live_get_stored_user_details(uint64_t user, xodk_live_stored_user_details *details)
 {
     return static_cast<xodk_live_result>(GetStoredUserDetails(user, reinterpret_cast<StoredUserDetails *>(details)));
@@ -262,6 +310,11 @@ extern "C" void xodk_live_shutdown(void)
 extern "C" xodk_live_result xodk_live_clear_kept_tickets(void)
 {
     return static_cast<xodk_live_result>(ClearKeptTickets());
+}
+
+extern "C" xodk_live_result xodk_live_clear_kept_machine_accounts(void)
+{
+    return static_cast<xodk_live_result>(ClearKeptMachineAccounts());
 }
 
 extern "C" void xodk_live_get_user(int port, xodk_live_signed_in_user *user)
@@ -900,10 +953,32 @@ extern "C" uint32_t xodk_live_get_registration_request_status(void)
     return GetRegistrationRequestStatus();
 }
 
+extern "C" const char *xodk_live_describe_registration_outcome(xodk_live_registration_outcome outcome)
+{
+    return DescribeRegistrationOutcome(static_cast<RegistrationOutcome>(outcome));
+}
+
+extern "C" xodk_live_registration_outcome xodk_live_get_registration_request_outcome(void)
+{
+    return static_cast<xodk_live_registration_outcome>(GetRegistrationRequestOutcome());
+}
+
+extern "C" uint32_t xodk_live_get_registration_retry_seconds(void)
+{
+    return GetRegistrationRetrySeconds();
+}
+
 extern "C" void xodk_live_cancel_registration_request(void)
 {
     CancelRegistrationRequest();
 }
+
+static_assert(XODK_LIVE_REGISTRATION_OUTCOME_UNKNOWN == static_cast<int>(RegistrationOutcome::UNKNOWN));
+static_assert(XODK_LIVE_REGISTRATION_OUTCOME_KEY_SENT == static_cast<int>(RegistrationOutcome::KEY_SENT));
+static_assert(XODK_LIVE_REGISTRATION_OUTCOME_KEY_SENT_AGAIN == static_cast<int>(RegistrationOutcome::KEY_SENT_AGAIN));
+static_assert(XODK_LIVE_REGISTRATION_OUTCOME_WAITING_FOR_APPROVAL == static_cast<int>(RegistrationOutcome::WAITING_FOR_APPROVAL));
+static_assert(XODK_LIVE_REGISTRATION_OUTCOME_TOO_SOON == static_cast<int>(RegistrationOutcome::TOO_SOON));
+static_assert(XODK_LIVE_MAX_REGISTRATION_RETRY_SECONDS == MAX_REGISTRATION_RETRY_SECONDS);
 
 static_assert(XODK_LIVE_CONSOLE_ONLINE_KEY_UNREADABLE == static_cast<int>(ConsoleCredentials::ONLINE_KEY_UNREADABLE));
 static_assert(offsetof(xodk_live_console_credentials_status, hard_disk_key_is_zero) == offsetof(ConsoleCredentialsStatus, hardDiskKeyIsZero));

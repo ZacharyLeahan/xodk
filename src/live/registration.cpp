@@ -14,17 +14,23 @@
 #include <atomic>
 #include <cstring>
 #include <new>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <xodk/crypto/cipher.hpp>
+#include <xodk/runtime/files/json.hpp>
 #include "live/sign_in.h"
 #include "online/registration/registration.h"
+#include "online/services/services.h"
 
 namespace xodk::live {
 
 namespace cipher = crypto::cipher;
+namespace json = runtime::files::json;
 namespace keys = online::keys;
 namespace registration = online::registration;
+namespace services = online::services;
 
 namespace {
 
@@ -33,8 +39,12 @@ namespace {
 // From the connection's start to the reply's status.
 constexpr std::chrono::milliseconds EXCHANGE_LIMIT{20000};
 
-// What a reply needs room for: its status line.
-constexpr size_t REPLY_BYTES = 256;
+// What a reply needs room for: its status line, its headers and a body of a line of JSON.
+constexpr size_t REPLY_BYTES = 2048;
+
+// The most of a reply's body that is kept after the request for GetRegistrationRequestOutcome: the bodies read are
+// under a hundred bytes, and a longer one says nothing this SDK knows.
+constexpr size_t KEPT_BODY_BYTES = 256;
 
 // What a request is called in the log.
 enum class Kind : uint8_t {
@@ -80,6 +90,83 @@ std::vector<Registration *> cancelledRequests;
 // How the last one ended.
 Result registrationResult = Result::SUCCESS;
 uint32_t registrationStatus = 0;
+
+// The body of the last reply to a request for a registration, and what it says once it was read (ReadKeptBody).
+std::array<char, KEPT_BODY_BYTES> keptBody{};
+size_t keptBodyBytes = 0;
+bool isKeptBodyRead = true;
+RegistrationOutcome registrationOutcome = RegistrationOutcome::UNKNOWN;
+uint32_t registrationRetrySeconds = 0;
+
+// Forgets the last reply's body and what it said.
+void ForgetOutcome()
+{
+    keptBodyBytes = 0;
+    isKeptBodyRead = true;
+    registrationOutcome = RegistrationOutcome::UNKNOWN;
+    registrationRetrySeconds = 0;
+}
+
+// Keeps the body of a whole reply for the outcome: nothing of a reply whose headers have not ended, or whose body is
+// longer than what is kept.
+void KeepBody(std::span<const std::byte> reply)
+{
+    services::ReplyHead head;
+    if (services::ParseReplyHead(reply, &head) != services::HeadState::COMPLETE)
+        return;
+    std::span<const std::byte> body = reply.subspan(head.headBytes);
+    if (body.empty() || body.size() > keptBody.size())
+        return;
+    std::memcpy(keptBody.data(), body.data(), body.size());
+    keptBodyBytes = body.size();
+    isKeptBodyRead = false;
+}
+
+// The seconds of a reply's "retry_after": a whole or a real number, cut to 0..MAX_REGISTRATION_RETRY_SECONDS; 0 for
+// anything else.
+uint32_t ReadRetrySeconds(const json::Value &value)
+{
+    double seconds = 0;
+    if (value.GetType() == json::ValueType::INTEGER)
+        seconds = static_cast<double>(value.GetIntegerValue(0));
+    else if (value.GetType() == json::ValueType::REAL)
+        seconds = value.GetRealValue(0);
+    // A number that is none (NaN) compares false and stays 0.
+    if (!(seconds > 0))
+        return 0;
+    return seconds >= MAX_REGISTRATION_RETRY_SECONDS ? MAX_REGISTRATION_RETRY_SECONDS : static_cast<uint32_t>(seconds);
+}
+
+// Reads the kept body once: the JSON object in it (a chunked body has its sizes around it), its "result" for a
+// success and its "error" and "retry_after" for a throttled request. Anything that cannot be read, a member that is
+// missing and a word that is not known leave the outcome UNKNOWN.
+void ReadKeptBody()
+{
+    if (isKeptBodyRead)
+        return;
+    isKeptBodyRead = true;
+    std::string_view body(keptBody.data(), keptBodyBytes);
+    size_t first = body.find('{');
+    size_t last = body.rfind('}');
+    if (first == std::string_view::npos || last == std::string_view::npos || last < first)
+        return;
+    json::Document document;
+    if (json::Document::ParseText(body.substr(first, last - first + 1), json::ParseOptions{}, &document, nullptr) != json::Result::SUCCESS)
+        return;
+    json::Value root = document.GetRoot();
+    if (registrationResult == Result::SUCCESS) {
+        std::string result = root.GetMember("result").GetStringValue("");
+        if (result == "key-sent")
+            registrationOutcome = RegistrationOutcome::KEY_SENT;
+        else if (result == "key-resent")
+            registrationOutcome = RegistrationOutcome::KEY_SENT_AGAIN;
+        else if (result == "requested")
+            registrationOutcome = RegistrationOutcome::WAITING_FOR_APPROVAL;
+    } else if (registrationResult == Result::THROTTLED && root.GetMember("error").GetStringValue("") == "wait") {
+        registrationOutcome = RegistrationOutcome::TOO_SOON;
+        registrationRetrySeconds = ReadRetrySeconds(root.GetMember("retry_after"));
+    }
+}
 
 // Overwrites memory that held a key, in a way the compiler does not drop.
 void Wipe(void *memory, size_t size)
@@ -200,6 +287,7 @@ Result SendSealed(Kind kind, const RegistrationService &service, std::span<char>
     running = made;
     registrationResult = Result::RUNNING;
     registrationStatus = 0;
+    ForgetOutcome();
     Log(LogLevel::STATES, "the %s started", DescribeKind(kind));
     made->worker = std::thread([made]() {
         made->exchanged = ExchangeWithHost(made->host.data(), made->port, std::as_bytes(std::span(made->request).first(made->requestBytes)),
@@ -286,6 +374,9 @@ void StepRegistration()
         FinishRegistration(Result::INVALID_REPLY, 0);
         return;
     }
+    // What a request for a registration's reply says beside its status is read when the title asks.
+    if (running->kind == Kind::REGISTRATION_REQUEST && (*status == 200 || *status == 429))
+        KeepBody(std::span(running->reply).first(running->replyBytes));
     FinishRegistration(ResultOfStatus(*status), *status);
 }
 
@@ -392,6 +483,7 @@ void CancelRegistrationRequest()
     running = nullptr;
     registrationResult = Result::CANCELLED;
     registrationStatus = 0;
+    ForgetOutcome();
     FreeCancelledRequests(false);
 }
 
@@ -403,6 +495,35 @@ Result GetRegistrationRequestResult()
 uint32_t GetRegistrationRequestStatus()
 {
     return registrationStatus;
+}
+
+const char *DescribeRegistrationOutcome(RegistrationOutcome outcome)
+{
+    switch (outcome) {
+    case RegistrationOutcome::UNKNOWN:
+        return "the service did not say";
+    case RegistrationOutcome::KEY_SENT:
+        return "a registration key was sent";
+    case RegistrationOutcome::KEY_SENT_AGAIN:
+        return "a new registration key was sent and the earlier one revoked";
+    case RegistrationOutcome::WAITING_FOR_APPROVAL:
+        return "the request waits for approval";
+    case RegistrationOutcome::TOO_SOON:
+        return "a registration key was sent moments ago";
+    }
+    return "unknown";
+}
+
+RegistrationOutcome GetRegistrationRequestOutcome()
+{
+    ReadKeptBody();
+    return registrationOutcome;
+}
+
+uint32_t GetRegistrationRetrySeconds()
+{
+    ReadKeptBody();
+    return registrationRetrySeconds;
 }
 
 }  // namespace xodk::live

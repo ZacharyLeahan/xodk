@@ -124,17 +124,40 @@ std::optional<uint32_t> ParseServiceNumber(std::string_view text)
     return static_cast<uint32_t>(*value);
 }
 
+// A failure code a service wrote in decimal: text that is decimal digits alone and whose value is a 32-bit failure
+// code, 0x80000000 to 0xFFFFFFFF (ten digits, 2147483648 to 4294967295); none for any other text.
+std::optional<uint32_t> ParseDecimalFailureCode(std::string_view text)
+{
+    constexpr uint64_t FIRST_FAILURE_CODE = 0x80000000;
+    std::optional<uint64_t> value = ParseNumber(text, 10);
+    if (!value.has_value() || *value < FIRST_FAILURE_CODE || *value > UINT32_MAX)
+        return std::nullopt;
+    return static_cast<uint32_t>(*value);
+}
+
 // The X-Err line as the service's own client library reads it: the value starts after the first space of the line
 // and the blanks that follow it, runs to the line's end, and is hexadecimal digits alone. A line without a space has
 // an empty value, which reads as 0 like a value of zeros. Each X-Err line replaces the one before it. Where the value
 // cannot be read, that library goes on with a number the service never sent; here the reply counts as a failure
 // with CODE_REPLY_NOT_UNDERSTOOD, so that a refusal a service spells in its own way never passes for success.
+//
+// One spelling of a service's own is read beside the library's: a failure code in decimal ("2148864009" for
+// 0x80151009). It is taken only when the hexadecimal reading cannot be a 32-bit failure code (it does not fit 32 bits,
+// or its top bit is clear) and the text is decimal digits alone whose value is one. A value that is a failure code in
+// hexadecimal keeps that meaning ("80151009"), and so does everything a decimal failure code cannot be: 0, a small
+// number, a success value, 17 digits.
 void TakeServiceCode(std::string_view line, ReplyHead *head)
 {
     size_t space = line.find(' ');
     std::string_view value = space == std::string_view::npos ? std::string_view() : SkipBlanks(line.substr(space));
+    std::optional<uint64_t> whole = value.empty() ? std::optional<uint64_t>(0) : ParseNumber(value, 16);
     std::optional<uint32_t> code = ParseServiceNumber(value);
+    bool isHexadecimalFailure = whole.has_value() && *whole <= UINT32_MAX && (*whole & 0x80000000) != 0;
+    std::optional<uint32_t> decimal = isHexadecimalFailure ? std::nullopt : ParseDecimalFailureCode(value);
     head->hasServiceCode = true;
+    head->isServiceCodeDecimal = decimal.has_value();
+    if (decimal.has_value())
+        code = decimal;
     head->isServiceCodeUnreadable = !code.has_value();
     head->serviceCode = code.value_or(CODE_REPLY_NOT_UNDERSTOOD);
 }

@@ -193,6 +193,62 @@ void MemoryNetwork::Deliver(uint16_t localPort, const logon::Endpoint &from, std
 
 // --- The Kerberos servers
 
+namespace {
+
+// One DER element: its tag, its length in the short or the one-byte long form, its content.
+Bytes MakeElement(uint8_t tag, const Bytes &content)
+{
+    Bytes element = {static_cast<std::byte>(tag)};
+    if (content.size() >= 0x80)
+        element.push_back(std::byte{0x81});
+    element.push_back(static_cast<std::byte>(content.size()));
+    element.insert(element.end(), content.begin(), content.end());
+    return element;
+}
+
+Bytes Join(std::initializer_list<Bytes> parts)
+{
+    Bytes joined;
+    for (const Bytes &part : parts)
+        joined.insert(joined.end(), part.begin(), part.end());
+    return joined;
+}
+
+Bytes MakeTextElement(std::string_view text)
+{
+    Bytes content;
+    for (char character : text)
+        content.push_back(static_cast<std::byte>(character));
+    return MakeElement(0x1B, content);
+}
+
+Bytes MakeIntegerElement(uint8_t value)
+{
+    return MakeElement(0x02, {static_cast<std::byte>(value)});
+}
+
+Bytes MakeNameElement(uint8_t nameType, std::initializer_list<std::string_view> components)
+{
+    Bytes names;
+    for (std::string_view component : components) {
+        Bytes element = MakeTextElement(component);
+        names.insert(names.end(), element.begin(), element.end());
+    }
+    return MakeElement(0x30, Join({MakeElement(0xA0, MakeIntegerElement(nameType)), MakeElement(0xA1, MakeElement(0x30, names))}));
+}
+
+// A KRB-ERROR without ctime, cusec and stime whose other fields are tagged one too low: [5] the code 24, [6] and [8]
+// a realm, [7] the client's name, [9] the service's; no text and no data.
+Bytes MakeShiftedError(std::string_view clientName)
+{
+    Bytes fields = Join({MakeElement(0xA0, MakeIntegerElement(5)), MakeElement(0xA1, MakeIntegerElement(30)), MakeElement(0xA5, MakeIntegerElement(24)),
+                         MakeElement(0xA6, MakeTextElement("passport.net")), MakeElement(0xA7, MakeNameElement(1, {clientName})),
+                         MakeElement(0xA8, MakeTextElement("passport.net")), MakeElement(0xA9, MakeNameElement(2, {"krbtgt", "XBOX.COM"}))});
+    return MakeElement(0x7E, MakeElement(0x30, fields));
+}
+
+}  // namespace
+
 KerberosServers::KerberosServers(MemoryNetwork *network, uint64_t *clock) : network(network), clock(clock) {}
 
 uint64_t KerberosServers::GetClock() const
@@ -310,6 +366,15 @@ void KerberosServers::Handle(const Datagram &datagram)
     bool answered = !silent;
     if (answered && silentRequests > 0) {
         silentRequests--;
+        answered = false;
+    }
+    if (answered && shiftedErrorCount > 0 && shiftedErrorForClient == record.clientName) {
+        shiftedErrorCount--;
+        network->Deliver(datagram.localPort, datagram.remote, MakeShiftedError(record.clientName));
+        answered = false;
+    }
+    if (answered && silentForClientCount > 0 && silentForClient == record.clientName) {
+        silentForClientCount--;
         answered = false;
     }
     bool errorApplies = errorCount > 0 && (errorFor == kerberos::MessageType::UNKNOWN || errorFor == request.type) &&

@@ -20,7 +20,8 @@ network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What wor
    meaning; it is also part of what a cached sign-in ticket is filed under ([Which service](#which-service-and-test-builds)).
 4. **Start from the closest sample:** `samples/live/live_sign_in` (sign-in, state, events), `samples/live/live_session`
    (host, search, measure, join, sockets), `samples/live/live_friends` (friends, invitations, a leaderboard). All three
-   sign in `stored[0]` without asking: a title adds the choice of the profile ([Signing in](#signing-in)).
+   sign in the most recently used profile of the service the console is set to, without asking: a title adds the
+   choice of the profile ([Signing in](#signing-in)).
 
 ```make
 XODK_TITLE_ID := AB-001

@@ -30,6 +30,7 @@
 #include "live_friends.hpp"
 #include "live_profiles.hpp"
 #include "live_services.hpp"
+#include "title_tree.hpp"
 #include "titles.hpp"
 
 namespace dash::screen {
@@ -141,9 +142,10 @@ struct TransferView {
 // from where it is kept.
 struct View {
     Tab tab = Tab::TITLES;
-    titles::TitleList titleList;        // the title folders' titles and subfolders, as far as they were read
-    std::set<std::string> openFolders;  // the TITLES tab's open folders (TitleNode keys)
-    uint32_t treeRevision = 0;          // counts the changes to titleList and openFolders: the tree is made again after one
+    titles::TitleList titleList;        // the title folders' entries and titles, as far as they were read
+    OpenFolders openFolders;            // the TITLES tab's open folders (TitleNode keys)
+    uint32_t treeRevision = 0;          // counts the changes to openFolders: the tree is made again after one, as after a
+                                        // change of the list's structure
     std::string selectedNode;           // the TITLES tab's selected node (its key), the first when none
     int deleteTitle = -1;               // the title (in titles) whose folder the delete box is about
     std::string deleteFolder;           // that folder's path: the question stays about it when the list is read again
@@ -153,6 +155,13 @@ struct View {
     live_profiles::Selection liveProfile;          // the profiles panel's highlight: a row of the list, or an action under it
     std::vector<live_profiles::Profile> profiles;  // the console's stored users, read as the tab opens and after a delete
     uint32_t profilesRevision = 0;                 // counts the readings of profiles: their rows' text is made again after one
+    live_profiles::ConsoleAccountLine consoleAccount;  // the console's machine account, read as the tab opens and after
+                                                       // what may change it (a sign-in, ADD, RECOVER, a service switch)
+    std::string accountBusyText;       // the work on the console's account that runs: the tab is veiled with it; empty for none
+    std::string notRegisteredLine;     // the active service refused the console when it was asked: the foot line, in place
+                                       // of the mismatch's, until a service is enabled or the stored account changes
+    live_profiles::ConfigStatus configStatus = live_profiles::ConfigStatus::UNKNOWN;  // whether it is the active
+                                                                                      // service's, judged then too
     size_t logScroll = 0;  // log lines scrolled back from the newest
     int extensionSelected = 0;  // the selected row of the EXTENSIONS tab (one past the list: its buttons)
     int extensionColumn = FIRST_COLUMN;  // ON or OFF on an extension's row, APPLY or RESET on the buttons
@@ -167,7 +176,7 @@ struct View {
     bool questionIsWarning = false; // the question is a warning: drawn as one, with questionAlert
     std::string questionDetail;     // lines under it in small text ("\n" between them), empty when none
     std::string questionAlert;      // a line under those in the dialog's colour, empty when none
-    bool questionKeepsCase = false; // questionDetail is drawn as written (an e-mail address), not in capitals
+    bool questionKeepsCase = false; // question and questionDetail are drawn as written (an e-mail address), not in capitals
     std::string questionAlternative;  // a third answer on X ("NO"): B's is then CANCEL; empty when there is none
     bool questionCancellable = false; // a wait that B cancels
     TextEntry entry;                // a text typed on the modal keyboard over the tab (a new profile's gamertag)
@@ -189,38 +198,39 @@ void Close();
 
 [[nodiscard]] bool IsOpen();
 
+// The width a notice over the tab (or, with the profile dialog open, over the screen) has for one line of its title,
+// and a text's width as that line measures it: in the theme's font at scale 1, which a title too long for the large
+// font goes down to before it takes more lines.
+[[nodiscard]] float GetNoticeTextWidth(const View &view);
+[[nodiscard]] float MeasureNoticeText(std::string_view text);
+
+// The side, in texels, the titles' pictures are scaled down to as they are read (titles::BeginList): the pixels a tree
+// row draws a picture over, or the next power of two above (32 at 720p, 16 at 480p), so that a picture is never
+// minified to less than half its texels.
+[[nodiscard]] uint32_t GetTitlePictureSide();
+
+// Makes the texture of title's picture, which a job read (canvas::CreateTexture on the scaled-down pixels), when a row
+// near the selected one still shows the title; a picture nobody waits for any more is dropped. At most
+// titles::MAX_TITLE_PICTURES textures are held, those of the rows around the selected one: the texture of a row that
+// moves out of that band is written over with the next picture that comes (canvas::UpdateTexture), so scrolling makes
+// no new textures. Call it before the frame is drawn, as the main loop's step of the list does. False only when the
+// picture was wanted and no texture could be made of it.
+[[nodiscard]] bool AddTitlePicture(const View &view, int title, const titles::TitlePicture &picture);
+
+// Destroys every picture's texture: the list was begun anew, and its titles' numbers mean other titles.
+void DropTitlePictures();
+
 // How many lines the ACTIVITY LOG tab shows, for scrolling by a page.
 [[nodiscard]] size_t GetLogLinesShown();
 
-// The TITLES tab's tree as it shows now: each title folder, under an open one its subfolders, its titles' folders and
-// its own XBEs, under an open subfolder the same again, under an open title's folder its XBEs.
-enum class TitleNodeKind : uint8_t {
-    TITLE_FOLDER,  // a title folder of xodk_dash.ini, "F:\Games"
-    SUBFOLDER,     // a folder in it with no XBE of its own, "F:\Games\Racing"
-    FOLDER,        // a title's folder, "F:\Games\Some Title"
-    XBE,           // an XBE in that, or directly in a title folder or a subfolder
-};
+// The TITLES tab's rows (title_tree.hpp) as the screen keeps them: made again when the tree changes (a folder opens,
+// names arrive), and row by row as details arrive. The main thread reads them for the pad, and never lists the rows
+// itself.
+[[nodiscard]] const std::vector<TitleNode> &GetTitleNodes(const View &view);
 
-struct TitleNode {
-    TitleNodeKind kind;
-    int depth;          // 0 for a title folder
-    std::string key;    // TitleNodeKey: the same node after the list is read again
-    std::string label;  // a title folder's path (titles::FormatTitleFolder), a folder's name, an XBE's file name
-    int title;          // the XBE (in View::titleList); for a title's folder its first XBE; -1 for the other folders
-    bool open;          // a folder showing what is in it
-    bool deploy;        // the deploy folder, or in it
-    bool deletable;     // B deletes its title's folder (titles::CheckDelete): a title's folder under the deploy folder, or an XBE in one
-    bool unavailable;   // a title folder that could not be listed: it does not open
-    int count;          // a title folder's titles, a folder's XBEs
-    std::string path;   // a folder's or an XBE's path as the console spells it
-    std::string location;  // the title folder it is under (its own path for a title folder)
-};
-
-[[nodiscard]] std::vector<TitleNode> ListTitleNodes(const View &view);
-
-// A TitleNode's key: a title folder's is its path in lower case; a node under one adds '>' and its path from there
-// ("e:\\games>racing\\kart"), so a folder under two title folders (E:\\ and E:\\Games) is two nodes.
-[[nodiscard]] std::string TitleNodeKey(const std::string &location, const std::string &path = {});
+// What the title list should read first for the rows around the selected one, and the pictures those rows wait for
+// (titles::ChooseJob).
+[[nodiscard]] const titles::Focus &GetTitleFocus(const View &view);
 
 // An address row's name ("DNS 1", "DEBUGGER ADDRESS"), as the keyboard's title while the row is typed; empty for the
 // other rows.
@@ -236,6 +246,10 @@ struct TitleNode {
 // Whether the XBOX LIVE tab can be used now, by the network's state as the console card shows it, and why not. Cheap:
 // asked every frame.
 [[nodiscard]] live_profiles::Availability GetLiveAvailability();
+
+// Whether the XBOX LIVE tab takes presses: not without a network, and not while the dash works on the console's
+// account (live_profiles::GetTabAvailability).
+[[nodiscard]] live_profiles::Availability GetLiveTabAvailability(const View &view);
 
 // The details dialog's lines for the service on row (live_services::DescribeDetails).
 [[nodiscard]] std::string DescribeLiveService(const AddressEditor &editor, int row);

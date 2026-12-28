@@ -296,9 +296,39 @@ inline constexpr const char *WRONG_PASSCODE = "WRONG PASS CODE";
 
 // Why a sign-in or a change failed, in a few words: the friends list's own cases ("UNKNOWN GAMERTAG", "FRIENDS LIST
 // FULL", "ALREADY IN FRIENDS LIST"), the sign-in's ("WRONG PASS CODE", "SIGNED IN ON ANOTHER CONSOLE"), the words
-// ADD and RECOVER use for what they share ("CONSOLE CLOCK WRONG", "CONSOLE NOT REGISTERED OR KEYS REFUSED", "SERVICE
+// ADD and RECOVER use for what they share ("CONSOLE CLOCK WRONG", "CONSOLE REGISTRATION FAILED", "SERVICE
 // NOT REACHABLE"), the service's code for a refusal ("SERVICE REFUSED (0x80151234)"), and for any other result Live's
 // own words (description, from live::DescribeResult) after "FAILED: ". Never empty.
 [[nodiscard]] std::string DescribeFailure(Change change, xodk::live::Result result, uint32_t serviceCode, std::string_view description);
+
+// What a sign-in that failed leaves to tell beside its result (live::Diagnostics), for the debug output: the screen
+// and the activity log show the reason alone. No key and no address is among it.
+struct SignInFacts {
+    uint32_t detailCode = 0;           // the cause as the service's own client library numbers it (0x801519xx), or 0
+    int32_t ticketServerError = 0;     // the Kerberos error that ended the sign-in, or 0
+    uint32_t ticketRequests = 0;       // datagrams sent to the ticket servers
+    uint32_t gatewayRequests = 0;      // datagrams sent to the gateway
+    uint32_t unheededErrors = 0;       // the ticket servers' errors that named no request and were not acted on
+    int32_t unheededErrorCode = 0;     // the Kerberos error code of the last of them
+    uint32_t unreadReplies = 0;        // the ticket servers' datagrams that could not be used and counted as no answer
+    uint8_t unreadReplyType = 0;       // the first byte of the last of them
+};
+
+// The facts as one line for the debug output, never drawn: "detail code 0x80151909, ticket server error 0, 7 ticket
+// and 0 gateway datagrams sent, 0 errors not acted on (last 0), 6 replies not understood (first byte 0x7E)".
+[[nodiscard]] std::string FormatSignInDetails(const SignInFacts &facts);
+
+// The reason of a sign-in that found no service although a ticket server answered, in a form the sign-in cannot
+// read: "SERVICE REPLY NOT UNDERSTOOD", in place of "SERVICE NOT REACHABLE". Empty for any other result, and when no
+// reply was counted as not understood.
+[[nodiscard]] std::string DescribeUnreadReplies(xodk::live::Result result, uint32_t unreadReplies);
+
+// The reason of a sign-in that failed for its machine account on a console whose stored machine account is another
+// service's: "CONSOLE SET UP FOR INSIGNIA.LIVE", with that account's domain. It is what a console without credentials
+// of its own reads, and a refused console whose service has no name to say (live_profiles::DescribeNotRegistered
+// names the service that refused where it has one). Empty when the result is not the machine
+// account's (CONSOLE_NOT_REGISTERED, NO_CONSOLE_CREDENTIALS), when either domain is not known, and when the two are
+// the same without regard to case.
+[[nodiscard]] std::string DescribeOtherService(xodk::live::Result result, std::string_view machineDomain, std::string_view profileDomain);
 
 }  // namespace dash::live_friends

@@ -32,17 +32,25 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
   XODK release it comes with, is at the bottom right.
 - **Tabs** (right; LIVE and LOG are the short names at 480p):
   - **TITLES:** a tree, as VS Code's XODK view shows it: each title folder (`xodk_dash.ini`) by its path, the deploy
-    folder's with (DEPLOY TARGET) in yellow and open at start; in an open one its subfolders, then its titles' folders,
-    then the XBEs directly in it, each A to Z (a development build's with its size and deploy time); in an open folder
-    its XBEs, each with the title's name in brackets when the XBE names one. A title folder that cannot be listed (no
+    folder's with (DEPLOY TARGET) in yellow and open at start; in an open one its folders, titles' and plain ones
+    together A to Z, then the XBEs directly in it A to Z (a development build's with its size and deploy time); in an
+    open folder its XBEs, each with the title's name in brackets when the XBE names one and its title image in place of
+    the file icon when it carries one. A title's folder shows the picture of its `default.xbe`, else of its only XBE,
+    in place of the folder icon. The list fills in while the dash stays in use: a folder's names are rows at once, and
+    a worker thread reads each row's details (whether a folder is a title, its XBEs, size, date and picture), the rows
+    on screen first, so a folder of hundreds of titles opens without a wait. A folder not read yet shows as a plain
+    folder, a title folder that is still read says LOADING... at its right, and a folder opened before it was read has
+    a LOADING... row under it until it is. Pictures are kept for the rows around the selected one (64 at the most).
+    A title folder that cannot be listed (no
     such drive, no such folder) is grey with (UNAVAILABLE) after its path and does not open; it is listed as any other
     once it is there. Up and down move; right opens a folder (or goes into an open one), left closes it (or goes up to the
     folder it is in); A opens or closes a folder, and on an XBE asks (LAUNCH NAME?), then starts it. B on a
     development build's folder, or on an XBE in it, deletes the folder after a red box asks (DELETE FOLDER?, its size
     and path; A yes, B no), and the log says so. B deletes nothing else: only a title's own folder under the deploy
     folder, never an XBE directly in a title folder, a title in another title folder, a title folder, a drive's top
-    folder or the dash's own folder (the legend shows DELETE only where B deletes). The list is read again a moment
-    after a client stops changing files.
+    folder or the dash's own folder (the legend shows DELETE only where B deletes). A moment after a client stops
+    changing files, what it changed is read again, and nothing else: the title it uploaded or deleted, by the paths the
+    FTP server was given.
   - **XBOX LIVE:** two panels side by side: the services left, the highlighted service's profiles right. The tab opens
     with the focus on the services, on the active one. Right goes to the profiles, left comes back; the legend follows
     the panel with the focus. While the dash's network is not up, both panels are greyed out, take no press and say
@@ -66,12 +74,13 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     - **REGISTERED GAMERTAGS** (right): the users stored on the console's hard disk that are the highlighted service's, by
       the domain in each profile: a service with a domain in `xodk_dash.ini` lists the profiles holding it, Default
       those of the original Xbox Live (`xbox.com`), and a service without a domain the rest, each with its domain in
-      brackets (`TheAngel (insignia.live)`). A row has the gamertag and PASS CODE SET or NO PASS CODE; NO PROFILES when
+      brackets (`TestPilot (insignia.live)`). A row has the gamertag and PASS CODE SET or NO PASS CODE; NO PROFILES when
       there are none. A on a row opens the profile dialog. Down past the list are two actions, ADD and RECOVER, which
       work only while the highlighted service is the active one (else ENABLE NAME TO ADD or TO RECOVER over the
-      buttons, by the button highlighted). They are for the service whose domain is `team-assembly.com` alone: for
-      another service they are dim and say USE NAME TO ADD or USE NAME TO RECOVER (that service's own dashboard or
-      site does it), and for Default they are dim without a line.
+      buttons, by the button highlighted). ADD is for the service whose domain is `team-assembly.com` alone; RECOVER
+      is for every service that has a domain in `xodk_dash.ini`. A button its service has not (ADD elsewhere; RECOVER
+      for Default and a service listed without a domain) is dim and says NOT CURRENTLY SUPPORTED over the buttons, in
+      the warning colour, while it has the focus.
     - **The profile dialog** covers the screen, headed GAMERTAG: NAME; B closes it. The D-pad moves between its
       two panes and along the friends, A presses what is highlighted.
       - **PROFILE** (left): gamertag, user ID, domain, the service of that domain when the table has one, realm, pass
@@ -96,9 +105,13 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     - **ADD** makes a profile at the active service, whose operator approves each account, and which takes a console
       only with a key. It asks DO YOU HAVE A REGISTRATION KEY? (A yes, X no, B leaves). No: one page, REQUEST
       REGISTRATION, with the E-MAIL address typed twice and a REQUEST button; the service answers REQUEST SENT, the
-      key is e-mailed when the operator approves, and ADD is used again with it. Yes: one page, CREATE PROFILE, with
-      the GAMERTAG and the REGISTRATION KEY (12 characters; the keyboard writes its dashes) and a CREATE button: the
-      console is registered at the service with the key (REGISTERING CONSOLE...), then the profile is created, stored
+      key is e-mailed when the operator approves (KEY WILL BE E-MAILED AFTER APPROVAL), and ADD is used again with
+      it. A service that says what it did is told in its words: REGISTRATION KEY SENT TO and the address (cut with
+      ".." to the notice's line), NEW KEY SENT AND OLD KEY REVOKED for an address it knows, or REQUEST TOO SOON -
+      WAIT 42S for a request moments after the one before. Yes: one page, CREATE PROFILE, with
+      the GAMERTAG and the REGISTRATION KEY (16 digits in a card number's form; the keyboard writes its dashes, and
+      the key is sent as its digits alone) and a CREATE button: the console is registered at the service with the key
+      (REGISTERING CONSOLE...), then the profile is created, stored
       on the console, listed and highlighted. On a page, up and down move between the rows and the button, A on a row
       types it on the keyboard, B leaves; the button is grey until the texts pass their checks. The line under the
       rows says what a highlighted empty field looks like (NAME@DOMAIN; 12 CHARACTERS, AS E-MAILED), else why the
@@ -110,16 +123,51 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     - **RECOVER** brings a profile of the active service onto this console, on the same pages. It asks DO YOU HAVE A
       RECOVERY KEY? No: SEND RECOVERY KEY, with the GAMERTAG (the one typed last to start with) and a SEND KEY
       button; the notice reads RECOVERY KEY SENT TO NAME EMAIL whatever the service knows (it never says whether the
-      name exists), and the next page follows. Yes: RECOVER PROFILE, with the GAMERTAG and the RECOVERY KEY (10
-      digits, valid 15 minutes) and a RECOVER button: the console is registered with them at once, then the profile is
+      name exists), and the next page follows. Yes: RECOVER PROFILE, with the GAMERTAG and the RECOVERY KEY (16
+      digits in a card number's form, valid 15 minutes) and a RECOVER button: the console is registered with them at once, then the profile is
       recovered, stored on the console (in its slot when the console holds that user already), listed and highlighted.
-      A wrong key goes back to that page; an expired one to the page that sends a new one.
+      A wrong key goes back to that page; an expired one to the page that sends a new one. Every other service with
+      a domain has the same RECOVER PROFILE page alone, without the question: the RECOVERY KEY is the one that
+      service gives its users. The keyboard writes the key's dashes, and the key is sent as its digits alone. The console signs in by itself, with the machine account its store holds, and asks the service for the
+      profile. A failure reads in one line: WRONG RECOVERY KEY, UNKNOWN GAMERTAG, RECOVER NOT OFFERED BY NAME for a
+      service without the request, the service's code for any other refusal, or the words a profile's sign-in uses.
     - The requests for a registration and for a recovery key, and the console's registration, go to the service's
       sealed registration interface ([`docs/live.md`](../../docs/live.md)): the host is the first DNS server of the
       service's `live_service` line, and its port, paths and public key are built into the dash for the service's
       domain (`live_registration.cpp`).
 
-    At the tab's foot, under both panels, in the warning colour: XBOX LIVE REVIVAL SERVICES REQUIRES DNS REROUTING.
+    Under the list of services, in the same panel, CONSOLE ACCOUNT: the machine account the console stores, as its
+    service sees it (`SN.987654321098@XB.LIVE`), NONE when it stores none, NOT READABLE when the disk cannot be read.
+    A console holds one, the one written last. Enabling a service, and the dash's start, put the account Live keeps
+    for the active service's domain back into the console's store, so that the title started next presents it; when
+    none is kept (no sign-in succeeded at that service from this console yet) the dash asks the service for the
+    console's account, once, when the network is up (within 30 seconds of the switch, 60 of the dash's start).
+    Meanwhile the tab's panels are greyed out as they are without a network, with SETTING UP CONSOLE ACCOUNT... across
+    them, and take no press; the other tabs stay in use and the work goes on behind them. It ends within two minutes
+    at most, and starting a title, applying network settings, a launch from the PC and the EXIT tab's actions end it
+    first. The ACTIVITY LOG says how it went; the foot line has the result alone.
+
+    Enabling XB LIVE (`xb.live`) or Insignia (`insignia.live`) on a console that service does not know registers the
+    console there: when the service has refused the console, the dash asks the service's web interface over HTTPS,
+    with REGISTERING CONSOLE WITH and the service's name across the panels, and then asks for the console's account
+    again. XB LIVE is sent the console's serial number, its network card's address, its online key as the EEPROM holds
+    it and its hard-disk key, with the gamertags of that service's profiles on the console; Insignia the serial
+    number, the hard-disk key and the online key. The server's certificate must verify against the certificate
+    authorities in `ca_bundle.pem` beside the dash's XBE (the dash's build puts the file there): without the file, or
+    with a certificate that does not verify, nothing is sent. The keys are never logged or shown. RECOVER at a service other than the one with `team-assembly.com` needs the console's account
+    to be that service's: until then it is dim and says CONSOLE NOT REGISTERED WITH and the service's name while it
+    has the focus (SETTING UP CONSOLE ACCOUNT while the service is asked). The service with `team-assembly.com`
+    registers a console inside its ADD and RECOVER, so its two buttons do not go by the account.
+
+    At the tab's foot, under both panels, whether the console's account is the active service's (their domains
+    compared without regard to case): XBOX LIVE SERVICE CONFIG OK in green, or CONSOLE ACCOUNT DOES NOT MATCH SERVICE
+    in red, which says that a title started now will not sign in; once the service was asked for the console's
+    account and refused the console or does not know it, the red line reads CONSOLE NOT REGISTERED WITH and the
+    service's name instead, until a service is enabled or the stored account changes (a failed gamertag sign-in, ADD
+    and RECOVER give the same words as their reason). Default (whatever the network's own DNS servers
+    lead to) and a service listed without a domain have nothing to compare with: the dash leaves the console's account
+    as it is and the line reads CONSOLE ACCOUNT NOT VALIDATED in red. No line when no service is active, no account is
+    stored or read, or the panels are greyed out.
   - **IP ADDRESS:** FTP SERVER: DHCP or STATIC (left and right highlight one, A picks it), and for STATIC the address,
     subnet mask, gateway and two DNS servers. A opens an address on the IPv4 keypad, centred on the screen with the
     row's name and the address as typed over its keys (the keypad writes the dot after three digits, and its dot ends
@@ -228,7 +276,7 @@ from the PC one to one, so an FTP client on the PC in passive mode (a file manag
 |---|---|
 | `SITE LAUNCH PATH` | starts an XBE, or a folder's `default.xbe`; the reply (`200 Launching PATH`) comes first |
 | `SITE INFO` | `200 ` and the facts below |
-| `SITE TITLES` | the title folders and their titles, one per line between `200-Titles` and `200 End`, fields separated by tabs: `folder PATH deploy\|other available\|unavailable`, then `title FOLDER XBE NAME` for each XBE (an XBE directly in a title folder has that folder as its own) |
+| `SITE TITLES` | the title folders and their titles, one per line between `200-Titles` and `200 End`, fields separated by tabs: `scan loading\|complete READ ENTRIES` (whether the dash still reads its title folders, and how many of their entries it has read), `folder PATH deploy\|other available\|unavailable`, then `title FOLDER XBE NAME` for each XBE read so far (an XBE directly in a title folder has that folder as its own). A client skips the lines it does not know |
 | `SITE EXTENSIONS` | OXOS's kernel extensions, one per line between `200-Extensions (reported\|files)` and `200 End`, fields separated by tabs: `NAME FILE STATE NEXT VERSION STATUS`. STATE is this start's (`installed,listed,enabled,loaded` or `failed:REASON`), NEXT is `on` or `off` as `oxos_extensions.ini` says now (the next start's) |
 | `SITE EXTENSION NAME ON\|OFF` | turns an installed extension (`oxos_gdb`, the debugger) on or off in `oxos_extensions.ini`, as the EXTENSIONS tab's APPLY does, every other line kept; it takes effect at the next start (`SITE REBOOT`) |
 | `SITE DEPLOY-FOLDER PATH` | makes the title folder PATH the deploy folder, in `xodk_dash.ini` and at once |

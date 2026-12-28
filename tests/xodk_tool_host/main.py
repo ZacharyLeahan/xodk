@@ -2407,5 +2407,50 @@ check(listed[1] == {"folder": "C:", "deploy": False, "available": True, "titles"
 check(listed[2]["available"] is False and listed[3]["available"] is True,
       f"console titles: a title folder the dash cannot list is unavailable; a dash that does not say lists it ({listed[2:]})")
 
+# The dash reads its title folders a piece at a time: its "scan" line says whether the list is complete, a dash from
+# before sends none and is complete, and a tool from before skips the line as it skips any it does not know.
+folders, scan = xodk.read_console_titles(TitlesAnswer([
+    ("scan", "loading", "120", "850"), ("folder", "E:\\XODK-DEV", "deploy", "available"),
+    ("title", "E:\\XODK-DEV", "E:\\XODK-DEV\\demo\\default.xbe", "Demo")]))
+check(scan == {"complete": False, "read": 120, "entries": 850} and len(folders) == 1 and len(folders[0]["titles"]) == 1,
+      f"console titles: a list the dash still reads is incomplete, with what was read so far ({scan}, {folders})")
+folders, scan = xodk.read_console_titles(TitlesAnswer([("scan", "complete", "850", "850"), ("folder", "E:\\XODK-DEV", "deploy", "available")]))
+check(scan == {"complete": True, "read": 850, "entries": 850}, f"console titles: a list the dash has read whole is complete ({scan})")
+folders, scan = xodk.read_console_titles(TitlesAnswer([("folder", "E:\\XODK-DEV", "deploy", "available")]))
+check(scan["complete"] is True and len(folders) == 1, f"console titles: a dash from before says nothing of it and is complete ({scan})")
+folders, scan = xodk.read_console_titles(TitlesAnswer([("scan", "loading"), ("later", "a", "line", "of", "a", "newer", "dash")]))
+check(scan["complete"] is False and scan["entries"] == 0 and folders == [], f"console titles: a line the tool does not know is skipped ({scan})")
+
+
+# Waiting for the whole list: asked again until it is complete, and no longer than the time given.
+class FillingAnswer:
+    """A dash whose list is complete at the third answer."""
+
+    def __init__(self):
+        self.asked = 0
+
+    def sendcmd(self, command):
+        self.asked += 1
+        state = "complete" if self.asked >= 3 else "loading"
+        return "\r\n".join(["200-Titles", f" scan\t{state}\t{self.asked}\t3", " folder\tE:\\XODK-DEV\tdeploy\tavailable", "200 End"])
+
+
+filling = FillingAnswer()
+folders, scan = xodk.wait_for_console_titles(filling, 5, pause=0.01)
+check(scan["complete"] and filling.asked == 3, f"console titles: waiting asks again until the list is complete ({filling.asked} answers)")
+filling = FillingAnswer()
+folders, scan = xodk.wait_for_console_titles(filling, 0)
+check(not scan["complete"] and filling.asked == 1, f"console titles: without a wait the dash is asked once ({filling.asked} answers)")
+
+
+class NeverComplete:
+    def sendcmd(self, command):
+        return "\r\n".join(["200-Titles", " scan\tloading\t1\t850", "200 End"])
+
+
+started = time.monotonic()
+folders, scan = xodk.wait_for_console_titles(NeverComplete(), 0.2, pause=0.05)
+check(not scan["complete"] and time.monotonic() - started < 2, "console titles: a wait ends at its limit with the list as it is")
+
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

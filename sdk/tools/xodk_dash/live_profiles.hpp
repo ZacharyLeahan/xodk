@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <xodk/live/live.hpp>
 #include "live_services.hpp"
 
 namespace dash::live_profiles {
@@ -106,22 +107,39 @@ inline constexpr int ACTION_COUNT = 2;
 // working. Another service's profiles are made and recovered with that service's own dashboard or site.
 inline constexpr std::string_view ADD_SERVICE_DOMAIN = "team-assembly.com";
 
+// The reason of a button the highlighted service has not (ADD at any service but that one; RECOVER at Default and at
+// a service listed without a domain): it is dim, and says so while it has the focus.
+inline constexpr const char *NOT_SUPPORTED = "NOT CURRENTLY SUPPORTED";
+
 [[nodiscard]] const char *GetActionLabel(Action action);
 
 // Whether an action can be pressed, and the line shown over the buttons when it cannot.
 struct ActionState {
     bool enabled;
     std::string hint;  // why not, in capitals; empty while enabled, and for an action that gives no reason
+    bool unsupported = false;  // the highlighted service has no such action: the hint is NOT_SUPPORTED, in the warning colour
+    bool accountBlocked = false;  // the console's account is not this service's, or is being set up: the hint says so,
+                                  // in the warning colour too
+};
+
+// What the console's account is to the active service, for RECOVER at a service other than the one ADD works at:
+// that service takes the request from a console it knows alone.
+struct AccountState {
+    bool matches = true;  // the stored account's domain is the active service's
 };
 
 // The actions act for the highlighted service (highlighted: its row in services), and only while it is the active
 // one, the service the console's network uses (active: the saved service's row, -1 when the saved DNS servers are no
-// service's). A reason names the one action it is for. The reasons, the first that holds: ADD and RECOVER need the
-// highlighted service to be the one whose domain is ADD_SERVICE_DOMAIN ("USE NAME TO ADD", "USE NAME TO RECOVER" with
-// another service's name; no line for Default, the original service, which is gone); all three need an active
-// service ("NO ACTIVE SERVICE") and the highlighted one to be it ("ENABLE NAME TO ADD", "... TO RECOVER", "... TO
-// DELETE").
-[[nodiscard]] ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active);
+// service's). A reason names the one action it is for. ADD needs the highlighted service to be the one whose domain
+// is ADD_SERVICE_DOMAIN, and RECOVER one that has a domain in the table: for any other (for RECOVER, Default and a
+// service listed without a domain) the action is unsupported ("NOT CURRENTLY SUPPORTED"). Then, the first that holds:
+// all three need an active service ("NO ACTIVE SERVICE") and the highlighted one to be it ("ENABLE NAME TO ADD",
+// "... TO RECOVER", "... TO DELETE"). RECOVER at an active service other than the one ADD works at also needs the
+// console's account to be that service's: while it is another's, none or unread, the reason is "CONSOLE NOT
+// REGISTERED WITH NAME" (while the service is asked for the account the tab takes no press at all). The service ADD works at registers a
+// console inside its ADD and RECOVER: its two buttons do not go by the account.
+[[nodiscard]] ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active,
+                                         const AccountState &account = {});
 
 // The question before a service is enabled (made the console's active one), and the line under it.
 [[nodiscard]] std::string FormatEnableQuestion(std::string_view serviceName);
@@ -162,8 +180,8 @@ enum class Direction : uint8_t {
 // --- What the panel says
 
 // A profile's row where domains are shown (ShowsDomains): the gamertag and, in brackets after it, the domain, both as
-// stored: "TheAngel (insignia.live)"; the gamertag alone for a profile without a domain. Where that is wider than width, the bracket part is shortened
-// ("TheAngel (insig..)"), never the gamertag: when not even "(..)" fits, the gamertag stands alone. measure gives a
+// stored: "TestPilot (insignia.live)"; the gamertag alone for a profile without a domain. Where that is wider than width, the bracket part is shortened
+// ("TestPilot (insig..)"), never the gamertag: when not even "(..)" fits, the gamertag stands alone. measure gives a
 // text's width in the units of width.
 [[nodiscard]] std::string FormatProfileRow(std::string_view gamertag, std::string_view domain, float width,
                                            float (*measure)(std::string_view text));
@@ -192,5 +210,114 @@ struct Fact {
 // The delete question's lines: the title "DELETE GAMERTAG?" and what is said under it.
 [[nodiscard]] std::string FormatDeleteQuestion(std::string_view gamertag);
 inline constexpr const char *DELETE_DETAIL = "REMOVES THE PROFILE FROM THIS CONSOLE.";
+
+// --- The console's account
+
+// The services panel's second section, under the list of services: its heading, and what its line says without an
+// account.
+inline constexpr const char *CONSOLE_ACCOUNT_HEADING = "CONSOLE ACCOUNT";
+inline constexpr const char *NO_CONSOLE_ACCOUNT = "NONE";
+inline constexpr const char *CONSOLE_ACCOUNT_NOT_READABLE = "NOT READABLE";
+
+// The section's line: the console's machine account as its service sees it.
+struct ConsoleAccountLine {
+    std::string text;        // "SN.987654321098@XB.LIVE", or NO_CONSOLE_ACCOUNT, or CONSOLE_ACCOUNT_NOT_READABLE
+    bool isAccount = false;  // the text is an account's, which is shown as it is; else words, which are translated
+    std::string domain;      // the account's domain as stored; empty without an account
+};
+
+// The domain the machine accounts of a service carry, as far as the dash knows it: a listed service's is its line's
+// domain. Empty for a service listed without one and for Default, whose service is whatever the network's own DNS
+// servers lead to: the dash has nothing to compare the console's account with, and leaves the account alone.
+[[nodiscard]] std::string GetAccountDomain(const live_services::Service &service);
+
+// Whether the console's account is the active service's: what the line at the tab's foot says, so that the person
+// sees before starting a title whether it will sign in.
+enum class ConfigStatus : uint8_t {
+    UNKNOWN,        // nothing to say: no service is active, or no account is stored or read
+    OK,             // the stored account's domain is the active service's, without regard to case
+    MISMATCH,       // an account is stored whose domain is another
+    NOT_VALIDATED,  // an account is stored, and the active service (Default, or one listed without a domain) has no
+                    // domain to compare it with
+};
+
+inline constexpr const char *CONFIG_OK = "XBOX LIVE SERVICE CONFIG OK";
+inline constexpr const char *CONFIG_MISMATCH = "CONSOLE ACCOUNT DOES NOT MATCH SERVICE";
+inline constexpr const char *CONFIG_NOT_VALIDATED = "CONSOLE ACCOUNT NOT VALIDATED";
+
+// hasActiveService says whether a row of the services is active; accountDomain is the stored account's (empty
+// without one), activeDomain the active service's (GetAccountDomain).
+[[nodiscard]] ConfigStatus JudgeConfig(bool hasActiveService, std::string_view accountDomain, std::string_view activeDomain);
+
+// --- Setting the console's account up for the active service
+
+// What the tab's panels say, veiled as they are without a network, while the dash asks the active service for the
+// console's account.
+inline constexpr const char *SETTING_UP_TEXT = "SETTING UP CONSOLE ACCOUNT...";
+
+// The tab's panels: veiled without a network, with the network's reason; else veiled while the dash works on the
+// console's account, with busyText, the work under way (SETTING_UP_TEXT, or a registration's text); else in use. The
+// network's reason comes first. busyText is null or empty for no work, and stays valid while the result is used.
+[[nodiscard]] Availability GetTabAvailability(const Availability &network, const char *busyText);
+
+// How long the dash waits for the network to come up before it asks: after a service is enabled, whose network
+// restarts, and after the dash starts. When the network is not up by then, nothing is asked.
+inline constexpr uint64_t ACCOUNT_SETUP_WAIT_AFTER_ENABLE_MS = 30000;
+inline constexpr uint64_t ACCOUNT_SETUP_WAIT_AFTER_START_MS = 60000;
+// The most the whole work takes from its first request on, a registration and the requests after it included: past
+// it the work is ended, and the tab is in use again.
+inline constexpr uint64_t ACCOUNT_SETUP_LIMIT_MS = 120000;
+
+// Whether the dash asks the active service for the console's account, once as a service is enabled and once as the
+// dash starts: the service has a domain (activeDomain; Default and a service listed without one have none), the
+// console's store was read (storeRead), and the stored account's domain (accountDomain; empty for none stored) is
+// not the service's.
+[[nodiscard]] bool NeedsAccountSetup(bool storeRead, std::string_view accountDomain, std::string_view activeDomain);
+
+// What can happen on the dash while the work runs or waits for the network. The tab itself takes no press meanwhile.
+enum class Activity : uint8_t {
+    CHANGE_TAB,        // LT and RT: the work goes on behind another tab
+    START_TITLE,
+    CHANGE_NETWORK,    // the IP ADDRESS tab's settings are applied: the network restarts
+    REMOTE_LAUNCH,     // a launch the PC asks for
+    EXIT_DASH,         // the EXIT tab's actions
+    NETWORK_DOWN,      // the cable is out or the network stopped
+};
+
+// Whether an activity ends the work first: everything but a change of tab.
+[[nodiscard]] bool CancelsAccountSetup(Activity activity);
+
+// The activity log's line for the request's end, with the service's name as the tab shows it: "console account set
+// for XB LIVE" (SUCCESS), "XB LIVE gave this console no account" (CONSOLE_NOT_REGISTERED, NO_CONSOLE_CREDENTIALS),
+// "XB LIVE not reachable" (SERVICE_UNREACHABLE, NO_NETWORK, CONNECTION_LOST: a service that sent nothing), "console account setup for XB LIVE
+// cancelled", "console account setup for XB LIVE not finished in time" (TIMED_OUT), and for any other result
+// "console account not set for XB LIVE: " with Live's words.
+[[nodiscard]] std::string DescribeAccountSetup(xodk::live::Result result, std::string_view serviceName, std::string_view description);
+
+// What the tab's foot and a failure's reason say once a service has refused the console or does not know it (Live's
+// CONSOLE_NOT_REGISTERED): "CONSOLE NOT REGISTERED WITH XB LIVE", with the service's name as the tab shows it, in
+// capitals. Empty for any other result, and without a name.
+[[nodiscard]] std::string DescribeNotRegistered(xodk::live::Result result, std::string_view serviceName);
+
+// The line for a status: CONFIG_OK, CONFIG_MISMATCH, CONFIG_NOT_VALIDATED, or nullptr for UNKNOWN, which shows no line.
+[[nodiscard]] const char *GetConfigLine(ConfigStatus status);
+
+// What enabling a service does to the console's account, by what live::UseConsoleAccount answered, for the log:
+// "console account set for xb.live", "no console account kept for xb.live", "console account not set for xb.live:
+// REASON" with Live's words.
+[[nodiscard]] std::string DescribeAccountSwitch(xodk::live::Result used, std::string_view domain, std::string_view description);
+
+// The line for what live::GetConsoleAccount read: the name, "@" and the domain in capitals (the name alone for an
+// account without a domain) for SUCCESS, NONE for NO_ACCOUNT, NOT READABLE for any other result.
+[[nodiscard]] ConsoleAccountLine FormatConsoleAccount(xodk::live::Result read, std::string_view name, std::string_view domain);
+
+// The height the section takes under the list of services: the gap over it, its heading's row, a gap, its line and
+// the room under the line.
+[[nodiscard]] float GetConsoleAccountHeight(float headingHeight, float textHeight);
+
+// The height of the list of services: its rows', or what the panel has left for them between the list's top and the
+// panel's foot once the lines under the list (linesHeight) and the console's account have their room, when the rows
+// need more. The list then scrolls and the section under it stays in view. Never below one row.
+[[nodiscard]] float GetServiceListHeight(int rows, float rowHeight, float available, float linesHeight, float accountHeight);
 
 }  // namespace dash::live_profiles

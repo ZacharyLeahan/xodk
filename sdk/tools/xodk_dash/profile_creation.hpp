@@ -66,14 +66,16 @@ inline constexpr const char *KEY_QUESTION = "DO YOU HAVE A REGISTRATION KEY?";
 
 inline constexpr size_t MOST_GAMERTAG_CHARACTERS = 15;
 inline constexpr size_t MOST_EMAIL_BYTES = 128;
-inline constexpr size_t KEY_CHARACTERS = 12;         // of a registration key, without its dashes
-inline constexpr size_t MOST_KEY_TYPED = 14;         // with the two dashes it is mailed with: XXXX-XXXX-XXXX
-inline constexpr size_t RECOVERY_KEY_DIGITS = 10;    // of RECOVER's key (profile_recovery.hpp)
-// The keyboard's input pattern for a key (ui.hpp, "Input patterns"): it writes the dashes.
-inline constexpr const char *KEY_PATTERN = "____-____-____";
+// A key, ADD's registration key and RECOVER's recovery key alike, has a card number's form: 16 digits in four groups.
+// KEY_PATTERN is the keyboard's input pattern for it (ui.hpp, "Input patterns"), on the number layout: the keyboard
+// writes the dashes. KEY_LENGTH is the most characters the field takes, the pattern's length.
+inline constexpr size_t KEY_DIGITS = 16;
+inline constexpr size_t KEY_LENGTH = 19;
+inline constexpr const char *KEY_PATTERN = "____-____-____-____";
 
-// The key as it is sent: as typed (with the dashes the keyboard writes), without spaces.
-[[nodiscard]] std::string FormatKey(std::string_view text);
+// The key as a request carries it, from the field's text: its digits alone, without the dashes the keyboard wrote and
+// without spaces; with withDashes, its four groups with dashes between them.
+[[nodiscard]] std::string FormatKey(std::string_view text, bool withDashes = false);
 
 // The pages' titles and buttons.
 inline constexpr const char *CREATE_TITLE = "CREATE PROFILE";
@@ -88,9 +90,8 @@ enum class FieldKind : uint8_t {
     EMAIL,               // printable ASCII without spaces, at most 128 bytes, one @ with a name before it and a dot
                          // after it that neither follows the @ directly nor ends the text
     EMAIL_CONFIRMATION,  // the EMAIL row's address again, the case of letters ignored
-    REGISTRATION_KEY,    // without its dashes and spaces, 12 characters of the digits 2 to 9 and the letters without
-                         // I, L and O, in either case
-    RECOVERY_KEY,        // ten digits
+    REGISTRATION_KEY,    // a key (KEY_DIGITS digits, its dashes aside), told as the registration key when it is missing
+    RECOVERY_KEY,        // the same key, told as the recovery key
 };
 
 // What a field looks like, for the line under the rows while the field is empty and highlighted: "NAME@DOMAIN".
@@ -156,6 +157,8 @@ inline constexpr uint32_t CODE_RECOVERY_NUMBER_WRONG = 0x80151009;
 // How a request ended, as the screen tells it apart.
 enum class Outcome : uint8_t {
     SENT,                    // the service took a request for a registration or for a recovery key
+    KEY_SENT,                // a request for a registration: the service says the key is on its way
+    KEY_SENT_AGAIN,          // and that it is a new key for an address it knows, the key sent before revoked
     REGISTERED,              // the service holds the console's keys: the flow goes on, and nothing is shown
     CREATED,
     RECOVERED,
@@ -163,6 +166,7 @@ enum class Outcome : uint8_t {
     KEY_REFUSED,             // the service does not take the registration key or the recovery key
     CONSOLE_KEYS_REFUSED,    // the service knows this console's serial number with other keys
     THROTTLED,               // too many requests
+    TOO_SOON,                // a request for a registration moments after the one before: the service names the wait
     FIELD_REFUSED,           // the service found the address, the gamertag or another field malformed
     CONSOLE_NOT_REGISTERED,  // the service does not know this console or refused its keys
     CLOCK_SKEW,              // the service refuses the console's date and time, and the SDK could not set the clock from it
@@ -180,16 +184,37 @@ enum class Outcome : uint8_t {
 };
 
 // How a request's start or end reads on the screen, for every result Live has: its success is the request's own, the
-// ends with a text of their own are named, and any other is FAILED.
-[[nodiscard]] Outcome FindOutcome(Request request, xodk::live::Result result);
+// ends with a text of their own are named, and any other is FAILED. A request for a registration also reads by what
+// the service said of it (live::GetRegistrationRequestOutcome): a key that was sent, sent again, or a request that
+// came too soon; a service that says nothing, or that it waits for its operator's approval, reads SENT as before.
+[[nodiscard]] Outcome FindOutcome(Request request, xodk::live::Result result,
+                                  xodk::live::RegistrationOutcome said = xodk::live::RegistrationOutcome::UNKNOWN);
 
-// What a request's end leaves to tell beside its outcome. No key and no address is among it.
+// The fixed words of a request for a registration's ending, as the keys the screen's translator is asked
+// (ui::Translate); "%s" is where the address or the seconds go.
+inline constexpr const char *KEY_SENT_PATTERN = "REGISTRATION KEY SENT TO %s";
+inline constexpr const char *KEY_SENT_AGAIN_TEXT = "NEW KEY SENT AND OLD KEY REVOKED";
+inline constexpr const char *KEY_AFTER_APPROVAL_TEXT = "KEY WILL BE E-MAILED AFTER APPROVAL";
+inline constexpr const char *COME_BACK_TEXT = "COME BACK HERE WITH THE KEY";
+inline constexpr const char *TOO_SOON_PATTERN = "REQUEST TOO SOON - WAIT %sS";
+inline constexpr const char *TOO_SOON_TEXT = "REQUEST TOO SOON";
+
+// The translation of one of those words, or the word itself.
+using Translate = std::string_view (*)(std::string_view english);
+
+// What a request's end leaves to tell beside its outcome. No key is among it, and the address only for the notice
+// that names where a key was sent: no log line takes it.
 struct RequestFacts {
     uint32_t serviceCode = 0;        // the accounts service's code, or a sealed request's HTTP status
     uint32_t detailCode = 0;         // the sign-in's detail code (live::Diagnostics)
     int32_t ticketServerError = 0;   // and the Kerberos error that ended it
     xodk::live::ConsoleCredentialsStatus console{};  // why the console has no credentials, for NO_CONSOLE_CREDENTIALS
     std::string_view description;    // Live's own words for the result (live::DescribeResult)
+    uint32_t retrySeconds = 0;       // TOO_SOON: the seconds the service asks to wait; 0 when it named none
+    std::string_view email;          // KEY_SENT: the address the request was made with, as typed
+    float lineWidth = 0;             // KEY_SENT: the width the notice's title has for one line, as measure measures;
+    float (*measure)(std::string_view text) = nullptr;  // without measure the address is never shortened
+    Translate translate = nullptr;   // the screen's translator; null: English
 };
 
 // What a request's success is: SENT for the two that ask for a key, REGISTERED for the console's registration,
@@ -203,16 +228,26 @@ struct RequestFacts {
 // words, by the request where the same outcome means another thing (a refused key is the registration key or the
 // recovery key). A refusal's code (serviceCode) is named from the table in profile_creation.cpp for a profile
 // request; one that is not in it reads "SERVICE REFUSED (0x8015ABCD)", and a sealed request's HTTP status "SERVICE
-// REFUSED (HTTP 500)".
+// REFUSED (HTTP 500)". The words alone, in English: a sent key reads "REGISTRATION KEY SENT" without its address
+// (the activity log's form; ComposeNotice names the address), and a request that came too soon "REQUEST TOO SOON"
+// without its wait (DescribeFailure names it).
 [[nodiscard]] std::string DescribeOutcome(Request request, Outcome outcome, uint32_t serviceCode, std::string_view gamertag);
 
-// The line or two under that title, for the few outcomes whose title does not say it all ("VALID 15 MINUTES");
-// empty for the others.
-[[nodiscard]] std::string DescribeAdvice(Request request, Outcome outcome);
+// The line or two under that title, for the few outcomes whose title does not say it all ("VALID 15 MINUTES"; under
+// REQUEST SENT, "KEY WILL BE E-MAILED AFTER APPROVAL" and "COME BACK HERE WITH THE KEY"; under a key that was sent,
+// the second of those alone); empty for the others. The lines of a request for a registration go through translate.
+[[nodiscard]] std::string DescribeAdvice(Request request, Outcome outcome, Translate translate = nullptr);
+
+// "REGISTRATION KEY SENT TO person@example.com": pattern (KEY_SENT_PATTERN or its translation) with the address as
+// typed in place of its "%s". When the line is wider than width, as measure measures it, the address is cut to its
+// longest start that fits with ".." after it. Without measure, or without an address that can be cut to fit, the
+// line is the pattern with the whole address.
+[[nodiscard]] std::string FormatKeySent(std::string_view pattern, std::string_view email, float width, float (*measure)(std::string_view text));
 
 // What went wrong, in a few words, for every outcome that is no success: DescribeOutcome's words, but the precise
-// case for a console without credentials ("CONSOLE SERIAL IS NOT 12 DIGITS") and Live's own words for FAILED
-// ("FAILED: OUT OF MEMORY"). It is never empty and never a bare "failed".
+// case for a console without credentials ("CONSOLE SERIAL IS NOT 12 DIGITS"), Live's own words for FAILED
+// ("FAILED: OUT OF MEMORY") and the wait of a request that came too soon ("REQUEST TOO SOON - WAIT 42S", the seconds
+// as digits; "REQUEST TOO SOON" when the service named none). It is never empty and never a bare "failed".
 [[nodiscard]] std::string DescribeFailure(Request request, Outcome outcome, const RequestFacts &facts, std::string_view gamertag);
 
 // The numbers a failure leaves, for the line under a FAILED notice and for the log: "STATUS 0 CODE 0x80004005 DETAIL
@@ -228,13 +263,19 @@ struct RequestFacts {
 // What a notice shows.
 struct Notice {
     std::string title;
-    std::string detail;  // lines parted by line ends; empty for none
+    std::string detail;      // lines parted by line ends; empty for none
+    bool keepsCase = false;  // the title holds an address as it was typed: drawn as written, not in capitals
 };
 
-// The notice of a request's end. A success: its words, and the advice under them. A cancelled request: CANCELLED. Any
-// other end: the title says which step failed, and the lines under it what went wrong, the advice when there is
-// some, and for FAILED the codes.
+// The notice of a request's end. A success: its words, and the advice under them; a key that was sent names the
+// address it went to, shortened to the title's line (FormatKeySent). A cancelled request: CANCELLED. Any other end:
+// the title says which step failed, and the lines under it what went wrong, the advice when there is some, and for
+// FAILED the codes. A reason that is the title's own words is left out: the title says it alone.
 [[nodiscard]] Notice ComposeNotice(Request request, Outcome outcome, const RequestFacts &facts, std::string_view gamertag);
+
+// The activity log's line for a request for a registration or a recovery key that the service took, in the screen's
+// words without an address: "Xbox Live registration: REGISTRATION KEY SENT".
+[[nodiscard]] std::string FormatSuccessLog(Request request, Outcome outcome, std::string_view gamertag);
 
 // The activity log's line for a step that failed: the step, Live's words for the result, what the screen said and the
 // codes. No key and no address is in it.

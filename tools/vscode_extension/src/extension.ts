@@ -96,6 +96,8 @@ interface ConsoleDetails {
     deployFolder: string;
     builds: string[];
     titleFolders?: TitleFolder[];
+    // False while the dash still reads its title folders; absent from a tool that does not say.
+    titlesComplete?: boolean;
 }
 
 function settings(): vscode.WorkspaceConfiguration {
@@ -701,7 +703,7 @@ async function refreshConsoles(view: ConsolesView): Promise<void> {
         view.changed();
         updateStatus();
         const toList = consoles.filter((entry) => entry.dashAnswering && entry.ftpAddress && !listing.has(entry.id)
-            && (!entry.titlesListed || titlesWanted.has(entry.id)));
+            && (!entry.titlesListed || entry.titlesLoading || titlesWanted.has(entry.id)));
         await Promise.all(toList.map(async (entry) => {
             listing.add(entry.id);
             titlesWanted.delete(entry.id);
@@ -709,7 +711,7 @@ async function refreshConsoles(view: ConsolesView): Promise<void> {
                 const answer = await tool(['console', 'info', ...ftpArguments(entry)], true).catch(() => undefined);
                 const info = answer && answer.code === 0 ? lastJson<ConsoleDetails>(answer.output) : undefined;
                 if (info) {
-                    registry.setBuilds(entry.id, info.builds, info.deployFolder, Date.now(), info.titleFolders);
+                    registry.setBuilds(entry.id, info.builds, info.deployFolder, Date.now(), info.titleFolders, info.titlesComplete !== false);
                 }
             } finally {
                 listing.delete(entry.id);
@@ -823,12 +825,16 @@ class ConsoleItem extends vscode.TreeItem {
     }
 }
 
-// The Titles group, there only while the console's XODK Dash answers: its title folders.
+// The Titles group, there only while the console's XODK Dash answers: its title folders. While the dash still reads
+// them it says "loading..." and shows what was read so far; the list is asked for again at every scan until it is
+// complete.
 class TitlesItem extends vscode.TreeItem {
     constructor(readonly entry: ConsoleState) {
         super('Titles', vscode.TreeItemCollapsibleState.Expanded);
         this.id = `${entry.id}/titles`;
         this.iconPath = new vscode.ThemeIcon('library');
+        this.description = entry.titlesLoading ? 'loading...' : '';
+        this.tooltip = entry.titlesLoading ? 'XODK Dash is still reading its title folders' : undefined;
     }
 }
 

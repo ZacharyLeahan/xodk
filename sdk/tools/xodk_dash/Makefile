@@ -2,7 +2,11 @@ XODK_TITLE := XODK Dash
 XODK_TITLE_ID := XO-100
 XODK_SOURCES := main.cpp activity.cpp address_settings.cpp console_status.cpp debugger_line.cpp extensions.cpp dash_settings.cpp \
     dash_settings_text.cpp disk_transfers.cpp file_system.cpp ftp_server.cpp live_friends.cpp live_profiles.cpp live_registration.cpp live_services.cpp \
-    profile_creation.cpp profile_recovery.cpp screen.cpp extension_settings.cpp title_list.cpp titles.cpp
+    profile_creation.cpp profile_recovery.cpp screen.cpp extension_settings.cpp title_list.cpp title_tree.cpp titles.cpp console_registration.cpp \
+    console_registration_call.cpp
+# Mozilla's certificate authorities beside the XBE (D:\ca_bundle.pem): a service's web registration is asked only over
+# a connection whose certificate verifies against them.
+XODK_CA_BUNDLE := yes
 # The logo (PNG files the source tree's make dash_logo draws) and the font (the SDK's share/fonts/vegur_regular.otf) are
 # built into the XBE with #embed (C23, which clang takes in C++ as an extension).
 XODK_CXXFLAGS_EXTRA := -Wno-c23-extensions --embed-dir=../../share/fonts

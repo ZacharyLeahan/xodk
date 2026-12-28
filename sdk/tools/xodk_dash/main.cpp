@@ -20,6 +20,7 @@
 // loads or leaves the extensions); B deletes the selected development build (after asking: A yes, B no) and cancels an
 // address being edited; BACK reboots the console at once.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -41,6 +42,8 @@
 #include "live_registration.hpp"
 #include "profile_creation.hpp"
 #include "profile_recovery.hpp"
+#include "console_registration.hpp"
+#include "console_registration_call.hpp"
 #include "screen.hpp"
 #include "extension_settings.hpp"
 #include "titles.hpp"
@@ -81,21 +84,29 @@ static_assert(sizeof(FailedLaunchNote) <= xodk::title::LAUNCH_DATA_BYTES);
 // starts on stopped hardware.
 void StopEverything()
 {
+    titles::StopWorker();
     ftp::Stop();
     screen::Close();
     gamepad::Stop();
 }
+
+// Defined with the XBOX LIVE tab: ends the tab's request for the console's account, which a launch and a change of
+// the network must not meet.
+void CancelConsoleAccountSetup(screen::View &view);
 
 // Plays the starting animation for name and stops the FTP server and the pads, before a launch. The screen stays up:
 // the GPU's shutdown at the reboot leaves its last frame on screen for the title, to start from or play a transition
 // from (video::TakePreviousTitleFrame).
 void PrepareLaunch(screen::View &view, const std::string &path, const std::string &name)
 {
+    CancelConsoleAccountSetup(view);
     view.launching = true;
     view.message = "Starting " + name;
     for (uint64_t start = Ticks(); Ticks() - start < STARTING_ANIMATION_MS;)
         screen::Draw(view);
     Log(LogKind::INFO, "starting %s", path.c_str());
+    // The title list's worker holds no file open when the title starts.
+    titles::StopWorker();
     ftp::Stop();
     gamepad::Stop();
 }
@@ -168,6 +179,10 @@ void CarryOut(screen::View &view, const Request &request)
 // each frame: a question, a notice and the keyboard over the dialog keep its connection to the service alive.
 void StepProfileDialog(screen::View &view);
 
+// One step of the title list (further down), which the main loop takes each turn and so do the loops that draw while a
+// question, the keyboard or the profile dialog is up: the list goes on filling behind them.
+void StepTitles(screen::View &view, uint64_t now);
+
 // Asks question (with detail under it in small text, when given) over the tab until A (yes, true) or B (no) is pressed;
 // meanwhile the screen goes on drawing.
 bool Confirm(screen::View &view, const std::string &question, const std::string &detail = {})
@@ -184,6 +199,7 @@ bool Confirm(screen::View &view, const std::string &question, const std::string 
             return event.button == Button::A;
         }
         StepProfileDialog(view);
+        StepTitles(view, Ticks());
         if (screen::IsOpen())
             screen::Draw(view);
         else
@@ -202,11 +218,14 @@ bool ConfirmWarning(screen::View &view, const std::string &question, const std::
     return confirmed;
 }
 
-// Shows text (with detail under it) over the tab until A or B closes it.
-void Notify(screen::View &view, const std::string &text, const std::string &detail = {})
+// Shows text (with detail under it) over the tab until A or B closes it; with keepsCase as written (text that holds
+// an e-mail address), else in capitals.
+void Notify(screen::View &view, const std::string &text, const std::string &detail = {}, bool keepsCase = false)
 {
     view.questionIsNotice = true;
+    view.questionKeepsCase = keepsCase;
     static_cast<void>(Confirm(view, text, detail));
+    view.questionKeepsCase = false;
     view.questionIsNotice = false;
 }
 
@@ -249,6 +268,7 @@ bool TypeText(screen::View &view, const TextPrompt &prompt, std::string &text)
             return result == ui::KeyboardResult::ENTER;
         }
         StepProfileDialog(view);
+        StepTitles(view, Ticks());
         if (screen::IsOpen())
             screen::Draw(view);
         else
@@ -266,25 +286,21 @@ size_t FindSelectedNode(const screen::View &view, const std::vector<screen::Titl
     return 0;
 }
 
-// Reads the title folders (and their open subfolders) again and gives the list to the FTP server (SITE TITLES). The
-// selected node stays selected where it is still there, else the folder it was in; a delete question stays about its
-// folder, and closes when the folder is gone.
-void RefreshTitles(screen::View &view)
+// --- The title list: read by a worker, a piece at a time
+
+// How many results of the worker's the list takes in a frame, how many jobs the worker is handed ahead (few, so that
+// what it reads next follows the selection), and how often the answer to SITE TITLES is made while the list fills.
+constexpr int RESULTS_PER_FRAME = 8;
+constexpr size_t JOBS_AHEAD = 2;
+constexpr uint64_t PUBLISH_INTERVAL_MS = 500;
+// How long a delete waits for the job the worker runs.
+constexpr uint32_t DELETE_WAIT_MS = 5000;
+
+// Keeps the selection on a row that is shown: the selected node where it is still there, else the folder it was in,
+// else the first row.
+void KeepSelection(screen::View &view)
 {
-    view.titleList = titles::FindTitles([&view](const std::string &location, const std::string &path) {
-        return view.openFolders.contains(screen::TitleNodeKey(location, path));
-    });
-    view.treeRevision++;
-    titles::Publish(view.titleList);
-    if (view.confirmingDelete) {
-        view.deleteTitle = -1;
-        for (size_t index = 0; index < view.titleList.titles.size() && view.deleteTitle < 0; index++) {
-            if (titles::GetOwnFolder(view.titleList.titles[index]) == view.deleteFolder)
-                view.deleteTitle = static_cast<int>(index);
-        }
-        view.confirmingDelete = view.deleteTitle >= 0;
-    }
-    std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
+    const std::vector<screen::TitleNode> &nodes = screen::GetTitleNodes(view);
     auto shown = [&nodes](const std::string &key) {
         for (const screen::TitleNode &node : nodes) {
             if (node.key == key)
@@ -298,6 +314,97 @@ void RefreshTitles(screen::View &view)
         key = separator == std::string::npos ? "" : key.substr(0, separator);
     }
     view.selectedNode = key.empty() && !nodes.empty() ? nodes.front().key : key;
+}
+
+// Begins the title list anew from the settings' title folders: every one is a row at once, and the worker reads what
+// they hold, the rows on screen first. At the start, and when the title folders themselves change.
+void BeginTitles(screen::View &view)
+{
+    const settings::DashSettings dashSettings = settings::Get();
+    std::vector<titles::TitleFolder> folders;
+    for (const std::string &location : dashSettings.titleFolders)
+        folders.push_back(titles::TitleFolder{location, dashSettings.IsDeployFolder(location)});
+    // The pictures' textures are by the old list's titles.
+    screen::DropTitlePictures();
+    titles::BeginList(&view.titleList, folders, screen::GetTitlePictureSide());
+    view.treeRevision++;
+    view.confirmingDelete = false;
+    view.deleteTitle = -1;
+    KeepSelection(view);
+}
+
+// One step of the title list, every turn of the main loop: what clients changed is marked for reading again once they
+// have stopped for a moment, a few results of the worker go into the list, the worker gets its next jobs by what the
+// screen shows, and the answer to SITE TITLES follows the list. Nothing here reads the disk or waits for the worker.
+void StepTitles(screen::View &view, uint64_t now)
+{
+    // What changed, as the paths the list shows of it: a title's upload is one path however many files it has.
+    static std::vector<std::string> changed;
+    static std::vector<std::string> taken;
+    static bool everything = false;
+    static uint64_t changedAt = 0;
+    bool all = false;
+    if (TakeFilesChanged(&taken, &all)) {
+        changedAt = now;
+        everything = everything || all;
+        for (const std::string &path : taken) {
+            std::string shown = titles::FindShownPath(view.titleList, path);
+            if (!shown.empty() && std::find(changed.begin(), changed.end(), shown) == changed.end())
+                changed.push_back(std::move(shown));
+        }
+    }
+    // The disk is the transfers' while files move; the list goes on when they are done.
+    bool transfers = view.upload.running > 0 || view.download.running > 0;
+    titles::PauseWorker(transfers);
+    if (changedAt != 0 && now - changedAt >= RESCAN_DELAY_MS && view.upload.running == 0) {
+        changedAt = 0;
+        if (everything) {
+            BeginTitles(view);
+        } else {
+            for (const std::string &path : changed)
+                titles::MarkChanged(&view.titleList, path);
+        }
+        everything = false;
+        changed.clear();
+    }
+    titles::JobResult result;
+    titles::TitlePicture picture;
+    for (int count = 0; count < RESULTS_PER_FRAME && titles::TakeResult(&result); count++) {
+        titles::ResultOutcome outcome = titles::ApplyResult(&view.titleList, std::move(result), &picture);
+        if (outcome.kind == titles::ResultKind::NAMES) {
+            KeepSelection(view);
+        } else if (outcome.kind == titles::ResultKind::DETAILS) {
+            // A folder the user opened before it was read: its rows are made now, and a plain folder's names are read.
+            const titles::ListedFolder &folder = view.titleList.listedFolders[static_cast<size_t>(outcome.entry.folder)];
+            const titles::ListedEntry &entry = folder.entries[static_cast<size_t>(outcome.entry.entry)];
+            std::string path = titles::JoinPath(folder.path, entry.name);
+            if (entry.isDirectory && view.openFolders.contains(screen::TitleNodeKey(folder.location, path))) {
+                if (entry.titleCount == 0)
+                    titles::AddListedFolder(&view.titleList, path, folder.location, folder.deployFolder);
+                view.treeRevision++;
+            }
+        } else if (outcome.kind == titles::ResultKind::PICTURE && outcome.hasPicture) {
+            // A picture no texture could be made of is not asked for again.
+            if (!screen::AddTitlePicture(view, outcome.title, picture))
+                view.titleList.titles[static_cast<size_t>(outcome.title)].pictureState = titles::PictureState::NONE;
+        }
+    }
+    while (!transfers && titles::CountWaitingJobs() < JOBS_AHEAD) {
+        std::optional<titles::Job> job = titles::ChooseJob(&view.titleList, screen::GetTitleFocus(view));
+        if (!job)
+            break;
+        titles::SubmitJob(std::move(*job));
+    }
+    // The answer to SITE TITLES: made again when the list changed, at once when it is complete, else now and then.
+    static uint32_t publishedRevision = 0;
+    static uint64_t publishedAt = 0;
+    const titles::TitleList &list = view.titleList;
+    uint32_t revision = list.epoch + list.structureRevision + list.detailRevision;
+    if (revision != publishedRevision && (now - publishedAt >= PUBLISH_INTERVAL_MS || titles::IsComplete(list))) {
+        publishedRevision = revision;
+        publishedAt = now;
+        titles::PublishReply(titles::FormatTitlesReply(list));
+    }
 }
 
 // A drive path ("E:\\XODK-DEV\\demo") or a kernel path through a drive ("\\??\\E:\\XODK-DEV\\demo") as the kernel path of
@@ -366,28 +473,30 @@ void DeleteSelectedBuild(screen::View &view)
         Log(LogKind::FAILURE, "delete %s refused", title.path.c_str());
         return;
     }
+    // No job of the title list's reads in the folder while it goes: the worker is held until the delete is done.
+    if (!titles::HoldWorker(DELETE_WAIT_MS)) {
+        titles::PauseWorker(false);
+        Log(LogKind::FAILURE, "delete %s: the disk is busy, try again", folder.c_str());
+        return;
+    }
     std::error_code error = file_system::DeleteTree(file_system::SplitDrivePath(folder));
+    titles::PauseWorker(false);
     if (error)
         Log(LogKind::FAILURE, "delete %s FAILED: %s", folder.c_str(), file_system::DescribeError(error).c_str());
     else
         Log(LogKind::SUCCESS, "deleted %s (%s)", folder.c_str(), title.name.c_str());
-    RefreshTitles(view);
+    // The folder's row goes when the names of the folder it was in are read again: nothing else is.
+    titles::MarkChanged(&view.titleList, folder);
 }
 
-// Opens a folder node of the tree; a subfolder's contents are read the first time it opens.
+// Opens a folder node of the tree. A plain folder's names are read the first time it opens; a folder whose details
+// are not read yet opens when they arrive (StepTitles), with a loading row under it until then.
 void OpenFolder(screen::View &view, const screen::TitleNode &node)
 {
     view.openFolders.insert(node.key);
     view.treeRevision++;
-    if (node.kind != screen::TitleNodeKind::SUBFOLDER || titles::IsListed(view.titleList, node.location, node.path))
-        return;
-    for (const titles::Subfolder &subfolder : view.titleList.subfolders) {
-        if (subfolder.path == node.path && subfolder.location == node.location) {
-            titles::ListFolder(subfolder.path, subfolder.location, subfolder.inDeployFolder, &view.titleList);
-            break;
-        }
-    }
-    titles::Publish(view.titleList);
+    if (node.kind == screen::TitleNodeKind::SUBFOLDER && !node.unread)
+        titles::AddListedFolder(&view.titleList, node.path, node.location, node.deploy);
 }
 
 void PressOnTitles(screen::View &view, Button button)
@@ -401,18 +510,20 @@ void PressOnTitles(screen::View &view, Button button)
     }
     // The tree: up and down move, right opens a folder (or goes into an open one), left closes it (or goes up to the
     // folder it is in), A opens or closes a folder and launches an XBE after asking, B deletes a development build. A
-    // title folder that cannot be listed only lets the selection pass.
-    std::vector<screen::TitleNode> nodes = screen::ListTitleNodes(view);
+    // title folder that cannot be listed and a loading row only let the selection pass. The rows are the screen's own
+    // (it keeps them between frames) and are not copied here, so that a press allocates nothing: they stay as they are
+    // until the screen draws again, which only the launch question and a refused delete do, after their last use.
+    const std::vector<screen::TitleNode> &nodes = screen::GetTitleNodes(view);
     if (nodes.empty())
         return;
     size_t index = FindSelectedNode(view, nodes);
-    const screen::TitleNode node = nodes[index];
+    const screen::TitleNode &node = nodes[index];
     bool folder = node.kind != screen::TitleNodeKind::XBE;
     if (button == Button::DPAD_UP) {
         index = index > 0 ? index - 1 : 0;
     } else if (button == Button::DPAD_DOWN) {
         index = std::min(nodes.size() - 1, index + 1);
-    } else if (node.unavailable) {
+    } else if (node.unavailable || (node.kind == screen::TitleNodeKind::LOADING && button != Button::DPAD_LEFT)) {
         return;
     } else if (button == Button::DPAD_RIGHT && folder && !node.open) {
         OpenFolder(view, node);
@@ -432,14 +543,18 @@ void PressOnTitles(screen::View &view, Button button)
             OpenFolder(view, node);
         }
     } else if (button == Button::A) {
-        // A copy: the list may be read again while the question is up.
-        const titles::InstalledTitle title = view.titleList.titles[static_cast<size_t>(node.title)];
-        if (Confirm(view, "Launch " + title.name + "?", title.path))
-            Launch(view, title.path, title.name, false);
+        // An XBE whose certificate is not read yet is launched under its file's or folder's name. Copies: the rows and
+        // the list may change while the question is up.
+        const std::string path = node.path;
+        const std::string name = node.title >= 0 ? view.titleList.titles[static_cast<size_t>(node.title)].name : titles::GetFallbackName(path);
+        if (Confirm(view, "Launch " + name + "?", path))
+            Launch(view, path, name, false);
+        return;
     } else if (button == Button::B && node.deletable) {
         // Only a development build's folder is deleted here: a title in another title folder is the user's own, and an
         // XBE directly in a title folder has no folder of its own to delete.
         AskToDelete(view, node.title);
+        return;
     }
     view.selectedNode = nodes[index].key;
 }
@@ -489,6 +604,7 @@ void ClearTicketsAfterSwitch(const address_settings::Editable &before, const add
 // (offering to start the dash again so the debugger takes them). A problem is shown and nothing more is saved.
 void Apply(screen::View &view)
 {
+    CancelConsoleAccountSetup(view);
     screen::AddressEditor &editor = view.address;
     const auto &addresses = editor.values.addresses;
     bool consoleChanged = editor.values != editor.saved;
@@ -726,11 +842,312 @@ void LoadProfiles(screen::View &view)
     view.profilesRevision++;
 }
 
+// Reads the console's machine account for the services panel's CONSOLE ACCOUNT section: as the tab opens and after
+// what may have replaced or restored the record (a sign-in, ADD, RECOVER, a service switch), never each frame (it
+// reads the disk).
+void LoadConsoleAccount(screen::View &view)
+{
+    xodk::live::ConsoleAccount account{};
+    xodk::live::Result read = xodk::live::GetConsoleAccount(&account);
+    const std::string before = view.consoleAccount.text;
+    view.consoleAccount = live_profiles::FormatConsoleAccount(read, account.name.data(), account.domain.data());
+    // A service's refusal was of the account the store held then.
+    if (view.consoleAccount.text != before)
+        view.notRegisteredLine.clear();
+    // Whether it is the active service's: a title started now presents it as it is.
+    const std::vector<live_services::Service> services = screen::ListLiveServices();
+    int active = screen::FindActiveLiveService(view.address);
+    const std::string activeDomain = active >= 0 ? live_profiles::GetAccountDomain(services[static_cast<size_t>(active)]) : std::string();
+    view.configStatus = live_profiles::JudgeConfig(active >= 0, view.consoleAccount.domain, activeDomain);
+}
+
+// Makes the console's stored machine account the active service's, from the copies Live keeps, as a service is
+// enabled and as the dash starts: the title started next presents whatever the console stores. Default and a service
+// listed without a domain have none to go by, so the account is left alone, and so it is when no copy is kept for
+// the service; the line at the tab's foot then
+// says that the account does not match the service. The line is judged once the switch is done, so it never shows
+// the state in between.
+void UseActiveConsoleAccount(screen::View &view)
+{
+    const std::vector<live_services::Service> services = screen::ListLiveServices();
+    int active = screen::FindActiveLiveService(view.address);
+    const std::string domain = active >= 0 ? live_profiles::GetAccountDomain(services[static_cast<size_t>(active)]) : std::string();
+    view.notRegisteredLine.clear();
+    if (!domain.empty()) {
+        xodk::live::Result used = xodk::live::UseConsoleAccount(domain);
+        Log(used == xodk::live::Result::SUCCESS ? LogKind::INFO : LogKind::WARNING, "%s",
+            live_profiles::DescribeAccountSwitch(used, domain, xodk::live::DescribeResult(used)).c_str());
+    }
+    LoadConsoleAccount(view);
+}
+
+// --- The console's account, asked of the active service (live_profiles.hpp, "Setting the console's account up")
+
+// The one piece of work that waits for the network or runs: the console account request, and for a service that
+// registers consoles over a web interface of its own (console_registration.hpp) the registration and the requests
+// after it. Live is held only while a request runs. While any of it runs or waits, the XBOX LIVE tab is veiled with
+// what is under way, and takes no press.
+struct AccountSetup {
+    bool waiting = false;      // the first request starts when the network is up, until waitUntil
+    bool requesting = false;   // Live has a console account request
+    bool pausing = false;      // the last request waits for proofAt: a registration may take a moment to count
+    uint64_t proofAt = 0;      // Ticks
+    console_registration::Call *call = nullptr;  // the registration's call, while it runs
+    console_registration::Step step = console_registration::Step::DONE;
+    uint64_t waitUntil = 0;    // Ticks
+    uint64_t endBy = 0;        // Ticks: the whole work's limit, from its first request on
+    std::string service;       // the active service's name, for the texts
+    std::string domain;        // and its domain
+    std::string realm;         // the realm an account stored from a registration's reply gets
+    console_registration::Reply reply;  // a registration's, with the machine account's key, until it is stored or dropped
+};
+
+AccountSetup accountSetup;
+
+bool IsAccountSetupBusy()
+{
+    return accountSetup.waiting || accountSetup.requesting || accountSetup.pausing || accountSetup.call != nullptr;
+}
+
+// Notes the work for the active service when its account is not the console's stored one: once as a service is
+// enabled and once as the dash starts. It starts from the frames, when the network is up, and never by itself again.
+void PlanConsoleAccountSetup(screen::View &view, uint64_t waitMilliseconds)
+{
+    const std::vector<live_services::Service> services = screen::ListLiveServices();
+    int active = screen::FindActiveLiveService(view.address);
+    if (active < 0)
+        return;
+    const live_services::Service &service = services[static_cast<size_t>(active)];
+    bool storeRead = view.consoleAccount.isAccount || view.consoleAccount.text == live_profiles::NO_CONSOLE_ACCOUNT;
+    if (!live_profiles::NeedsAccountSetup(storeRead, view.consoleAccount.domain, live_profiles::GetAccountDomain(service)))
+        return;
+    view.notRegisteredLine.clear();
+    accountSetup = AccountSetup{};
+    accountSetup.waiting = true;
+    accountSetup.waitUntil = Ticks() + waitMilliseconds;
+    accountSetup.step = console_registration::Step::SETTING_UP;
+    accountSetup.service = service.label;
+    accountSetup.domain = service.domain;
+    view.accountBusyText = std::string(ui::Translate(live_profiles::SETTING_UP_TEXT));
+}
+
+// Ends the work with the result of its last request: the tab is in use again, the account and the foot line are read
+// again, and the log says how it went; the sign-in's figures go to the debug output alone. A key a registration gave
+// is dropped.
+void FinishConsoleAccountSetup(screen::View &view, xodk::live::Result result, const xodk::live::Diagnostics &diagnostics)
+{
+    accountSetup.waiting = false;
+    accountSetup.requesting = false;
+    accountSetup.pausing = false;
+    accountSetup.step = console_registration::Step::DONE;
+    accountSetup.reply = console_registration::Reply{};
+    view.accountBusyText.clear();
+    LoadConsoleAccount(view);
+    view.notRegisteredLine = live_profiles::DescribeNotRegistered(result, accountSetup.service);
+    LogKind kind = result == xodk::live::Result::SUCCESS ? LogKind::SUCCESS : result == xodk::live::Result::CANCELLED ? LogKind::INFO : LogKind::WARNING;
+    Log(kind, "%s", live_profiles::DescribeAccountSetup(result, accountSetup.service, xodk::live::DescribeResult(result)).c_str());
+    live_friends::SignInFacts facts;
+    facts.detailCode = diagnostics.detailCode;
+    facts.ticketServerError = diagnostics.ticketServerError;
+    facts.ticketRequests = diagnostics.ticketDatagramsSent;
+    facts.gatewayRequests = diagnostics.gatewayDatagramsSent;
+    facts.unheededErrors = diagnostics.ignoredTicketServerErrors;
+    facts.unheededErrorCode = diagnostics.ignoredTicketServerErrorCode;
+    facts.unreadReplies = diagnostics.ticketRepliesNotUnderstood;
+    facts.unreadReplyType = diagnostics.ticketReplyNotUnderstoodType;
+    xodk::debug::output::Print("dash: console account setup for %s: %s; %s%s%s\n", accountSetup.service.c_str(), xodk::live::DescribeResult(result),
+                               live_friends::FormatSignInDetails(facts).c_str(), diagnostics.machineAccountCreated ? "; a new account" : "",
+                               diagnostics.machineAccountRecoveryTried ? "; the stored one was not accepted" : "");
+}
+
+// Starts a console account request as the work's next step; a start that is refused ends the work.
+void StartConsoleAccountStep(screen::View &view, console_registration::Step step)
+{
+    accountSetup.step = step;
+    view.accountBusyText = std::string(ui::Translate(live_profiles::SETTING_UP_TEXT));
+    xodk::live::Result started = xodk::live::StartConsoleAccountRequest();
+    if (started != xodk::live::Result::SUCCESS) {
+        const xodk::live::Diagnostics diagnostics = xodk::live::GetDiagnostics();
+        xodk::live::Shutdown();
+        FinishConsoleAccountSetup(view, started, diagnostics);
+        return;
+    }
+    accountSetup.requesting = true;
+}
+
+// A console account request ended: the work goes on to the service's registration, to the proof of an account a
+// registration gave, or ends.
+void EndConsoleAccountStep(screen::View &view, xodk::live::Result result)
+{
+    const xodk::live::Diagnostics diagnostics = xodk::live::GetDiagnostics();
+    xodk::live::Shutdown();
+    accountSetup.requesting = false;
+    console_registration::StepEnd end;
+    end.result = result;
+    // A service that registered the console and gave it no account at the last request either says so.
+    if (accountSetup.step == console_registration::Step::PROVING && result == xodk::live::Result::CONSOLE_NOT_REGISTERED)
+        Log(LogKind::WARNING, "%s", console_registration::DescribeNoAccountYet(accountSetup.service).c_str());
+    const console_registration::Next next = console_registration::GetNextStep(accountSetup.step, end, accountSetup.domain);
+    const console_registration::Endpoint *endpoint = console_registration::FindEndpoint(accountSetup.domain);
+    if (next.step == console_registration::Step::REGISTERING && endpoint != nullptr) {
+        // The service is told of its own profiles on the console alone.
+        const std::vector<std::string> gamertags = console_registration::ListGamertags(view.profiles, accountSetup.domain);
+        accountSetup.realm = std::string(endpoint->realm);
+        for (const live_profiles::Profile &profile : view.profiles) {
+            if (profile.verified && live_services::IsSameDomain(profile.domain, accountSetup.domain) && !profile.realm.empty())
+                accountSetup.realm = profile.realm;
+        }
+        accountSetup.call = console_registration::StartCall(*endpoint, gamertags, VERSION);
+        if (accountSetup.call == nullptr) {
+            Log(LogKind::WARNING, "%s not asked to register this console: its serial number or keys could not be read", accountSetup.service.c_str());
+            FinishConsoleAccountSetup(view, result, diagnostics);
+            return;
+        }
+        accountSetup.step = next.step;
+        view.accountBusyText = console_registration::FormatBusyText(accountSetup.service);
+        Log(LogKind::INFO, "%s", console_registration::DescribeStart(accountSetup.service).c_str());
+        return;
+    }
+    if (next.step == console_registration::Step::PROVING && next.storesAccount) {
+        // The service registered the console and still takes no request of its own for the account: the account the
+        // registration gave is written into the store, and one more request proves it.
+        xodk::live::NewConsoleAccount account{};
+        account.id = accountSetup.reply.machineId;
+        account.name = accountSetup.reply.machineName;
+        account.domain = accountSetup.domain;
+        account.realm = accountSetup.realm;
+        std::memcpy(account.key.data(), accountSetup.reply.machineKey.data(), account.key.size());
+        xodk::live::Result written = xodk::live::StoreConsoleAccount(account);
+        account.key.fill(std::byte{0});
+        accountSetup.reply = console_registration::Reply{};
+        if (written != xodk::live::Result::SUCCESS) {
+            Log(LogKind::WARNING, "the account %s gave was not stored: %s", accountSetup.service.c_str(), xodk::live::DescribeResult(written));
+            FinishConsoleAccountSetup(view, result, diagnostics);
+            return;
+        }
+        Log(LogKind::INFO, "the account %s gave was stored", accountSetup.service.c_str());
+        StartConsoleAccountStep(view, next.step);
+        return;
+    }
+    if (next.step == console_registration::Step::PROVING) {
+        // The reply gave no account to store: the request is made once more, after the service's wait.
+        accountSetup.step = next.step;
+        accountSetup.pausing = true;
+        accountSetup.proofAt = Ticks() + next.waitMilliseconds;
+        return;
+    }
+    FinishConsoleAccountSetup(view, result, diagnostics);
+}
+
+// The registration's call ended: a console the service registered asks for its account again; anything else ends the
+// work with the service's refusal standing.
+void EndConsoleRegistration(screen::View &view)
+{
+    accountSetup.reply = console_registration::TakeReply(accountSetup.call);
+    accountSetup.call = nullptr;
+    bool registered = accountSetup.reply.outcome == console_registration::Outcome::REGISTERED;
+    Log(registered ? LogKind::SUCCESS : LogKind::WARNING, "%s", console_registration::DescribeOutcome(accountSetup.reply, accountSetup.service).c_str());
+    console_registration::StepEnd end;
+    end.outcome = accountSetup.reply.outcome;
+    const console_registration::Next next = console_registration::GetNextStep(accountSetup.step, end, accountSetup.domain);
+    if (next.step == console_registration::Step::SETTING_UP_AGAIN) {
+        StartConsoleAccountStep(view, next.step);
+        return;
+    }
+    FinishConsoleAccountSetup(view, xodk::live::Result::CONSOLE_NOT_REGISTERED, xodk::live::Diagnostics{});
+}
+
+// Ends whatever runs, for an activity that needs Live or the network for itself and for the work's limit: a request
+// is cancelled with Live let go, a registration's call is left to end by itself, and a key it gave is dropped. A
+// machine account a request had already written stays, as a sign-in would leave it.
+void EndConsoleAccountSetup(screen::View &view, xodk::live::Result result)
+{
+    if (!IsAccountSetupBusy())
+        return;
+    xodk::live::Diagnostics diagnostics{};
+    if (accountSetup.requesting) {
+        xodk::live::CancelConsoleAccountRequest();
+        diagnostics = xodk::live::GetDiagnostics();
+        xodk::live::Shutdown();
+    }
+    if (accountSetup.call != nullptr) {
+        console_registration::CancelCall(accountSetup.call);
+        accountSetup.call = nullptr;
+    }
+    bool started = !accountSetup.waiting;
+    accountSetup.waiting = false;
+    accountSetup.pausing = false;
+    if (started) {
+        FinishConsoleAccountSetup(view, result, diagnostics);
+    } else {
+        accountSetup.step = console_registration::Step::DONE;
+        view.accountBusyText.clear();
+    }
+}
+
+void CancelConsoleAccountSetup(screen::View &view)
+{
+    EndConsoleAccountSetup(view, xodk::live::Result::CANCELLED);
+}
+
+// A frame's part of the work: the first request starts once the network is up, each step ends when Live or the
+// registration's call says so, and the whole ends at its limit. A network that is not up in time ends the wait, and
+// nothing is asked; a network that goes down ends the work.
+void StepConsoleAccountSetup(screen::View &view)
+{
+    console_registration::FreeEndedCalls();
+    if (accountSetup.waiting) {
+        if (Ticks() > accountSetup.waitUntil) {
+            accountSetup.waiting = false;
+            view.accountBusyText.clear();
+            Log(LogKind::WARNING, "console account not set up for %s: no network", accountSetup.service.c_str());
+            return;
+        }
+        if (!screen::GetLiveAvailability().enabled)
+            return;
+        accountSetup.waiting = false;
+        accountSetup.endBy = Ticks() + live_profiles::ACCOUNT_SETUP_LIMIT_MS;
+        StartConsoleAccountStep(view, console_registration::Step::SETTING_UP);
+        return;
+    }
+    if (!IsAccountSetupBusy())
+        return;
+    if (!screen::GetLiveAvailability().enabled) {
+        EndConsoleAccountSetup(view, xodk::live::Result::CANCELLED);
+        return;
+    }
+    if (Ticks() > accountSetup.endBy) {
+        EndConsoleAccountSetup(view, xodk::live::Result::TIMED_OUT);
+        return;
+    }
+    if (accountSetup.call != nullptr) {
+        if (console_registration::IsCallDone(accountSetup.call))
+            EndConsoleRegistration(view);
+        return;
+    }
+    if (accountSetup.pausing) {
+        if (Ticks() >= accountSetup.proofAt) {
+            accountSetup.pausing = false;
+            StartConsoleAccountStep(view, console_registration::Step::PROVING);
+        }
+        return;
+    }
+    static_cast<void>(xodk::live::Update());
+    xodk::live::Event event;
+    while (xodk::live::NextEvent(&event)) {
+        // The events are only taken off Live's list: the request's state says how it ended.
+    }
+    xodk::live::Result result = xodk::live::GetConsoleAccountRequestResult();
+    if (result != xodk::live::Result::RUNNING)
+        EndConsoleAccountStep(view, result);
+}
+
 // The tab as it opens: the settings and the profiles read again, the focus on the services panel and the highlight
 // on the active service (the first row when the saved DNS servers are no service's).
 void OpenLiveTab(screen::View &view)
 {
     LoadProfiles(view);
+    LoadConsoleAccount(view);
     view.livePane = live_profiles::Pane::SERVICE;
     view.liveSelected = std::max(0, screen::FindActiveLiveService(view.address));
     view.liveProfile = live_profiles::Selection{};
@@ -891,20 +1308,22 @@ PageRow MakeEmailRow(const char *label, profile_creation::FieldKind kind, std::s
     return PageRow{label, kind, TextPrompt{label, ui::KeyboardLayout::EMAIL, false, profile_creation::MOST_EMAIL_BYTES}, &email};
 }
 
-// The registration key on the letters-and-digits layout in capitals, where shift changes the letters alone, in the
-// pattern it is mailed in: the keyboard writes its dashes.
-PageRow MakeRegistrationKeyRow(std::string &key)
+// A key's row, ADD's registration key and RECOVER's recovery key alike: on the number keypad, in the key's pattern, a
+// card number's four groups whose dashes the keyboard writes. kind names the key in the page's line.
+PageRow MakeKeyRow(const char *label, profile_creation::FieldKind kind, std::string &key)
 {
-    return PageRow{"REGISTRATION KEY", profile_creation::FieldKind::REGISTRATION_KEY,
-                   TextPrompt{"REGISTRATION KEY", ui::KeyboardLayout::ALPHANUMERIC, true, profile_creation::MOST_KEY_TYPED, profile_creation::KEY_PATTERN},
-                   &key};
+    return PageRow{label, kind,
+                   TextPrompt{label, ui::KeyboardLayout::NUMBER, false, profile_creation::KEY_LENGTH, profile_creation::KEY_PATTERN}, &key};
 }
 
-// The recovery key on the number keypad, in its pattern of ten digits.
+PageRow MakeRegistrationKeyRow(std::string &key)
+{
+    return MakeKeyRow("REGISTRATION KEY", profile_creation::FieldKind::REGISTRATION_KEY, key);
+}
+
 PageRow MakeRecoveryKeyRow(std::string &key)
 {
-    return PageRow{"RECOVERY KEY", profile_creation::FieldKind::RECOVERY_KEY,
-                   TextPrompt{"RECOVERY KEY", ui::KeyboardLayout::NUMBER, false, profile_recovery::KEY_DIGITS, profile_recovery::KEY_PATTERN}, &key};
+    return MakeKeyRow("RECOVERY KEY", profile_creation::FieldKind::RECOVERY_KEY, key);
 }
 
 // ADD's page: CREATE PROFILE with the gamertag and the registration key, or REQUEST REGISTRATION with the e-mail
@@ -929,8 +1348,12 @@ struct RequestEnd {
     uint32_t serviceCode = 0;       // the accounts service's code, or a sealed request's HTTP status
     uint32_t detailCode = 0;        // the sign-in's detail code, and the Kerberos error that ended it
     int32_t ticketServerError = 0;
+    xodk::live::Diagnostics diagnostics{};  // of a profile request's own sign-in, for the reason and the debug output
     bool hasService = true;         // false: the dash knows no registration address for the service, and nothing was asked
     xodk::live::StoredUser user{};  // the profile stored, when one was
+    // What the service said of a request for a registration, and the seconds it asks to wait when it came too soon.
+    xodk::live::RegistrationOutcome registrationOutcome = xodk::live::RegistrationOutcome::UNKNOWN;
+    uint32_t retrySeconds = 0;
 };
 
 // How a request's end reads on the screen.
@@ -938,7 +1361,7 @@ profile_creation::Outcome FindRequestOutcome(profile_creation::Request request, 
 {
     if (!end.hasService)
         return profile_creation::Outcome::NO_SERVICE_ADDRESS;
-    return profile_creation::FindOutcome(request, end.result);
+    return profile_creation::FindOutcome(request, end.result, end.registrationOutcome);
 }
 
 // What a wait asks Live while its request runs: the request's state, and how it is cancelled.
@@ -995,18 +1418,24 @@ RequestEnd WaitForProfileRequest(screen::View &view, xodk::live::Result started,
     xodk::live::Diagnostics diagnostics = xodk::live::GetDiagnostics();
     end.detailCode = diagnostics.detailCode;
     end.ticketServerError = diagnostics.ticketServerError;
+    end.diagnostics = diagnostics;
     xodk::live::Shutdown();
+    // The request's sign-in may have stored a new machine account.
+    LoadConsoleAccount(view);
     return end;
 }
 
 // Waits for a sealed request (the service's registration interface), which B cancels, and takes the HTTP status it
-// was answered with.
+// was answered with and what the service said of a request for a registration.
 RequestEnd WaitForRegistrationRequest(screen::View &view, xodk::live::Result started, const char *title)
 {
     RequestEnd end;
     end.result = WaitForRequest(view, started, title, RequestWatch{xodk::live::GetRegistrationRequestResult, xodk::live::CancelRegistrationRequest});
-    if (started == xodk::live::Result::SUCCESS)
+    if (started == xodk::live::Result::SUCCESS) {
         end.serviceCode = xodk::live::GetRegistrationRequestStatus();
+        end.registrationOutcome = xodk::live::GetRegistrationRequestOutcome();
+        end.retrySeconds = xodk::live::GetRegistrationRetrySeconds();
+    }
     xodk::live::Shutdown();
     return end;
 }
@@ -1078,13 +1507,20 @@ RequestEnd SendRequest(screen::View &view, const live_services::Service &service
     return end;
 }
 
+// The screen's translation of one of the notices' fixed words (profile_creation::Translate).
+std::string_view TranslateNoticeWord(std::string_view english)
+{
+    return ui::Translate(english);
+}
+
 // A request's end told to the person and to the activity log (the gamertag and the user id, never a key or an
 // address): a profile that was stored is read into the list and highlighted; a registered console is logged alone,
-// since the flow goes on; any other success is a notice. Anything else is a notice whose title names the step that
+// since the flow goes on; any other success is a notice, which for a registration key that was sent names the
+// address it went to (email, as typed; the log does not). Anything else is a notice whose title names the step that
 // failed and whose lines say what went wrong, and one line of the log with the step, Live's words for the result and
 // the codes.
 void ReportOutcome(screen::View &view, const std::vector<live_services::Service> &services, profile_creation::Request request, const RequestEnd &end,
-                   profile_creation::Outcome outcome, const std::string &gamertag)
+                   profile_creation::Outcome outcome, const std::string &gamertag, const std::string &email = {})
 {
     using profile_creation::Outcome;
     profile_creation::RequestFacts facts;
@@ -1092,11 +1528,49 @@ void ReportOutcome(screen::View &view, const std::vector<live_services::Service>
     facts.detailCode = end.detailCode;
     facts.ticketServerError = end.ticketServerError;
     facts.description = xodk::live::DescribeResult(end.result);
+    facts.retrySeconds = end.retrySeconds;
+    facts.email = email;
+    // Without a screen nothing is drawn, and nothing measured.
+    if (screen::IsOpen()) {
+        facts.lineWidth = screen::GetNoticeTextWidth(view);
+        facts.measure = screen::MeasureNoticeText;
+    }
+    facts.translate = TranslateNoticeWord;
     if (outcome == Outcome::NO_CONSOLE_CREDENTIALS)
         facts.console = xodk::live::GetConsoleCredentialsStatus();
-    const profile_creation::Notice notice = profile_creation::ComposeNotice(request, outcome, facts, gamertag);
-    // A request for a registration has no gamertag: the log names none.
-    const std::string who = gamertag.empty() ? std::string("registration") : "profile " + gamertag;
+    profile_creation::Notice notice = profile_creation::ComposeNotice(request, outcome, facts, gamertag);
+    bool failed = !profile_creation::IsInformation(outcome) && outcome != Outcome::CANCELLED;
+    bool profileRequest = request == profile_creation::Request::CREATION || request == profile_creation::Request::RECOVERY;
+    std::string reason;
+    if (failed && profileRequest) {
+        // The request's own sign-in failed as a profile's does: the same words. A service whose sign-in grants no
+        // accounts service has no such request.
+        const live_services::Service &service = services[static_cast<size_t>(std::clamp(view.liveSelected, 0, static_cast<int>(services.size()) - 1))];
+        reason = live_profiles::DescribeNotRegistered(end.result, service.label);
+        if (reason.empty())
+            reason = live_friends::DescribeOtherService(end.result, end.diagnostics.machineAccountDomain.data(), service.domain);
+        if (reason.empty())
+            reason = live_friends::DescribeUnreadReplies(end.result, end.diagnostics.ticketRepliesNotUnderstood);
+        if (reason.empty() && end.result == xodk::live::Result::SERVICE_NOT_GRANTED && request == profile_creation::Request::RECOVERY)
+            reason = profile_recovery::DescribeNotOffered(service.label);
+        if (!reason.empty())
+            notice.detail = reason;
+    }
+    // The codes go to the debug output alone: they are for a diagnosis, not for the screen or the activity log.
+    if (failed) {
+        live_friends::SignInFacts signInFacts;
+        signInFacts.detailCode = end.diagnostics.detailCode;
+        signInFacts.ticketServerError = end.diagnostics.ticketServerError;
+        signInFacts.ticketRequests = end.diagnostics.ticketDatagramsSent;
+        signInFacts.gatewayRequests = end.diagnostics.gatewayDatagramsSent;
+        signInFacts.unheededErrors = end.diagnostics.ignoredTicketServerErrors;
+        signInFacts.unheededErrorCode = end.diagnostics.ignoredTicketServerErrorCode;
+        signInFacts.unreadReplies = end.diagnostics.ticketRepliesNotUnderstood;
+        signInFacts.unreadReplyType = end.diagnostics.ticketReplyNotUnderstoodType;
+        xodk::debug::output::Print("dash: Xbox Live %s: %s; %s\n", profile_creation::GetStepName(request),
+                                   profile_creation::DescribeCodes(request, facts).c_str(), live_friends::FormatSignInDetails(signInFacts).c_str());
+    }
+    const std::string who = "profile " + gamertag;
     if (outcome == Outcome::CREATED || outcome == Outcome::RECOVERED) {
         Log(LogKind::SUCCESS, "Xbox Live %s (%s) %s", who.c_str(), live_profiles::FormatUserId(end.user.id).c_str(),
             outcome == Outcome::CREATED ? "created" : "recovered");
@@ -1107,12 +1581,14 @@ void ReportOutcome(screen::View &view, const std::vector<live_services::Service>
                 view.liveProfile = live_profiles::Selection{static_cast<int>(row), false, 0};
         }
     } else if (profile_creation::IsInformation(outcome)) {
-        Log(LogKind::INFO, "Xbox Live %s: %s", who.c_str(), notice.title.c_str());
+        Log(LogKind::INFO, "%s", profile_creation::FormatSuccessLog(request, outcome, gamertag).c_str());
+    } else if (!reason.empty()) {
+        Log(LogKind::FAILURE, "Xbox Live %s of %s failed: %s", profile_creation::GetStepName(request), gamertag.c_str(), reason.c_str());
     } else {
         Log(LogKind::FAILURE, "%s", profile_creation::FormatFailureLog(request, outcome, facts, gamertag).c_str());
     }
     if (outcome != Outcome::REGISTERED)
-        Notify(view, notice.title, notice.detail);
+        Notify(view, notice.title, notice.detail, notice.keepsCase);
 }
 
 // ADD: a profile at the highlighted and active service, step by step (profile_creation::GetNextStep): whether the
@@ -1139,7 +1615,7 @@ void AddProfile(screen::View &view, const std::vector<live_services::Service> &s
             bool named = profileEntry.path == profile_creation::Path::COMPLETE;
             RequestEnd end = SendRequest(view, service, request, profileEntry.gamertag, profileEntry.email, profile_creation::FormatKey(profileEntry.key));
             Outcome outcome = FindRequestOutcome(request, end);
-            ReportOutcome(view, services, request, end, outcome, named ? profileEntry.gamertag : std::string());
+            ReportOutcome(view, services, request, end, outcome, named ? profileEntry.gamertag : std::string(), profileEntry.email);
             answer = profile_creation::IsInformation(outcome) ? Answer::ACCEPTED : Answer::REJECTED;
             if (outcome == Outcome::CREATED)
                 profileEntry = ProfileEntry{};
@@ -1184,8 +1660,11 @@ void RecoverProfile(screen::View &view, const std::vector<live_services::Service
     using profile_recovery::Step;
     // A copy: the dialogs draw while the settings may be read again.
     const live_services::Service service = services[static_cast<size_t>(view.liveSelected)];
+    // The service with a registration interface asks whether there is a key, sends one and registers the console
+    // first; any other has the page with the key and the request alone.
+    bool ownService = live_services::IsSameDomain(service.domain, live_profiles::ADD_SERVICE_DOMAIN);
     recoveryEntry.key.clear();
-    Step step = Step::ASK_KEY;
+    Step step = profile_recovery::GetFirstStep(ownService);
     while (step != Step::DONE) {
         Answer answer = Answer::ACCEPTED;
         Reply reply = Reply::NONE;
@@ -1195,7 +1674,9 @@ void RecoverProfile(screen::View &view, const std::vector<live_services::Service
             answer = ShowRecoveryPage(view, step == Step::RECOVER_PAGE);
         } else {
             profile_creation::Request request = profile_recovery::GetStepRequest(step);
-            RequestEnd end = SendRequest(view, service, request, recoveryEntry.gamertag, {}, recoveryEntry.key);
+            // The key travels as the request's service takes it, without what the keyboard's pattern wrote.
+            const std::string key = profile_recovery::FormatSentKey(profile_recovery::IsKeySentWithDashes(ownService), recoveryEntry.key);
+            RequestEnd end = SendRequest(view, service, request, recoveryEntry.gamertag, {}, key);
             Outcome outcome = FindRequestOutcome(request, end);
             reply = profile_recovery::ClassifyReply(outcome, end.serviceCode);
             ReportOutcome(view, services, request, end, outcome, recoveryEntry.gamertag);
@@ -1203,7 +1684,7 @@ void RecoverProfile(screen::View &view, const std::vector<live_services::Service
             if (reply == Reply::RECOVERED || reply == Reply::KEY_EXPIRED)
                 recoveryEntry.key.clear();
         }
-        step = profile_recovery::GetNextStep(step, answer, reply);
+        step = profile_recovery::GetNextStep(step, answer, reply, ownService);
     }
 }
 
@@ -1211,7 +1692,9 @@ void RecoverProfile(screen::View &view, const std::vector<live_services::Service
 void PressProfileAction(screen::View &view, const std::vector<live_services::Service> &services, live_profiles::Action action)
 {
     int active = screen::FindActiveLiveService(view.address);
-    if (!live_profiles::GetActionState(action, services, view.liveSelected, active).enabled)
+    // A button that is dim does nothing.
+    const live_profiles::AccountState account{view.configStatus == live_profiles::ConfigStatus::OK};
+    if (!live_profiles::GetActionState(action, services, view.liveSelected, active, account).enabled)
         return;
     if (action == live_profiles::Action::ADD)
         AddProfile(view, services);
@@ -1231,6 +1714,8 @@ struct FriendsSession {
     bool held = false;      // Live holds the dialog's sign-in, or the memory a refused one took
     uint64_t user = 0;      // the dialog's profile
     std::string gamertag;   // and its gamertag, for the log
+    std::string domain;     // and its domain: the service it signs in at
+    std::string service;    // and that service's name as the tab shows it, for a reason that names it
     std::array<xodk::live::PasscodeInput, xodk::live::PASSCODE_INPUTS> passcode{};  // as entered, for a profile with one
     uint64_t loadingSince = 0;  // Ticks when the list began to load
     live_friends::Change change = live_friends::Change::NONE;  // the row's action that runs
@@ -1346,10 +1831,31 @@ void EndFriendsSession(screen::ProfileDialog &dialog)
 // ended.
 void FailFriendsSession(screen::ProfileDialog &dialog, const char *step, xodk::live::Result result)
 {
-    // The service's code is gone with Live's memory: it is taken first.
-    const std::string reason =
-        live_friends::DescribeFailure(live_friends::Change::NONE, result, xodk::live::GetServiceCode(), xodk::live::DescribeResult(result));
+    // The service's code and the sign-in's figures are gone with Live's memory: they are taken first.
+    const xodk::live::Diagnostics diagnostics = xodk::live::GetDiagnostics();
+    // One reason, in the dash's words. A console whose machine account is another service's says whose; a ticket
+    // server that answered in a form the sign-in cannot read is not "not reachable".
+    std::string reason = live_profiles::DescribeNotRegistered(result, friendsSession.service);
+    if (reason.empty())
+        reason = live_friends::DescribeOtherService(result, diagnostics.machineAccountDomain.data(), friendsSession.domain);
+    if (reason.empty())
+        reason = live_friends::DescribeUnreadReplies(result, diagnostics.ticketRepliesNotUnderstood);
+    if (reason.empty()) {
+        reason = live_friends::DescribeFailure(live_friends::Change::NONE, result, xodk::live::GetServiceCode(), xodk::live::DescribeResult(result));
+    }
     Log(LogKind::FAILURE, "Xbox Live profile %s: %s: %s", friendsSession.gamertag.c_str(), step, reason.c_str());
+    // The sign-in's figures go to the debug output alone, once: they are for a diagnosis, not for the screen.
+    live_friends::SignInFacts facts;
+    facts.detailCode = diagnostics.detailCode;
+    facts.ticketServerError = diagnostics.ticketServerError;
+    facts.ticketRequests = diagnostics.ticketDatagramsSent;
+    facts.gatewayRequests = diagnostics.gatewayDatagramsSent;
+    facts.unheededErrors = diagnostics.ignoredTicketServerErrors;
+    facts.unheededErrorCode = diagnostics.ignoredTicketServerErrorCode;
+    facts.unreadReplies = diagnostics.ticketRepliesNotUnderstood;
+    facts.unreadReplyType = diagnostics.ticketReplyNotUnderstoodType;
+    xodk::debug::output::Print("dash: Xbox Live profile %s: %s: %s\n", friendsSession.gamertag.c_str(), step,
+                               live_friends::FormatSignInDetails(facts).c_str());
     EndFriendsSession(dialog);
     SetPhase(dialog, live_friends::Phase::FAILED, step, reason);
 }
@@ -1358,6 +1864,9 @@ void FailFriendsSession(screen::ProfileDialog &dialog, const char *step, xodk::l
 // which every sign-in has: no other service is asked for.
 void StartFriendsSignIn(screen::ProfileDialog &dialog)
 {
+    // Live's own lines of the sign-in and of the friends list go to the debug output, for a diagnosis: the states,
+    // each list change, each refused change with its code.
+    xodk::live::SetLogLevel(xodk::live::LogLevel::STATES);
     xodk::live::SignInOptions options;
     options.players[FRIENDS_PORT].user = friendsSession.user;
     options.players[FRIENDS_PORT].passcode = friendsSession.passcode;
@@ -1394,6 +1903,10 @@ void ReportFriendsFailure(live_friends::Change change, xodk::live::Result result
 {
     friendsSession.noticeTitle = live_friends::GetFailureTitle(change);
     friendsSession.noticeDetail = live_friends::DescribeFailure(change, result, xodk::live::GetServiceCode(), xodk::live::DescribeResult(result));
+    // Live's own words and the service's code go to the debug output, where Live's lines say the request's code too.
+    xodk::debug::output::Print("dash: Xbox Live profile %s: friends: %s: %s, service code 0x%08lX\n", friendsSession.gamertag.c_str(),
+                               friendsSession.noticeTitle.c_str(), xodk::live::DescribeResult(result),
+                               static_cast<unsigned long>(xodk::live::GetServiceCode()));
     Log(LogKind::FAILURE, "Xbox Live profile %s: friends: %s: %s", friendsSession.gamertag.c_str(), friendsSession.noticeTitle.c_str(),
         friendsSession.noticeDetail.c_str());
 }
@@ -1692,6 +2205,9 @@ void ShowProfileDialog(screen::View &view, const std::vector<live_services::Serv
     friendsSession = FriendsSession{};
     friendsSession.user = profile.id;
     friendsSession.gamertag = profile.gamertag;
+    friendsSession.domain = profile.domain;
+    if (view.liveSelected >= 0 && view.liveSelected < static_cast<int>(services.size()))
+        friendsSession.service = services[static_cast<size_t>(view.liveSelected)].label;
     OpenFriendsPane(view, services, profile);
     while (dialog.open) {
         gamepad::ButtonEvent event;
@@ -1711,6 +2227,7 @@ void ShowProfileDialog(screen::View &view, const std::vector<live_services::Serv
             return;
         }
         StepProfileDialog(view);
+        StepTitles(view, Ticks());
         if (!friendsSession.noticeTitle.empty()) {
             const std::string title = std::move(friendsSession.noticeTitle);
             const std::string detail = std::move(friendsSession.noticeDetail);
@@ -1725,6 +2242,8 @@ void ShowProfileDialog(screen::View &view, const std::vector<live_services::Serv
     }
     EndFriendsSession(dialog);
     dialog.open = false;
+    // The dialog's sign-in may have put a kept machine account back or stored a new one.
+    LoadConsoleAccount(view);
 }
 
 // The profiles panel: the D-pad moves along the list and the actions, and left out of them to the services; on a
@@ -1758,6 +2277,9 @@ void EnableLiveService(screen::View &view, const std::vector<live_services::Serv
         return;
     screen::SetDnsSetting(view.address, live_services::PickService(services, screen::GetDnsSetting(view.address.saved), fixedAddress, row, true));
     ApplyLiveService(view);
+    UseActiveConsoleAccount(view);
+    // A console that was never at this service has no account to put back: the service is asked for one.
+    PlanConsoleAccountSetup(view, live_profiles::ACCOUNT_SETUP_WAIT_AFTER_ENABLE_MS);
     // Saved or not, the DNS servers as edited are the saved ones again: the tab leaves no change pending on IP ADDRESS.
     screen::SetDnsSetting(view.address, screen::GetDnsSetting(view.address.saved));
 }
@@ -1767,8 +2289,9 @@ void EnableLiveService(screen::View &view, const std::vector<live_services::Serv
 // opens its details.
 void PressOnLive(screen::View &view, Button button)
 {
-    // Without a network (no address yet, no cable) the tab is greyed out and takes no press.
-    if (!screen::GetLiveAvailability().enabled)
+    // Without a network (no address yet, no cable), and while the console's account is worked on, the tab is greyed
+    // out and takes no press.
+    if (!screen::GetLiveTabAvailability(view).enabled)
         return;
     const std::vector<live_services::Service> services = screen::ListLiveServices();
     int last = static_cast<int>(services.size()) - 1;
@@ -1914,12 +2437,16 @@ void PressOnExit(screen::View &view, Button button)
         screen::ExitAction action = actions[static_cast<size_t>(std::clamp(view.exitSelected, 0, count - 1))];
         if (action == screen::ExitAction::BOOT_MANAGER)
             Launch(view, screen::BOOT_MANAGER_PATH, "OXOS Boot Manager", false, true);
-        else if (action == screen::ExitAction::DASHBOARD && Confirm(view, "Leave for the dashboard?"))
+        else if (action == screen::ExitAction::DASHBOARD && Confirm(view, "Leave for the dashboard?")) {
+            CancelConsoleAccountSetup(view);
             GoToDashboard();
-        else if (action == screen::ExitAction::REBOOT && Confirm(view, "Reboot the console?"))
+        } else if (action == screen::ExitAction::REBOOT && Confirm(view, "Reboot the console?")) {
+            CancelConsoleAccountSetup(view);
             xodk::title::Reboot();
-        else if (action == screen::ExitAction::POWER_OFF && Confirm(view, "Switch the console off?"))
+        } else if (action == screen::ExitAction::POWER_OFF && Confirm(view, "Switch the console off?")) {
+            CancelConsoleAccountSetup(view);
             xodk::title::PowerOff();
+        }
     }
 }
 
@@ -2116,16 +2643,19 @@ int main()
     view.bootManager = console_status::Get().oxosKernel && stat(screen::BOOT_MANAGER_PATH, &bootManager) == 0;
     // The TITLES tree opens on the deploy folder, as VS Code's does.
     view.openFolders.insert(screen::TitleNodeKey(dashSettings.devFolder));
-    RefreshTitles(view);
+    titles::StartWorker();
+    BeginTitles(view);
     LoadAddresses(view.address);
     LogLiveService(view.address.saved);
+    // A console that boots into the dash holds the active service's machine account before any title starts.
+    UseActiveConsoleAccount(view);
+    PlanConsoleAccountSetup(view, live_profiles::ACCOUNT_SETUP_WAIT_AFTER_START_MS);
     std::thread(WatchDisc).detach();
     console_status::StartRefreshing();
     SpeedMeter uploads;
     SpeedMeter downloads;
     uint64_t lastSpeed = Ticks();
     uint32_t statusRevision = console_status::GetRevision();
-    uint64_t filesChangedAt = 0;
     uint64_t lastFrame = 0;
     bool liveWasAvailable = true;  // the XBOX LIVE tab could be used at the last frame (screen::GetLiveAvailability)
     for (;;) {
@@ -2153,13 +2683,8 @@ int main()
             statusRevision = revision;
             ShowDebuggerRows(view.address);
         }
-        // The lists are read again once a client has stopped changing files for a moment, not while files move.
-        if (TakeFilesChanged())
-            filesChangedAt = now;
-        if (filesChangedAt != 0 && now - filesChangedAt >= RESCAN_DELAY_MS && view.upload.running == 0) {
-            filesChangedAt = 0;
-            RefreshTitles(view);
-        }
+        // The title list fills in and follows what clients change, a step each turn.
+        StepTitles(view, now);
         // While files move, ten frames a second, so the dash leaves the processor to the transfers.
         bool busy = view.upload.running > 0 || view.download.running > 0;
         if (!screen::IsOpen() || (busy && now - lastFrame < BUSY_FRAME_MS)) {
@@ -2174,6 +2699,7 @@ int main()
             OpenLiveTab(view);
         }
         liveWasAvailable = liveAvailable;
+        StepConsoleAccountSetup(view);
         view.titleDisc = discState == xodk::title::DiscState::TITLE;
         screen::Draw(view);
     }

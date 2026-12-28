@@ -378,6 +378,11 @@ std::string DescribeFailure(Change change, xodk::live::Result result, uint32_t s
         // The page's check has passed the name: what Live still refuses is the profile's own.
         if (change == Change::REQUEST)
             return "OWN GAMERTAG";
+        // An answer to a request is refused for the one the profile sent itself, which only the other user answers.
+        if (change == Change::ACCEPT || change == Change::DECLINE)
+            return "REQUEST WAS SENT BY THIS PROFILE";
+        if (change != Change::NONE)
+            return "NOT POSSIBLE FOR THIS ENTRY";
         break;
     case Result::BUSY:
         return "BUSY, TRY AGAIN";
@@ -414,6 +419,36 @@ std::string DescribeFailure(Change change, xodk::live::Result result, uint32_t s
         break;
     }
     return "FAILED: " + UpperCase(description);
+}
+
+std::string FormatSignInDetails(const SignInFacts &facts)
+{
+    char text[224];
+    std::snprintf(text, sizeof(text),
+                  "detail code 0x%08lX, ticket server error %ld, %lu ticket and %lu gateway datagrams sent, %lu errors not acted on (last %ld), "
+                  "%lu replies not understood (first byte 0x%02X)",
+                  static_cast<unsigned long>(facts.detailCode), static_cast<long>(facts.ticketServerError),
+                  static_cast<unsigned long>(facts.ticketRequests), static_cast<unsigned long>(facts.gatewayRequests),
+                  static_cast<unsigned long>(facts.unheededErrors), static_cast<long>(facts.unheededErrorCode),
+                  static_cast<unsigned long>(facts.unreadReplies), static_cast<unsigned>(facts.unreadReplyType));
+    return text;
+}
+
+std::string DescribeUnreadReplies(xodk::live::Result result, uint32_t unreadReplies)
+{
+    if (result != xodk::live::Result::SERVICE_UNREACHABLE || unreadReplies == 0)
+        return "";
+    return "SERVICE REPLY NOT UNDERSTOOD";
+}
+
+std::string DescribeOtherService(xodk::live::Result result, std::string_view machineDomain, std::string_view profileDomain)
+{
+    using xodk::live::Result;
+    if (result != Result::CONSOLE_NOT_REGISTERED && result != Result::NO_CONSOLE_CREDENTIALS)
+        return "";
+    if (machineDomain.empty() || profileDomain.empty() || live_services::IsSameDomain(machineDomain, profileDomain))
+        return "";
+    return "CONSOLE SET UP FOR " + UpperCase(machineDomain);
 }
 
 }  // namespace dash::live_friends

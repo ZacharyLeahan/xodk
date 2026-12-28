@@ -90,23 +90,27 @@ const char *GetActionLabel(Action action)
     return "";
 }
 
-ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active)
+ActionState GetActionState(Action action, const std::vector<live_services::Service> &services, int highlighted, int active,
+                           const AccountState &account)
 {
     const live_services::Service *service =
         highlighted >= 0 && highlighted < static_cast<int>(services.size()) ? &services[static_cast<size_t>(highlighted)] : nullptr;
     if (service == nullptr)
         return ActionState{false, "NO SERVICE"};
     bool signsUp = !live_services::IsAutomatic(*service) && live_services::IsSameDomain(service->domain, ADD_SERVICE_DOMAIN);
-    if (action != Action::DELETE_PROFILE && !signsUp) {
-        // Default, the original service, is gone: nothing to say but that the two cannot be pressed.
-        if (live_services::IsAutomatic(*service))
-            return ActionState{false, ""};
-        return ActionState{false, "USE " + UpperCase(service->label) + " TO " + GetActionLabel(action)};
-    }
+    // ADD is XODK's own service's. RECOVER is every service's that has a domain in the table: the profiles it brings
+    // back are known by it. For any other service the button with the focus says that it is not supported.
+    bool recovers = !live_services::IsAutomatic(*service) && !service->domain.empty();
+    bool supported = action == Action::DELETE_PROFILE || (action == Action::ADD ? signsUp : recovers);
+    if (!supported)
+        return ActionState{false, NOT_SUPPORTED, true};
     if (active < 0)
         return ActionState{false, "NO ACTIVE SERVICE"};
     if (highlighted != active)
         return ActionState{false, "ENABLE " + UpperCase(service->label) + " TO " + GetActionLabel(action)};
+    // A service that registers no console by itself recovers a profile for a console it knows alone.
+    if (action == Action::RECOVER && !signsUp && !account.matches)
+        return ActionState{false, "CONSOLE NOT REGISTERED WITH " + UpperCase(service->label), false, true};
     return ActionState{true, ""};
 }
 
@@ -227,6 +231,123 @@ std::vector<Fact> ListProfileFacts(const Profile &profile, const std::vector<liv
 std::string FormatDeleteQuestion(std::string_view gamertag)
 {
     return "DELETE " + UpperCase(gamertag) + "?";
+}
+
+// --- The console's account
+
+ConsoleAccountLine FormatConsoleAccount(xodk::live::Result read, std::string_view name, std::string_view domain)
+{
+    ConsoleAccountLine line;
+    if (read == xodk::live::Result::SUCCESS) {
+        line.domain = domain;
+        line.text = UpperCase(name);
+        if (!domain.empty())
+            line.text += "@" + UpperCase(domain);
+        line.isAccount = true;
+        return line;
+    }
+    line.text = read == xodk::live::Result::NO_ACCOUNT ? NO_CONSOLE_ACCOUNT : CONSOLE_ACCOUNT_NOT_READABLE;
+    return line;
+}
+
+std::string GetAccountDomain(const live_services::Service &service)
+{
+    return live_services::IsAutomatic(service) ? std::string() : service.domain;
+}
+
+ConfigStatus JudgeConfig(bool hasActiveService, std::string_view accountDomain, std::string_view activeDomain)
+{
+    if (!hasActiveService || accountDomain.empty())
+        return ConfigStatus::UNKNOWN;
+    if (activeDomain.empty())
+        return ConfigStatus::NOT_VALIDATED;
+    return live_services::IsSameDomain(accountDomain, activeDomain) ? ConfigStatus::OK : ConfigStatus::MISMATCH;
+}
+
+bool NeedsAccountSetup(bool storeRead, std::string_view accountDomain, std::string_view activeDomain)
+{
+    return storeRead && !activeDomain.empty() && !live_services::IsSameDomain(accountDomain, activeDomain);
+}
+
+Availability GetTabAvailability(const Availability &network, const char *busyText)
+{
+    if (!network.enabled)
+        return network;
+    if (busyText != nullptr && busyText[0] != '\0')
+        return Availability{false, busyText};
+    return network;
+}
+
+bool CancelsAccountSetup(Activity activity)
+{
+    return activity != Activity::CHANGE_TAB;
+}
+
+std::string DescribeAccountSetup(xodk::live::Result result, std::string_view serviceName, std::string_view description)
+{
+    using xodk::live::Result;
+    std::string service(serviceName);
+    switch (result) {
+    case Result::SUCCESS:
+        return "console account set for " + service;
+    case Result::CONSOLE_NOT_REGISTERED:
+    case Result::NO_CONSOLE_CREDENTIALS:
+        return service + " gave this console no account";
+    case Result::SERVICE_UNREACHABLE:
+    case Result::NO_NETWORK:
+    case Result::CONNECTION_LOST:
+        return service + " not reachable";
+    case Result::CANCELLED:
+        return "console account setup for " + service + " cancelled";
+    case Result::TIMED_OUT:
+        return "console account setup for " + service + " not finished in time";
+    default:
+        break;
+    }
+    return "console account not set for " + service + ": " + std::string(description);
+}
+
+std::string DescribeNotRegistered(xodk::live::Result result, std::string_view serviceName)
+{
+    if (result != xodk::live::Result::CONSOLE_NOT_REGISTERED || serviceName.empty())
+        return "";
+    return "CONSOLE NOT REGISTERED WITH " + UpperCase(serviceName);
+}
+
+const char *GetConfigLine(ConfigStatus status)
+{
+    switch (status) {
+    case ConfigStatus::OK:
+        return CONFIG_OK;
+    case ConfigStatus::MISMATCH:
+        return CONFIG_MISMATCH;
+    case ConfigStatus::NOT_VALIDATED:
+        return CONFIG_NOT_VALIDATED;
+    case ConfigStatus::UNKNOWN:
+        break;
+    }
+    return nullptr;
+}
+
+std::string DescribeAccountSwitch(xodk::live::Result used, std::string_view domain, std::string_view description)
+{
+    std::string service(domain);
+    if (used == xodk::live::Result::SUCCESS)
+        return "console account set for " + service;
+    if (used == xodk::live::Result::NO_ACCOUNT)
+        return "no console account kept for " + service;
+    return "console account not set for " + service + ": " + std::string(description);
+}
+
+float GetConsoleAccountHeight(float headingHeight, float textHeight)
+{
+    return 6 + headingHeight + 4 + textHeight + 2;
+}
+
+float GetServiceListHeight(int rows, float rowHeight, float available, float linesHeight, float accountHeight)
+{
+    float room = std::max(rowHeight, available - linesHeight - accountHeight);
+    return std::min(static_cast<float>(rows) * rowHeight, room);
 }
 
 }  // namespace dash::live_profiles

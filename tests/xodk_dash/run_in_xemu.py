@@ -355,12 +355,24 @@ def site_info():
     return dict(item.split("=", 1) for item in info[4:].split(";") if "=" in item)
 
 
+def titles_answer(ftp, timeout=30):
+    """The dash's answer to SITE TITLES once it has read all its title folders hold (its "scan" line says complete; the
+    dash reads them a piece at a time), or the answer it gives at timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        answer = ftp.sendcmd("SITE TITLES")
+        if "\tloading\t" not in answer.splitlines()[1] or time.monotonic() >= deadline:
+            return answer
+        time.sleep(0.5)
+
+
 def titles_checks():
     """SITE TITLES lists the title folders (the shipped xodk_dash.ini: E:\\XODK-DEV, the deploy folder) and their titles;
     SITE DEPLOY-FOLDER refuses a folder that is not a title folder."""
     ftp = connect()
     try:
-        answer = ftp.sendcmd("SITE TITLES")
+        answer = titles_answer(ftp)
+        check("SITE TITLES says its list is complete", answer.splitlines()[1].strip().split("\t")[:2] == ["scan", "complete"], answer)
         lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
         check("SITE TITLES names the deploy folder, which is available", ["folder", "E:\\XODK-DEV", "deploy", "available"] in lines, answer)
         titles = [fields[2] for fields in lines if fields[0] == "title"]
@@ -761,7 +773,7 @@ def listed_titles():
     """The XBEs SITE TITLES lists, and its title folders."""
     ftp = connect()
     try:
-        answer = ftp.sendcmd("SITE TITLES")
+        answer = titles_answer(ftp)
     finally:
         ftp.quit()
     lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
@@ -846,7 +858,7 @@ def listed_folders():
     """SITE TITLES' title folders, each with whether it is available."""
     ftp = connect()
     try:
-        answer = ftp.sendcmd("SITE TITLES")
+        answer = titles_answer(ftp)
     finally:
         ftp.quit()
     lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]

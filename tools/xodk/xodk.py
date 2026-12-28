@@ -72,7 +72,8 @@ held=1 while one is held for gdb now, peer the attached gdb's address), and in w
 discovery answer), which does not stop the console; `monitor info` only when that has no answer. --wait-for-title watches
 the same way and stops the console once, to read the frame.
 console: the launcher's FTP side for XODK's VS Code extension: `info` prints its SITE INFO facts, the dev builds in
-the deploy folder and XODK Dash's title folders with their titles (SITE TITLES) as JSON, `deploy-folder` makes one of
+the deploy folder and XODK Dash's title folders with their titles (SITE TITLES) as JSON (titlesComplete false while
+the dash still reads them; --wait-for-titles SECONDS waits for the whole list), `deploy-folder` makes one of
 the title folders the deploy folder, `launch` starts a dev build or any XBE or folder by its path (F:\\Games\\x\\default.xbe, a
 folder's default.xbe) through the launcher's FTP server, or through the debugger (`monitor launch`) when the launcher
 does not answer, `dash` starts XODK Debug Dash the same way (ending the title that runs; OXOS's FTP server when the
@@ -1105,19 +1106,26 @@ def remote_deploy_folder(arguments, facts):
     return DEFAULT_DEPLOY_FOLDER, ftp_path(DEFAULT_DEPLOY_FOLDER)
 
 
-def console_titles(ftp):
-    """XODK Dash's title folders and their titles (SITE TITLES) as [{folder, deploy, available, titles: [{folder, xbes:
-    [{path, name}]}], xbes: [{path, name}]}], each title folder's titles grouped by their own folder and the XBEs
+def read_console_titles(ftp):
+    """XODK Dash's answer to SITE TITLES as (folders, scan). folders: [{folder, deploy, available, titles: [{folder,
+    xbes: [{path, name}]}], xbes: [{path, name}]}], each title folder's titles grouped by their own folder and the XBEs
     directly in it, which have none, in its own xbes; available is false for a title folder the dash cannot list (no
-    such drive or folder; a dash that does not say is taken to list it). None when the launcher does not answer it."""
+    such drive or folder; a dash that does not say is taken to list it). scan: {complete, read, entries}: whether the
+    dash has read all its title folders hold (its "scan" line: a dash reads them a piece at a time, and lists what it
+    has so far), and how many of the entries it has read; a dash from before sends no such line and lists everything
+    it has, so it counts as complete. None when the launcher does not answer SITE TITLES."""
     try:
         answer = ftp.sendcmd("SITE TITLES")
     except ftplib.Error:
         return None
     folders = []
+    scan = {"complete": True, "read": 0, "entries": 0}
     for line in answer.splitlines()[1:-1]:
         fields = line.strip().split("\t")
-        if fields[0] == "folder" and len(fields) >= 3:
+        if fields[0] == "scan" and len(fields) >= 2:
+            counts = [int(field) if field.isdigit() else 0 for field in fields[2:4]] + [0, 0]
+            scan = {"complete": fields[1] != "loading", "read": counts[0], "entries": counts[1]}
+        elif fields[0] == "folder" and len(fields) >= 3:
             folders.append({"folder": fields[1], "deploy": fields[2] == "deploy", "available": fields[3:4] != ["unavailable"], "titles": [],
                             "xbes": []})
         elif fields[0] == "title" and len(fields) >= 4:
@@ -1133,12 +1141,32 @@ def console_titles(ftp):
                 title = {"folder": title_folder, "xbes": []}
                 location["titles"].append(title)
             title["xbes"].append({"path": fields[2], "name": fields[3]})
-    return folders
+    return folders, scan
+
+
+def console_titles(ftp):
+    """The title folders of read_console_titles alone; None when the launcher does not answer SITE TITLES."""
+    answer = read_console_titles(ftp)
+    return None if answer is None else answer[0]
+
+
+def wait_for_console_titles(ftp, seconds, pause=0.5):
+    """read_console_titles, asked again until the dash has read all its title folders hold or seconds have passed
+    (0: asked once). The answer it ends with, complete or not; None when the launcher does not answer SITE TITLES."""
+    deadline = time.monotonic() + seconds
+    while True:
+        answer = read_console_titles(ftp)
+        if answer is None or answer[1]["complete"] or time.monotonic() >= deadline:
+            return answer
+        time.sleep(pause)
 
 
 def console_info(arguments):
     """Prints the launcher's facts (SITE INFO), the dev builds in the deploy folder and the title folders with their
-    titles (SITE TITLES; for an older dash, the deploy folder's builds) as one line of JSON."""
+    titles (SITE TITLES; for an older dash, the deploy folder's builds) as one line of JSON. titlesComplete is false
+    while the dash still reads its title folders: titleFolders then holds what it has read so far (titlesRead of
+    titlesEntries entries). --wait-for-titles SECONDS asks again until the list is complete, and says so on the error
+    output when it is not by then."""
     with open_console_ftp(arguments) as ftp:
         facts = console_facts(ftp)
         folder, remote = remote_deploy_folder(arguments, facts)
@@ -1147,11 +1175,19 @@ def console_info(arguments):
             builds = sorted(name for name, entry in ftp.mlsd(remote) if entry.get("type") == "dir" and name not in (".", ".."))
         except ftplib.Error:
             pass
-        title_folders = console_titles(ftp) if facts else None
-        if title_folders is None:
+        wait = getattr(arguments, "wait_for_titles", 0) or 0
+        answer = wait_for_console_titles(ftp, wait) if facts else None
+        scan = {"complete": True, "read": 0, "entries": 0}
+        if answer is None:
             title_folders = [{"folder": folder, "deploy": True, "titles": [
                 {"folder": f"{folder}\\{name}", "xbes": [{"path": f"{folder}\\{name}\\default.xbe", "name": name}]} for name in builds]}]
+        else:
+            title_folders, scan = answer
+        if wait and not scan["complete"]:
+            say(f"the dash was still reading its title folders after {wait:g} s ({scan['read']} of {scan['entries']} entries read): "
+                "the title list is incomplete")
         print(json.dumps({"facts": facts, "deployFolder": folder, "builds": builds, "titleFolders": title_folders,
+                          "titlesComplete": scan["complete"], "titlesRead": scan["read"], "titlesEntries": scan["entries"],
                           "greeting": ftp.getwelcome()}), flush=True)
 
 
@@ -12502,6 +12538,10 @@ def main():
                                                              ": picks its console's launcher when several answer"))
         if name == "dash":
             sub.add_argument("--timeout", type=float, default=40, help="seconds for the launchers to come up, together")
+        if name == "info":
+            sub.add_argument("--wait-for-titles", type=float, default=0, metavar="SECONDS",
+                             help="ask again until the dash has read all its title folders hold, for at most SECONDS (default: once; "
+                                  "titlesComplete in the JSON says whether the list is complete)")
         if name == "list":
             sub.add_argument("path", help="a folder on the console (/ for the drives)")
         if name == "deploy-folder":

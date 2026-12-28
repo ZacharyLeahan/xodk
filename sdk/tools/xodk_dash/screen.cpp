@@ -12,6 +12,7 @@
 #include <SDL3/SDL_time.h>
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -86,6 +87,10 @@ constexpr float LETTER_SPACING = 0.7f;
 struct State {
     bool open = false;
     canvas::Texture *logo = nullptr;
+    titles::PictureSlots pictureSlots;             // which titles' pictures the screen holds
+    // Their textures, by slot. A slot that was freed keeps its texture, which the next picture of the same size is
+    // written into (canvas::UpdateTexture): scrolling then makes and frees no GPU memory, and allocates nothing for it.
+    canvas::Texture *pictureTextures[titles::MAX_TITLE_PICTURES] = {};
     float width = 640;          // the canvas: 640 or 854
     float tabsY = 160;          // the top of the tabs and of the console card, under the address panel
     float panelBottom = 448;    // their bottom
@@ -713,31 +718,40 @@ void DrawCard(const View &view, const console_status::ConsoleStatus &console, fl
 
 // --- The TITLES tab: the title folders as a tree
 
-// Whether the title folder location holds subfolders.
-bool HasSubfolders(const View &view, const std::string &location)
-{
-    for (const titles::Subfolder &subfolder : view.titleList.subfolders) {
-        if (subfolder.location == location && subfolder.parent == location)
-            return true;
-    }
-    return false;
-}
-
 // Whether node's row shows a development build's size and deploy time: a title's folder in the deploy folder, and an
-// XBE there without a folder of its own.
+// XBE there without a folder of its own, once it is read.
 bool ShowsDeployInfo(const View &view, const TitleNode &node)
 {
-    if (!node.deploy)
+    if (!node.deploy || node.title < 0)
         return false;
     if (node.kind == TitleNodeKind::FOLDER)
         return true;
     return node.kind == TitleNodeKind::XBE && !view.titleList.titles[static_cast<size_t>(node.title)].ownsFolder;
 }
 
-// A node of the title folders' tree as the tree widget draws it: title folders and subfolders by their names, titles'
-// folders as titles (the tree's large labels, which the theme draws in the text's colour at the text's size), XBEs by
-// their file names with their certificate's name after them; at the right a title folder's count, a development
-// build's size and deploy time. A title folder that cannot be listed is dim, says so and does not open.
+// What a title folder's row says at its right: that it is still read, how many titles it holds, or that it holds none.
+constexpr const char *LOADING_TEXT = "LOADING...";
+
+void FormatTitleCount(const TitleNode &node, std::string &info)
+{
+    if (node.unavailable) {
+        info.clear();
+    } else if (node.loading) {
+        info.assign(LOADING_TEXT);
+    } else if (node.count > 0) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%d %s", node.count, node.count == 1 ? "TITLE" : "TITLES");
+        info.assign(text);
+    } else {
+        info.assign(node.hasFolders ? "" : "NO TITLES");
+    }
+}
+
+// A node of the title folders' tree as the tree widget draws it: title folders and plain folders by their names (a
+// folder not read yet is a plain one until it is), titles' folders as titles (the tree's large labels, which the theme
+// draws in the text's colour at the text's size), XBEs by their file names with their certificate's name after them;
+// at the right a title folder's count, a development build's size and deploy time. A title folder that cannot be
+// listed is dim, says so and does not open. The row's picture is put in afterwards (BindTitlePictures).
 ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
 {
     ui::TreeNode tree;
@@ -755,10 +769,7 @@ ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
         tree.expandable = true;
         tree.highlighted = node.deploy;
         tree.note = node.deploy ? "(DEPLOY TARGET)" : "";
-        if (node.count > 0)
-            tree.info = std::to_string(node.count) + (node.count == 1 ? " TITLE" : " TITLES");
-        else if (!HasSubfolders(view, node.location))
-            tree.info = "NO TITLES";
+        FormatTitleCount(node, tree.info);
         break;
     case TitleNodeKind::SUBFOLDER:
         tree.label = node.label;
@@ -773,12 +784,18 @@ ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
         break;
     }
     case TitleNodeKind::XBE: {
-        const titles::InstalledTitle &title = view.titleList.titles[static_cast<size_t>(node.title)];
         tree.label = ui::UpperCase(node.label);
         tree.icon = ui::TreeIcon::FILE;
-        tree.detail = title.certificateName.empty() ? "" : "(" + title.certificateName + ")";
+        if (node.title >= 0) {
+            const titles::InstalledTitle &title = view.titleList.titles[static_cast<size_t>(node.title)];
+            tree.detail = title.certificateName.empty() ? "" : "(" + title.certificateName + ")";
+        }
         break;
     }
+    case TitleNodeKind::LOADING:
+        tree.label = node.label;
+        tree.dimmed = true;
+        break;
     }
     if (ShowsDeployInfo(view, node)) {
         char info[64];
@@ -788,56 +805,131 @@ ui::TreeNode MakeTreeNode(const View &view, const TitleNode &node)
     return tree;
 }
 
-// The index of the selected node in nodes, 0 when it is not there.
-size_t FindSelectedNode(const View &view, const std::vector<TitleNode> &nodes)
-{
-    for (size_t index = 0; index < nodes.size(); index++) {
-        if (nodes[index].key == view.selectedNode)
-            return index;
-    }
-    return 0;
-}
-
-// The TITLES tab's nodes and the rows the tree draws for them, made again only when the titles, the open folders or the
-// settings change. Once a minute the deploy times are written again into the rows' own strings (a deploy time shows the
-// time of day, or the date once the day has passed, and the clock may be set after the start): a steady frame builds
-// no strings, and the minute's update allocates nothing.
+// The TITLES tab's nodes and the rows the tree draws for them. They are made again whole only when rows are added or
+// removed (a folder opens or closes, a folder's names arrive, the settings change); when an entry's details arrive,
+// its own row alone is made again, so a folder of hundreds of titles fills in without the list being built once more.
+// Once a minute the deploy times are written again into the rows' own strings (a deploy time shows the time of day, or
+// the date once the day has passed, and the clock may be set after the start). A steady frame builds no strings.
 struct TitleTree {
     bool made = false;
     uint32_t treeRevision = 0;
+    uint32_t structureRevision = 0;
+    uint32_t detailRevision = 0;
     uint32_t settingsRevision = 0;
     int64_t minute = 0;
     std::vector<TitleNode> nodes;
     std::vector<ui::TreeNode> rows;
+    std::string selectedKey;       // the selected node's key when selected was found
+    size_t selected = 0;           // its index in nodes, 0 when it is not there
+    int direction = 0;             // the way the selection moved last: -1 up, 1 down
+    bool focusStale = true;        // the rows around the selection changed: the focus and the pictures follow
+    titles::Focus focus;           // what the list should read first
+    std::vector<int> wantedPictures;   // the titles whose pictures the rows around the selection show
+    std::vector<int> releasedSlots;    // scratch: the picture slots PlanPictureSlots freed
+    size_t boundFirst = 0;         // the rows that may hold a picture's texture: [boundFirst, boundEnd)
+    size_t boundEnd = 0;
 };
+
+TitleTree titleTree;
+
+// Gives each row around the selected one the texture of its picture, where the screen holds it, and takes the
+// textures out of the rows that were given one before: only rows in that band draw pictures.
+void BindTitlePictures(TitleTree &tree)
+{
+    for (size_t index = tree.boundFirst; index < tree.boundEnd && index < tree.rows.size(); index++)
+        tree.rows[index].picture = nullptr;
+    size_t reach = static_cast<size_t>(PICTURE_ROWS);
+    tree.boundFirst = tree.selected > reach ? tree.selected - reach : 0;
+    tree.boundEnd = std::min(tree.rows.size(), tree.selected + reach + 1);
+    for (size_t index = tree.boundFirst; index < tree.boundEnd; index++) {
+        int slot = titles::FindPictureSlot(state.pictureSlots, tree.nodes[index].picture);
+        tree.rows[index].picture = slot >= 0 ? state.pictureTextures[static_cast<size_t>(slot)] : nullptr;
+    }
+}
+
+// What follows the rows around the selection: which entries the list reads first, which pictures the screen keeps
+// (the others' textures are destroyed) and which it still waits for.
+void UpdateTitleFocus(TitleTree &tree)
+{
+    FindFocus(tree.nodes, tree.selected, tree.direction, &tree.focus, &tree.wantedPictures);
+    tree.focus.urgent = tree.selected < tree.nodes.size() ? tree.nodes[tree.selected].entry : titles::EntryRef{};
+    // The slots of the rows that left are free for the pictures that come (their textures stay, to be written into).
+    titles::PlanPictureSlots(&state.pictureSlots, tree.wantedPictures, &tree.releasedSlots, &tree.focus.pictures);
+    // Without a screen no texture is made: no picture is asked for.
+    if (!state.open)
+        tree.focus.pictures.clear();
+    BindTitlePictures(tree);
+    tree.focusStale = false;
+}
 
 const TitleTree &CurrentTitleTree(const View &view)
 {
-    static TitleTree tree;
+    TitleTree &tree = titleTree;
+    const titles::TitleList &list = view.titleList;
     SDL_Time now = 0;
     int64_t minute = SDL_GetCurrentTime(&now) ? static_cast<int64_t>(now / (SDL_NS_PER_SECOND * 60)) : 0;
     uint32_t settingsRevision = settings::GetRevision();
-    if (tree.made && tree.treeRevision == view.treeRevision && tree.settingsRevision == settingsRevision) {
-        if (tree.minute == minute)
-            return tree;
+    bool whole = !tree.made || tree.treeRevision != view.treeRevision || tree.structureRevision != list.structureRevision
+                 || tree.settingsRevision != settingsRevision;
+    if (whole) {
+        tree.made = true;
+        tree.treeRevision = view.treeRevision;
+        tree.structureRevision = list.structureRevision;
+        tree.detailRevision = list.detailRevision;
+        tree.settingsRevision = settingsRevision;
+        tree.minute = minute;
+        tree.nodes = ListTitleNodes(list, view.openFolders);
+        tree.rows.clear();
+        for (const TitleNode &node : tree.nodes)
+            tree.rows.push_back(MakeTreeNode(view, node));
+        tree.selectedKey.clear();
+        tree.boundFirst = 0;
+        tree.boundEnd = 0;
+        tree.focusStale = true;
+    } else if (tree.detailRevision != list.detailRevision) {
+        // Details arrived: the rows of the entries that changed, and the title folders' counts.
+        tree.detailRevision = list.detailRevision;
+        for (size_t index = 0; index < tree.nodes.size(); index++) {
+            TitleNode &node = tree.nodes[index];
+            if (node.entry.folder < 0)
+                continue;
+            const titles::ListedFolder &folder = list.listedFolders[static_cast<size_t>(node.entry.folder)];
+            if (node.kind == TitleNodeKind::TITLE_FOLDER) {
+                RefreshTitleNode(list, view.openFolders, &node);
+                static std::string info;
+                FormatTitleCount(node, info);
+                if (tree.rows[index].info != info)
+                    tree.rows[index].info.assign(info);
+            } else if (node.entry.entry >= 0 && folder.entries[static_cast<size_t>(node.entry.entry)].version != node.version) {
+                RefreshTitleNode(list, view.openFolders, &node);
+                tree.rows[index] = MakeTreeNode(view, node);
+            }
+        }
+        tree.focusStale = true;
+    } else if (tree.minute != minute) {
         tree.minute = minute;
         for (size_t index = 0; index < tree.nodes.size(); index++) {
             const TitleNode &node = tree.nodes[index];
             if (!ShowsDeployInfo(view, node))
                 continue;
             char info[64];
-            tree.rows[index].info.assign(FormatDeployInfo(info, view.titleList.titles[static_cast<size_t>(node.title)]));
+            tree.rows[index].info.assign(FormatDeployInfo(info, list.titles[static_cast<size_t>(node.title)]));
         }
-        return tree;
     }
-    tree.made = true;
-    tree.treeRevision = view.treeRevision;
-    tree.settingsRevision = settingsRevision;
-    tree.minute = minute;
-    tree.nodes = ListTitleNodes(view);
-    tree.rows.clear();
-    for (const TitleNode &node : tree.nodes)
-        tree.rows.push_back(MakeTreeNode(view, node));
+    if (tree.selectedKey != view.selectedNode || whole) {
+        size_t before = tree.selected;
+        tree.selected = 0;
+        for (size_t index = 0; index < tree.nodes.size(); index++) {
+            if (tree.nodes[index].key == view.selectedNode)
+                tree.selected = index;
+        }
+        if (!whole && tree.selected != before)
+            tree.direction = tree.selected > before ? 1 : -1;
+        tree.selectedKey = view.selectedNode;
+        tree.focusStale = true;
+    }
+    if (tree.focusStale)
+        UpdateTitleFocus(tree);
     return tree;
 }
 
@@ -848,8 +940,7 @@ void DrawBuilds(const View &view, const Rect &panel, float slide)
     if (tree.nodes.empty())
         return;
     ui::OffsetScope slideIn((1 - slide) * 30, 0);
-    ui::DrawTree(Rect{panel.x + 8, panel.y + 8, panel.w - 14, panel.h - 16}, tree.rows, static_cast<int>(FindSelectedNode(view, tree.nodes)),
-                 state.titles);
+    ui::DrawTree(Rect{panel.x + 8, panel.y + 8, panel.w - 14, panel.h - 16}, tree.rows, static_cast<int>(tree.selected), state.titles);
 }
 
 // The question before a build is deleted, or why it cannot be. The dialog is kept and made again only when what it
@@ -897,7 +988,7 @@ void DrawQuestion(const View &view)
     if (dialog.kind != kind || madeQuestion != view.question || madeDetail != view.questionDetail || madeAlert != view.questionAlert
         || madeAlternative != view.questionAlternative || madeKeepsCase != view.questionKeepsCase || dialog.cancellable != view.questionCancellable) {
         dialog.kind = kind;
-        dialog.title = ui::UpperCase(view.question);
+        dialog.title = view.questionKeepsCase ? view.question : ui::UpperCase(view.question);
         dialog.detail = view.questionKeepsCase ? view.questionDetail : ui::UpperCase(view.questionDetail);
         dialog.alert = ui::UpperCase(view.questionAlert);
         dialog.body = "PLEASE WAIT";
@@ -1092,17 +1183,18 @@ void DrawLegend(const View &view)
     } else {
         legend.Add(triggers, "TABS");
         if (view.tab == Tab::TITLES) {
-            const std::vector<TitleNode> &nodes = CurrentTitleTree(view).nodes;
+            const TitleTree &tree = CurrentTitleTree(view);
+            const std::vector<TitleNode> &nodes = tree.nodes;
             if (!nodes.empty()) {
-                const TitleNode &node = nodes[FindSelectedNode(view, nodes)];
-                // A title folder that cannot be listed has no action; DELETE shows only where B deletes.
-                if (!node.unavailable)
+                const TitleNode &node = nodes[tree.selected];
+                // A title folder that cannot be listed and a loading row have no action; DELETE shows only where B deletes.
+                if (!node.unavailable && node.kind != TitleNodeKind::LOADING)
                     legend.Add(Button::A, node.kind == TitleNodeKind::XBE ? "LAUNCH" : node.open ? "CLOSE" : "OPEN");
                 if (node.deletable)
                     legend.Add(Button::B, "DELETE");
             }
-        } else if (view.tab == Tab::LIVE && !GetLiveAvailability().enabled) {
-            // Without a network the tab takes no press.
+        } else if (view.tab == Tab::LIVE && !GetLiveTabAvailability(view).enabled) {
+            // Without a network, and while the console's account is worked on, the tab takes no press.
         } else if (view.tab == Tab::LIVE && view.livePane == live_profiles::Pane::PROFILES) {
             // A opens the highlighted profile's dialog; an action is pressed only while it is enabled.
             static const ui::ButtonGlyph left = ui::PillGlyph("LEFT");
@@ -1259,93 +1351,14 @@ void DrawAddressRow(const AddressEditor &editor, int index, const Rect &row)
 
 }  // namespace
 
-std::string TitleNodeKey(const std::string &location, const std::string &path)
+const std::vector<TitleNode> &GetTitleNodes(const View &view)
 {
-    std::string key = location;
-    if (!path.empty()) {
-        size_t start = path.size() > location.size() && path[location.size()] == '\\' ? location.size() + 1 : location.size();
-        key += ">" + path.substr(std::min(start, path.size()));
-    }
-    for (char &character : key) {
-        if (character >= 'A' && character <= 'Z')
-            character = static_cast<char>(character - 'A' + 'a');
-    }
-    return key;
+    return CurrentTitleTree(view).nodes;
 }
 
-namespace {
-
-// Adds the nodes under the open folder container (a title folder or a subfolder) at depth: its subfolders first, then its
-// titles' folders, each followed by its XBEs when it is open, then container's own XBEs: folders before files, as a
-// file manager lists them, each kind by name. Returns how many titles container holds: its titles' folders and its own
-// XBEs.
-int AddFolderNodes(const View &view, const settings::DashSettings &dashSettings, const std::string &location, const std::string &container,
-                   int depth, bool deploy, std::vector<TitleNode> &nodes)
+const titles::Focus &GetTitleFocus(const View &view)
 {
-    const titles::TitleList &list = view.titleList;
-    for (const titles::Subfolder &subfolder : list.subfolders) {
-        if (subfolder.location != location || !settings::IsSameFolder(subfolder.parent, container))
-            continue;
-        std::string key = TitleNodeKey(location, subfolder.path);
-        bool open = view.openFolders.contains(key);
-        nodes.push_back(TitleNode{TitleNodeKind::SUBFOLDER, depth, key, subfolder.name, -1, open, deploy, false, false, 0, subfolder.path, location});
-        if (open)
-            AddFolderNodes(view, dashSettings, location, subfolder.path, depth + 1, deploy, nodes);
-    }
-    // A folder's XBEs come together, and the XBEs without a folder after the folders (titles::ListFolder).
-    int titleCount = 0;
-    for (size_t index = 0; index < list.titles.size();) {
-        const titles::InstalledTitle &first = list.titles[index];
-        size_t end = index + 1;
-        while (first.ownsFolder && end < list.titles.size() && list.titles[end].ownsFolder && list.titles[end].location == first.location &&
-               list.titles[end].parent == first.parent && list.titles[end].folder == first.folder)
-            end++;
-        if (first.location == location && settings::IsSameFolder(first.parent, container)) {
-            titleCount++;
-            bool deletable = titles::CheckDelete(first, dashSettings.titleFolders) == titles::DeleteAnswer::FOLDER;
-            if (first.ownsFolder) {
-                std::string folderPath = titles::GetOwnFolder(first);
-                std::string folderKey = TitleNodeKey(location, folderPath);
-                bool folderOpen = view.openFolders.contains(folderKey);
-                nodes.push_back(TitleNode{TitleNodeKind::FOLDER, depth, folderKey, first.folder, static_cast<int>(index), folderOpen, deploy, deletable,
-                                          false, static_cast<int>(end - index), folderPath, location});
-                for (size_t xbe = index; folderOpen && xbe < end; xbe++) {
-                    const titles::InstalledTitle &title = list.titles[xbe];
-                    nodes.push_back(TitleNode{TitleNodeKind::XBE, depth + 1, TitleNodeKey(location, title.path), title.file, static_cast<int>(xbe),
-                                              false, deploy, deletable, false, 0, title.path, location});
-                }
-            } else {
-                nodes.push_back(TitleNode{TitleNodeKind::XBE, depth, TitleNodeKey(location, first.path), first.file, static_cast<int>(index), false,
-                                          deploy, deletable, false, 0, first.path, location});
-            }
-        }
-        index = end;
-    }
-    return titleCount;
-}
-
-}  // namespace
-
-std::vector<TitleNode> ListTitleNodes(const View &view)
-{
-    std::vector<TitleNode> nodes;
-    const settings::DashSettings dashSettings = settings::Get();
-    for (const std::string &location : dashSettings.titleFolders) {
-        bool deploy = dashSettings.IsDeployFolder(location);
-        std::string locationKey = TitleNodeKey(location);
-        // A title folder that cannot be listed stays where it is in the list, closed.
-        bool unavailable = !titles::IsAvailable(view.titleList, location);
-        bool open = !unavailable && view.openFolders.contains(locationKey);
-        size_t heading = nodes.size();
-        nodes.push_back(TitleNode{TitleNodeKind::TITLE_FOLDER, 0, locationKey, titles::FormatTitleFolder(location), -1, open, deploy, false, unavailable,
-                                  0, location, location});
-        // A closed title folder still counts its titles: its nodes are made, then dropped.
-        int count = AddFolderNodes(view, dashSettings, location, location, 1, deploy, nodes);
-        nodes[heading].count = count;
-        if (!open)
-            nodes.resize(heading + 1);
-    }
-    return nodes;
+    return CurrentTitleTree(view).focus;
 }
 
 std::vector<ExitAction> ListExitActions(const View &view)
@@ -1382,6 +1395,11 @@ bool IsAddressRowSelectable(const AddressEditor &editor, int row)
         return editor.values.manual
                || (editor.values.manualDns && address_settings::IsDnsServer(static_cast<address_settings::Address>(row - FIRST_ADDRESS_ROW)));
     return true;
+}
+
+live_profiles::Availability GetLiveTabAvailability(const View &view)
+{
+    return live_profiles::GetTabAvailability(GetLiveAvailability(), view.accountBusyText.c_str());
 }
 
 live_profiles::Availability GetLiveAvailability()
@@ -1750,6 +1768,7 @@ struct ProfileRows {
     std::vector<int> profiles;    // the listed profiles' places in View::profiles
     std::vector<std::string> labels;  // each one's row: its gamertag, and its domain in brackets where domains are shown
     live_profiles::ActionState actions[live_profiles::ACTION_COUNT];
+    bool accountMatches = true;   // what the actions were made for: the console's account against the active service
 };
 
 const ProfileRows &CurrentProfileRows(const View &view, float width)
@@ -1757,9 +1776,11 @@ const ProfileRows &CurrentProfileRows(const View &view, float width)
     static ProfileRows shown;
     const LiveRows &services = CurrentLiveRows(view.address);
     int service = GetHighlightedService(view, services);
+    live_profiles::AccountState account{view.configStatus == live_profiles::ConfigStatus::OK};
     if (shown.made && shown.profilesRevision == view.profilesRevision && shown.settingsRevision == services.settingsRevision && shown.service == service
-        && shown.active == services.active && shown.width == width)
+        && shown.active == services.active && shown.width == width && shown.accountMatches == account.matches)
         return shown;
+    shown.accountMatches = account.matches;
     shown.made = true;
     shown.profilesRevision = view.profilesRevision;
     shown.settingsRevision = services.settingsRevision;
@@ -1774,7 +1795,8 @@ const ProfileRows &CurrentProfileRows(const View &view, float width)
         shown.labels.push_back(live_profiles::FormatProfileRow(profile.gamertag, domains ? profile.domain : "", width, MeasureRowText));
     }
     for (int index = 0; index < live_profiles::ACTION_COUNT; index++)
-        shown.actions[index] = live_profiles::GetActionState(static_cast<live_profiles::Action>(index), services.services, service, services.active);
+        shown.actions[index] =
+            live_profiles::GetActionState(static_cast<live_profiles::Action>(index), services.services, service, services.active, account);
     return shown;
 }
 
@@ -1807,10 +1829,6 @@ bool IsProfileActionUsable(const View &view)
     const ProfileRows &shown = CurrentProfileRows(view, profileTextWidth);
     return shown.actions[std::clamp(view.liveProfile.action, 0, live_profiles::ACTION_COUNT - 1)].enabled;
 }
-
-// The note at the foot of the tab, under both panels, in the warning colour and in capitals as the rest of the screen:
-// a service is reached by its DNS servers.
-constexpr const char *LIVE_NOTE = "XBOX LIVE REVIVAL SERVICES REQUIRES DNS REROUTING";
 
 // One of the profiles panel's actions, or a button of the profile dialog: a button in the text's font, which a
 // friend's row and the narrow panel of a 640-unit screen have room for (a box button's larger font has not). Lit
@@ -1850,9 +1868,15 @@ void DrawServicePane(const View &view, const Rect &pane)
     float top = pane.y + 6 + ui::GetHeadingHeight() + 4;
     int count = static_cast<int>(shown.rows.size());
     int highlighted = GetHighlightedService(view, shown);
-    // The custom servers' line under the list.
+    // Under the list: the custom servers' line, then the console's account as a section of its own. The list is as
+    // tall as its rows; when the panel is too short for them it scrolls, and the section stays in view.
+    float headingHeight = ui::GetHeadingHeight();
     float noteHeight = shown.custom.empty() ? 0 : textHeight + 6;
-    float bottom = pane.y + pane.h - LIVE_PANE_PADDING - noteHeight;
+    float available = pane.y + pane.h - LIVE_PANE_PADDING - top;
+    const live_profiles::ConsoleAccountLine &account = view.consoleAccount;
+    float accountHeight = live_profiles::GetConsoleAccountHeight(headingHeight, textHeight);
+    float bottom = top + live_profiles::GetServiceListHeight(count, ROW_H, available, noteHeight, accountHeight);
+    float accountTop = bottom + noteHeight;
     ui::ListView rows = ui::BeginList(Rect{inner, top, innerWidth, bottom - top}, count, ROW_H, focused ? highlighted : -1, state.liveServices);
     static std::string shortened;
     for (int index = 0; index < count; index++) {
@@ -1875,6 +1899,11 @@ void DrawServicePane(const View &view, const Rect &pane)
     ui::EndList(rows);
     if (!shown.custom.empty())
         ui::DrawText(inner, bottom + 6, ui::ShortenToWidth(shown.custom, innerWidth, 1, shortened), DIM_TEXT);
+    // The machine account the console stores, as its service sees it; words in its place are translated.
+    ui::DrawHeading(inner, accountTop + 6, innerWidth, ui::Translate(live_profiles::CONSOLE_ACCOUNT_HEADING));
+    std::string_view accountText = account.isAccount ? std::string_view(account.text) : ui::Translate(account.text);
+    float accountY = accountTop + 6 + headingHeight + 4;
+    ui::DrawText(inner, accountY, ui::ShortenToWidth(accountText, innerWidth, 1, shortened), account.isAccount ? TEXT : DIM_TEXT);
 }
 
 // The profiles panel, headed REGISTERED GAMERTAGS: the stored users of the highlighted service, each with its gamertag
@@ -1925,8 +1954,13 @@ void DrawProfilesPane(const View &view, const Rect &pane)
         bool highlighted = focused && selection.onActions && selection.action == index;
         DrawActionButton(Rect{inner + static_cast<float>(index) * (buttonWidth + ACTION_BUTTON_GAP), buttonsY, buttonWidth, ACTION_BUTTON_HEIGHT},
                          live_profiles::GetActionLabel(static_cast<live_profiles::Action>(index)), highlighted, actionState.enabled);
-        if (highlighted && !actionState.enabled)
-            ui::DrawCentredText(pane.x + pane.w / 2, hintY, ui::ShortenToWidth(actionState.hint, innerWidth, 1, shortened), DIM_TEXT);
+        // Why the button with the focus cannot be pressed: an action the service has not, in the warning colour and
+        // translated; a reason that names a service, as it is.
+        if (highlighted && !actionState.enabled) {
+            std::string_view hint = actionState.unsupported ? ui::Translate(actionState.hint) : std::string_view(actionState.hint);
+            ui::DrawCentredText(pane.x + pane.w / 2, hintY, ui::ShortenToWidth(hint, innerWidth, 1, shortened),
+                                actionState.unsupported || actionState.accountBlocked ? AMBER : DIM_TEXT);
+        }
     }
 }
 
@@ -1950,11 +1984,12 @@ void DrawLiveVeil(const Rect &services, const Rect &profiles, std::string_view r
 }
 
 // The tab's panel as two panels side by side, the services left and the highlighted service's profiles right, and
-// the note at its foot under both, which stays where it is whatever the panels show. While the network is not up
+// the line at its foot under both that says whether the console's account is the active service's. While the network is not up
 // (no address yet, or no cable) the panels are greyed out and say why.
 void DrawLiveTab(const View &view, const Rect &panel)
 {
-    live_profiles::Availability availability = GetLiveAvailability();
+    // The panels are veiled without a network, and with the same veil while the console's account is worked on.
+    live_profiles::Availability availability = GetLiveTabAvailability(view);
     livePanesEnabled = availability.enabled;
     float textHeight = ui::GetTextHeight();
     float noteY = panel.y + panel.h - 8 - textHeight;
@@ -1969,8 +2004,20 @@ void DrawLiveTab(const View &view, const Rect &panel)
     DrawProfilesPane(view, profiles);
     if (!availability.enabled)
         DrawLiveVeil(services, profiles, availability.reason);
+    // Green when the console's account is the active service's, red when it is another's or cannot be compared; no
+    // line when there is nothing to say, and none over panels that are greyed out.
+    // The foot line has results alone, and nothing while the panels are veiled: green when the console's account is
+    // the active service's, red when it is another's or cannot be compared, and a service that refused the console by
+    // name, where the account would only read as not matching.
+    const char *config = availability.enabled ? live_profiles::GetConfigLine(view.configStatus) : nullptr;
+    bool refused = availability.enabled && !view.notRegisteredLine.empty() && view.configStatus != live_profiles::ConfigStatus::OK;
     static std::string shortened;
-    ui::DrawCentredText(panel.x + panel.w / 2, noteY, ui::ShortenToWidth(LIVE_NOTE, panel.w - 28, 1, shortened), AMBER);
+    if (refused) {
+        ui::DrawCentredText(panel.x + panel.w / 2, noteY, ui::ShortenToWidth(view.notRegisteredLine, panel.w - 28, 1, shortened), RED);
+    } else if (config != nullptr) {
+        Colour colour = view.configStatus == live_profiles::ConfigStatus::OK ? GREEN : RED;
+        ui::DrawCentredText(panel.x + panel.w / 2, noteY, ui::ShortenToWidth(ui::Translate(config), panel.w - 28, 1, shortened), colour);
+    }
 }
 
 // --- The profile dialog
@@ -2235,10 +2282,69 @@ bool Open()
     return true;
 }
 
+uint32_t GetTitlePictureSide()
+{
+    // ui::DrawTree draws a row's picture 2 units lower than the row, whose height is the theme's.
+    constexpr uint32_t SMALLEST_SIDE = 16;
+    constexpr uint32_t LARGEST_SIDE = 128;
+    if (!state.open)
+        return titles::DEFAULT_PICTURE_SIDE;
+    float units = ui::GetTheme().treeRowHeight > 0 ? ui::GetTheme().treeRowHeight : ui::TREE_ROW_HEIGHT;
+    float pixels = (units - 2) * canvas::GetPixelsPerLogicalUnit().y;
+    return std::bit_ceil(std::clamp(static_cast<uint32_t>(std::ceil(pixels)), SMALLEST_SIDE, LARGEST_SIDE));
+}
+
+bool AddTitlePicture(const View &view, int title, const titles::TitlePicture &picture)
+{
+    TitleTree &tree = titleTree;
+    static_cast<void>(CurrentTitleTree(view));
+    bool wanted = std::find(tree.wantedPictures.begin(), tree.wantedPictures.end(), title) != tree.wantedPictures.end();
+    if (!state.open || !wanted || titles::FindPictureSlot(state.pictureSlots, title) >= 0)
+        return true;
+    bool whole = picture.pixels.size() == static_cast<size_t>(picture.width) * picture.height && !picture.pixels.empty();
+    int slot = whole ? titles::TakePictureSlot(&state.pictureSlots, title) : -1;
+    if (slot < 0) {
+        if (!whole)
+            Log(LogKind::WARNING, "title picture: not a whole picture");
+        return whole;
+    }
+    // The slot's texture from the picture it held before is written over when it has this picture's size (no row shows
+    // it now, and nothing was drawn since the last frame went out: the main loop steps the list before it draws).
+    canvas::Texture *&texture = state.pictureTextures[static_cast<size_t>(slot)];
+    int width = static_cast<int>(picture.width);
+    int height = static_cast<int>(picture.height);
+    bool fits = texture != nullptr && canvas::GetTextureWidth(texture) == width && canvas::GetTextureHeight(texture) == height;
+    if (!fits || !canvas::UpdateTexture(texture, picture.pixels.data())) {
+        canvas::DestroyTexture(texture);
+        texture = canvas::CreateTexture(width, height, picture.pixels.data(), canvas::Filter::LINEAR);
+    }
+    if (texture == nullptr) {
+        // The slot is free again; the title's picture is not asked for again (the caller marks it).
+        state.pictureSlots.titles[slot] = -1;
+        state.pictureSlots.used--;
+        Log(LogKind::WARNING, "title picture: no texture for it");
+        return false;
+    }
+    tree.focusStale = true;
+    return true;
+}
+
+void DropTitlePictures()
+{
+    for (canvas::Texture *&texture : state.pictureTextures) {
+        canvas::DestroyTexture(texture);
+        texture = nullptr;
+    }
+    titles::ClearPictureSlots(&state.pictureSlots);
+    titleTree.made = false;
+}
+
 void Close()
 {
     canvas::DestroyTexture(state.logo);
     state.logo = nullptr;
+    // The titles' pictures go with the canvas.
+    DropTitlePictures();
     // The canvas frees the fonts as it closes.
     state.mediumFont.reset();
     state.largeFont.reset();
@@ -2249,6 +2355,19 @@ void Close()
 bool IsOpen()
 {
     return state.open;
+}
+
+float GetNoticeTextWidth(const View &view)
+{
+    Rect tabPanel = TabPanel();
+    live_friends::Box area = live_friends::GetQuestionArea(view.profileDialog.open, live_friends::Box{0, 0, state.width, HEIGHT},
+                                                           live_friends::Box{tabPanel.x, tabPanel.y, tabPanel.w, tabPanel.h});
+    return ui::GetDialogTextWidth(Rect{area.x, area.y, area.width, area.height});
+}
+
+float MeasureNoticeText(std::string_view text)
+{
+    return ui::MeasureText(text);
 }
 
 size_t GetLogLinesShown()

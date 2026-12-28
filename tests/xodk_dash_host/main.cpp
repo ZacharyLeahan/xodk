@@ -14,6 +14,7 @@
 // check prints "xodk_dash_host: PASS name" or "xodk_dash_host: FAIL name" with the text it got; the exit status is the
 // number of failures.
 
+#include "console_registration.hpp"
 #include "dash_settings.hpp"
 #include "debugger_line.hpp"
 #include "extensions.hpp"
@@ -24,9 +25,11 @@
 #include "live_services.hpp"
 #include "profile_creation.hpp"
 #include "profile_recovery.hpp"
+#include "title_tree.hpp"
 #include "titles.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -50,6 +53,12 @@ void Check(const std::string &name, const std::string &got, const std::string &w
 void Check(const std::string &name, bool passed)
 {
     Check(name, passed ? "yes" : "no", "yes");
+}
+
+// A check with what it found, which is printed when it fails.
+void CheckThat(const std::string &name, bool passed, const std::string &found)
+{
+    Check(name, passed ? std::string("yes") : "no: " + found, "yes");
 }
 
 // oxos_extensions.ini as OXOS ships it, in its shape: a comment block, then one section per extension.
@@ -430,8 +439,12 @@ struct TestDisk {
     std::map<std::string, std::vector<dash::titles::FolderEntry>> folders;
     std::map<std::string, std::string> certificateNames;  // by XBE path
     std::map<std::string, uint32_t> titleIds;             // by XBE path
+    std::map<std::string, uint8_t> pictures;              // by XBE path: the value of its picture's blue channel
+    bool readsPictures = true;                            // false: a disk without the call
     std::vector<std::string> listed;
     std::vector<std::string> measured;
+    std::vector<std::string> pictureReads;
+    std::vector<std::string> certificateReads;
 
     dash::titles::Disk Open()
     {
@@ -446,6 +459,7 @@ struct TestDisk {
             return true;
         };
         disk.readCertificate = [this](const std::string &xbe) {
+            certificateReads.push_back(xbe);
             dash::titles::Certificate certificate;
             if (auto found = certificateNames.find(xbe); found != certificateNames.end())
                 certificate.name = found->second;
@@ -457,6 +471,18 @@ struct TestDisk {
             measured.push_back(folder);
             return uint64_t{5000};
         };
+        if (readsPictures) {
+            disk.readPicture = [this](const std::string &xbe, dash::titles::TitlePicture *picture) {
+                pictureReads.push_back(xbe);
+                auto found = pictures.find(xbe);
+                if (found == pictures.end())
+                    return false;
+                picture->width = 128;
+                picture->height = 128;
+                picture->pixels.assign(128 * 128, 0xFF000000 | found->second);
+                return true;
+            };
+        }
         return disk;
     }
 };
@@ -471,16 +497,24 @@ dash::titles::FolderEntry Folder(const char *name)
     return dash::titles::FolderEntry{name, true, 0, 0};
 }
 
-// A list in one line: each title as its path with its name, size and kind, then the subfolders, then the folders read.
+// A list as text: each listed folder's entries in the list's order (a title as its path with its name, size and kind, a
+// plain folder as "subfolder" and its path, an entry not read yet as "unread"), then the folders read.
 std::string Summarise(const dash::titles::TitleList &list)
 {
     std::string text;
-    for (const dash::titles::InstalledTitle &title : list.titles) {
-        text += title.path + " [" + title.name + "] " + std::to_string(title.bytes) + (title.ownsFolder ? " folder " + title.folder : " file") + " in " +
-                title.parent + "\n";
+    for (const dash::titles::ListedFolder &folder : list.listedFolders) {
+        for (const dash::titles::ListedEntry &entry : folder.entries) {
+            if (entry.state != dash::titles::ReadState::READ)
+                text += "unread " + dash::titles::JoinPath(folder.path, entry.name) + "\n";
+            else if (entry.titleCount == 0)
+                text += "subfolder " + dash::titles::JoinPath(folder.path, entry.name) + "\n";
+            for (int index = entry.firstTitle; index >= 0 && index < entry.firstTitle + entry.titleCount; index++) {
+                const dash::titles::InstalledTitle &title = list.titles[static_cast<size_t>(index)];
+                text += title.path + " [" + title.name + "] " + std::to_string(title.bytes) + (title.ownsFolder ? " folder " + title.folder : " file") +
+                        " in " + title.parent + "\n";
+            }
+        }
     }
-    for (const dash::titles::Subfolder &subfolder : list.subfolders)
-        text += "subfolder " + subfolder.path + "\n";
     for (const dash::titles::ListedFolder &folder : list.listedFolders)
         text += std::string(folder.available ? "read " : "unavailable ") + folder.path + "\n";
     return text;
@@ -494,9 +528,10 @@ std::string Join(const std::vector<std::string> &items)
     return text;
 }
 
-// A drive's top folder as a title folder ("C:", as the settings keep it): its own XBEs are titles after its titles'
-// folders, each kind by name in any case; its files that are not XBEs are nothing; its folders without an XBE are
-// subfolders; nothing below the folders directly in it is read; and no folder is measured outside the deploy folder.
+// A drive's top folder as a title folder ("C:", as the settings keep it): its folders come first, titles' and plain ones
+// together by name in any case, then its own XBEs, which are titles; its files that are not XBEs are nothing; its
+// folders without an XBE are plain folders; nothing below the folders directly in it is read; and no folder is
+// measured outside the deploy folder.
 void CheckDriveTitleFolder()
 {
     using namespace dash::titles;
@@ -511,18 +546,527 @@ void CheckDriveTitleFolder()
     disk.certificateNames["C:\\tools\\default.xbe"] = "Tools";
     TitleList list;
     ListFolder(disk.Open(), "C:", "C:", false, &list);
-    Check("a drive's top folder: titles' folders, then its own XBEs, then the subfolders", Summarise(list),
+    Check("a drive's top folder: its folders by name, whatever is in them, then its own XBEs", Summarise(list),
+          "subfolder C:\\Apps\nsubfolder C:\\fonts\n"
           "C:\\tools\\default.xbe [Tools] 0 folder tools in C:\n"
           "C:\\tools\\second.xbe [tools] 0 folder tools in C:\n"
           "C:\\alpha.xbe [alpha.xbe] 200 file in C:\n"
           "C:\\xboxdash.xbe [Dashboard] 1900000 file in C:\n"
           "C:\\Zeta.XBE [Zeta.XBE] 300 file in C:\n"
-          "subfolder C:\\Apps\nsubfolder C:\\fonts\n"
           "read C:\n");
-    Check("only the folder and the folders directly in it are read", Join(disk.listed), "C:|C:\\tools|C:\\Apps|C:\\fonts");
+    Check("only the folder and the folders directly in it are read", Join(disk.listed), "C:|C:\\Apps|C:\\fonts|C:\\tools");
     Check("nothing is measured outside the deploy folder", Join(disk.measured), "");
     Check("an XBE without a folder has none to name", GetOwnFolder(list.titles[2]), "");
     Check("a title's own folder", GetOwnFolder(list.titles[0]), "C:\\tools");
+}
+
+// A picture scaled down for a row: each texel the average, in linear light, of the square it covers; a picture that is
+// small enough, or whose sides are no powers of two, stays as it is.
+void CheckPictureScaling()
+{
+    using namespace dash::titles;
+    // 4 x 4 texels: the top left square of four one colour, the top right two white and two black, the bottom left
+    // half transparent, the bottom right black.
+    TitlePicture picture;
+    picture.width = 4;
+    picture.height = 4;
+    picture.pixels = {0xFF204080, 0xFF204080, 0xFFFFFFFF, 0xFF000000,
+                      0xFF204080, 0xFF204080, 0xFF000000, 0xFFFFFFFF,
+                      0xFF0000FF, 0xFF0000FF, 0xFF000000, 0xFF000000,
+                      0x000000FF, 0x000000FF, 0xFF000000, 0xFF000000};
+    ScaleDownPicture(&picture, 2);
+    Check("a 4 x 4 picture scales down to 2 x 2", picture.width == 2 && picture.height == 2 && picture.pixels.size() == 4);
+    if (picture.pixels.size() != 4)
+        return;
+    char pixels[64];
+    std::snprintf(pixels, sizeof(pixels), "%08X %08X %08X %08X", static_cast<unsigned>(picture.pixels[0]), static_cast<unsigned>(picture.pixels[1]),
+                  static_cast<unsigned>(picture.pixels[2]), static_cast<unsigned>(picture.pixels[3]));
+    // Half white and half black is half the light: 255 * 0.5 ^ (1 / 2.2) = 186, not the 128 an average of the values gives.
+    Check("each texel is the average of its square, in linear light", pixels, "FF204080 FFBABABA 800000FF FF000000");
+    TitlePicture title;
+    title.width = 128;
+    title.height = 128;
+    title.pixels.assign(128 * 128, 0xFF336699);
+    ScaleDownPicture(&title, 32);
+    bool uniform = title.width == 32 && title.height == 32 && title.pixels.size() == 32 * 32;
+    for (uint32_t pixel : title.pixels)
+        uniform = uniform && pixel == 0xFF336699;
+    Check("a 128 x 128 picture of one colour is 32 x 32 of that colour", uniform);
+    TitlePicture wide;
+    wide.width = 8;
+    wide.height = 2;
+    wide.pixels.assign(16, 0xFF102030);
+    ScaleDownPicture(&wide, 2);
+    Check("a picture that is wider than tall is scaled along its width alone", wide.width == 2 && wide.height == 2 && wide.pixels.size() == 4
+                                                                                   && wide.pixels[3] == 0xFF102030);
+    TitlePicture small;
+    small.width = 16;
+    small.height = 16;
+    small.pixels.assign(256, 0xFF010203);
+    ScaleDownPicture(&small, 32);
+    Check("a picture smaller than the side stays as it is", small.width == 16 && small.height == 16 && small.pixels.size() == 256);
+    TitlePicture odd;
+    odd.width = 6;
+    odd.height = 6;
+    odd.pixels.assign(36, 0xFF010203);
+    ScaleDownPicture(&odd, 2);
+    Check("a picture whose sides are no powers of two stays as it is", odd.width == 6 && odd.pixels.size() == 36);
+}
+
+// The XBE that stands for a title's folder: its default.xbe in any case, else its only XBE; none among several.
+void CheckFolderXbe()
+{
+    using namespace dash::titles;
+    TestDisk disk;
+    disk.folders["E:\\Games"] = {Folder("Kart"), Folder("Port"), Folder("Solo"), Folder("Upper"), File("loose.xbe")};
+    disk.folders["E:\\Games\\Kart"] = {File("tool.xbe"), File("default.xbe"), File("aaa.xbe")};
+    disk.folders["E:\\Games\\Port"] = {File("test_one.xbe"), File("test_two.xbe")};
+    disk.folders["E:\\Games\\Solo"] = {File("game.xbe"), File("readme.txt")};
+    disk.folders["E:\\Games\\Upper"] = {File("DEFAULT.XBE"), File("other.xbe")};
+    TitleList list;
+    ListFolder(disk.Open(), "E:\\Games", "E:\\Games", false, &list);
+    // The list: Kart's aaa, default, tool (0 to 2), Port's two (3, 4), Solo's game (5), Upper's DEFAULT, other (6, 7), loose (8).
+    Check("the folders' XBEs are listed folder by folder", list.titles.size() == 9 && list.titles[1].file == "default.xbe" && list.titles[5].file == "game.xbe"
+                                                               && list.titles[6].file == "DEFAULT.XBE");
+    if (list.titles.size() != 9)
+        return;
+    Check("a folder's default.xbe stands for it, wherever it sorts", FindFolderXbe(list, 0, 3) == 1);
+    Check("a folder of several XBEs without a default.xbe has none", FindFolderXbe(list, 3, 5) == -1);
+    Check("a folder's only XBE stands for it", FindFolderXbe(list, 5, 6) == 5);
+    Check("default.xbe in capitals is the same file", FindFolderXbe(list, 6, 8) == 6);
+    Check("a range past the list has none", FindFolderXbe(list, 9, 10) == -1);
+}
+
+// --- The title list read a piece at a time
+
+constexpr int BIG_FOLDER_TITLES = 850;
+
+// The name of the big folder's title number (1 to BIG_FOLDER_TITLES): "Title 0007".
+std::string BigTitleName(int number)
+{
+    char name[32];
+    std::snprintf(name, sizeof(name), "Title %04d", number);
+    return name;
+}
+
+// A disk whose title folder E:\Big holds BIG_FOLDER_TITLES titles' folders (each a default.xbe with a certificate and
+// a picture; those whose number divides by 10 carry no picture), one plain folder with a title's folder in it, and two
+// XBEs of its own. Every read of it is counted, as a slow disk's would be waited for.
+void MakeBigDisk(TestDisk *disk)
+{
+    std::vector<dash::titles::FolderEntry> entries;
+    // Out of order, as a disk lists them.
+    for (int number = BIG_FOLDER_TITLES; number >= 1; number--) {
+        std::string name = BigTitleName(number);
+        entries.push_back(Folder(name.c_str()));
+        std::string folder = "E:\\Big\\" + name;
+        disk->folders[folder] = {File("default.xbe"), File("readme.txt")};
+        disk->certificateNames[folder + "\\default.xbe"] = "Game " + std::to_string(number);
+        disk->titleIds[folder + "\\default.xbe"] = 0x58580000u + static_cast<uint32_t>(number);
+        if (number % 10 != 0)
+            disk->pictures[folder + "\\default.xbe"] = static_cast<uint8_t>(number & 0xFF);
+    }
+    entries.push_back(File("zz_loose.xbe", 300));
+    entries.push_back(Folder("plain"));
+    entries.push_back(File("AA_loose.xbe", 200));
+    entries.push_back(File("notes.txt"));
+    disk->folders["E:\\Big"] = entries;
+    disk->folders["E:\\Big\\plain"] = {Folder("Inner")};
+    disk->folders["E:\\Big\\plain\\Inner"] = {File("default.xbe")};
+}
+
+// How many disk reads a made-up disk has answered.
+size_t CountReads(const TestDisk &disk)
+{
+    return disk.listed.size() + disk.certificateReads.size() + disk.pictureReads.size() + disk.measured.size();
+}
+
+// The nodes' keys, one a line: the rows' order.
+std::string JoinKeys(const std::vector<dash::screen::TitleNode> &nodes)
+{
+    std::string text;
+    for (const dash::screen::TitleNode &node : nodes)
+        text += node.key + "\n";
+    return text;
+}
+
+// The index of the node whose label is label, or -1.
+int FindNode(const std::vector<dash::screen::TitleNode> &nodes, const std::string &label)
+{
+    for (size_t index = 0; index < nodes.size(); index++) {
+        if (nodes[index].label == label)
+            return static_cast<int>(index);
+    }
+    return -1;
+}
+
+// Chooses and carries out jobs until count were done or none is left; the entries' names of the DETAILS jobs, in the
+// order they were chosen, go to chosen when it is given. A picture's result is only counted.
+int RunJobs(TestDisk &disk, dash::titles::TitleList *list, const dash::titles::Focus &focus, int count, std::vector<std::string> *chosen = nullptr)
+{
+    dash::titles::Disk opened = disk.Open();
+    dash::titles::TitlePicture picture;
+    int done = 0;
+    while (done < count) {
+        std::optional<dash::titles::Job> job = dash::titles::ChooseJob(list, focus);
+        if (!job)
+            break;
+        if (chosen != nullptr && job->kind == dash::titles::JobKind::DETAILS)
+            chosen->push_back(job->entry.name);
+        dash::titles::ApplyResult(list, dash::titles::RunJob(opened, *job), &picture);
+        done++;
+    }
+    return done;
+}
+
+// A folder of 850 titles: every row is there after the one listing; the rows around the selection are read first, then
+// the pages ahead in the direction the selection moves, then the rest from the top; no row moves as details arrive; a
+// row opened before it is read is read next and has a loading row until then; and beginning the list again drops what
+// was asked before.
+void CheckTitleScan()
+{
+    using namespace dash::titles;
+    using namespace dash::screen;
+    TestDisk disk;
+    MakeBigDisk(&disk);
+    TitleList list;
+    BeginList(&list, {TitleFolder{"E:\\Big", false}}, 32);
+    OpenFolders open{TitleNodeKey("E:\\Big")};
+    std::vector<TitleNode> nodes = ListTitleNodes(list, open);
+    Check("before anything is read: the title folder's row and a loading row under it",
+          nodes.size() == 2 && nodes[0].kind == TitleNodeKind::TITLE_FOLDER && nodes[0].loading && nodes[1].kind == TitleNodeKind::LOADING
+              && nodes[1].label == "LOADING...");
+    Check("nothing was read from the disk to show them", CountReads(disk) == 0);
+    Check("the list is not complete", !IsComplete(list));
+
+    // The first job is the folder's names: one listing, and every row is there.
+    Focus focus;
+    Check("the first job lists the folder's names", RunJobs(disk, &list, focus, 1) == 1 && Join(disk.listed) == "E:\\Big" && CountReads(disk) == 1);
+    nodes = ListTitleNodes(list, open);
+    size_t rows = 1 + BIG_FOLDER_TITLES + 1 + 2;
+    CheckThat("after the one listing every folder and XBE is a row", nodes.size() == rows, std::to_string(nodes.size()));
+    if (nodes.size() != rows)
+        return;
+    bool unread = true;
+    for (size_t index = 1; index < nodes.size(); index++)
+        unread = unread && nodes[index].unread && nodes[index].title == -1;
+    Check("every row is unread, a folder a plain folder until it is read",
+          unread && nodes[1].kind == TitleNodeKind::SUBFOLDER && nodes[1].label == "plain" && nodes[2].label == "Title 0001"
+              && nodes[850].label == "Title 0849");
+    Check("the folders are in one run by name, a plain one among the titles', then the XBEs by name",
+          nodes[851].label == "Title 0850" && nodes[852].label == "AA_loose.xbe" && nodes[852].kind == TitleNodeKind::XBE
+              && nodes[853].label == "zz_loose.xbe");
+    Check("the title folder's row says it is still read", nodes[0].loading && nodes[0].count == 2 && nodes[0].hasFolders);
+    const std::string order = JoinKeys(nodes);
+
+    // The selection on Title 0400, moving down: its row first, then its neighbours by distance, then the pages below.
+    size_t selected = static_cast<size_t>(FindNode(nodes, "Title 0400"));
+    std::vector<int> wanted;
+    FindFocus(nodes, selected, 1, &focus, &wanted);
+    CheckThat("the rows near the selection are a page each way", focus.near.size() == 2 * FOCUS_PAGE_ROWS + 1 && focus.ahead.size() == 2 * FOCUS_PAGE_ROWS,
+          std::to_string(focus.near.size()) + " " + std::to_string(focus.ahead.size()));
+    Check("no picture is wanted while no row is read", wanted.empty());
+    std::vector<std::string> chosen;
+    RunJobs(disk, &list, focus, 5, &chosen);
+    Check("the selected row is read first, then its neighbours by distance", Join(chosen),
+          "Title 0400|Title 0401|Title 0399|Title 0402|Title 0398");
+    RunJobs(disk, &list, focus, 2 * FOCUS_PAGE_ROWS - 4, &chosen);
+    CheckThat("a page each way is read before anything else", chosen.size() == 2 * FOCUS_PAGE_ROWS + 1 && chosen.back() == "Title 0384", chosen.back());
+    chosen.clear();
+    RunJobs(disk, &list, focus, 3, &chosen);
+    Check("then the rows ahead, in the direction the selection moves", Join(chosen), "Title 0417|Title 0418|Title 0419");
+    RunJobs(disk, &list, focus, 2 * FOCUS_PAGE_ROWS - 3, &chosen);
+    chosen.clear();
+    RunJobs(disk, &list, focus, 2, &chosen);
+    Check("then the rest, from the top", Join(chosen), "plain|Title 0001");
+    // Moving up reads ahead above.
+    selected = static_cast<size_t>(FindNode(nodes, "Title 0700"));
+    FindFocus(nodes, selected, -1, &focus, &wanted);
+    chosen.clear();
+    RunJobs(disk, &list, focus, 2 * FOCUS_PAGE_ROWS + 3, &chosen);
+    CheckThat("a selection that moves up is read ahead above it",
+          chosen.size() == 2 * FOCUS_PAGE_ROWS + 3 && chosen[0] == "Title 0700" && chosen[2 * FOCUS_PAGE_ROWS + 1] == "Title 0683"
+              && chosen[2 * FOCUS_PAGE_ROWS + 2] == "Title 0682",
+          Join(chosen));
+    CheckThat("each entry was read once: one listing of its folder and one certificate", disk.certificateReads.size() == disk.listed.size() - 2,
+          std::to_string(disk.certificateReads.size()) + " " + std::to_string(disk.listed.size()));
+
+    // The rows as they are now: none moved, the read ones are titles' folders, the others still plain.
+    std::vector<TitleNode> later = ListTitleNodes(list, open);
+    Check("no row moved as details arrived", JoinKeys(later) == order);
+    int read = FindNode(later, "Title 0400");
+    int waiting = FindNode(later, "Title 0200");
+    const TitleNode &readRow = later[static_cast<size_t>(read)];
+    const TitleNode &waitingRow = later[static_cast<size_t>(waiting)];
+    Check("a row that was read is its title's folder", readRow.kind == TitleNodeKind::FOLDER && !readRow.unread && readRow.title >= 0 && readRow.count == 1);
+    Check("its picture is its only XBE's", readRow.picture == readRow.title);
+    Check("a row not read yet is still a plain folder", waitingRow.kind == TitleNodeKind::SUBFOLDER && waitingRow.unread);
+    Check("the plain folder that was read stays one", later[1].kind == TitleNodeKind::SUBFOLDER && !later[1].unread);
+    // A kept row is made again from the list alone when its details arrive.
+    TitleNode kept = nodes[static_cast<size_t>(read)];
+    RefreshTitleNode(list, open, &kept);
+    Check("a kept row made again is the row a new list of rows has", kept.kind == TitleNodeKind::FOLDER && kept.key == later[static_cast<size_t>(read)].key
+                                                                         && kept.title == later[static_cast<size_t>(read)].title && !kept.unread);
+    TitleNode heading = nodes[0];
+    RefreshTitleNode(list, open, &heading);
+    CheckThat("the title folder's row counts the titles read so far", heading.loading && heading.count == later[0].count && heading.count > 60,
+          std::to_string(heading.count));
+
+    // A on a row that is not read yet: it is open at once with a loading row under it, and read before the rows near
+    // the selection.
+    std::string early = TitleNodeKey("E:\\Big", "E:\\Big\\Title 0200");
+    open.insert(early);
+    later = ListTitleNodes(list, open);
+    waiting = FindNode(later, "Title 0200");
+    Check("an unread row that is opened has a loading row under it",
+          later.size() == rows + 1 && later[static_cast<size_t>(waiting)].open && later[static_cast<size_t>(waiting) + 1].kind == TitleNodeKind::LOADING
+              && later[static_cast<size_t>(waiting) + 1].depth == 2);
+    FindFocus(later, static_cast<size_t>(FindNode(later, "Title 0600")), 1, &focus, &wanted);
+    focus.urgent = later[static_cast<size_t>(waiting)].entry;
+    chosen.clear();
+    RunJobs(disk, &list, focus, 2, &chosen);
+    Check("it is read before the rows near the selection", Join(chosen), "Title 0200|Title 0600");
+    later = ListTitleNodes(list, open);
+    Check("read, it shows its XBE in the loading row's place", later.size() == rows + 1 && later[static_cast<size_t>(waiting) + 1].kind == TitleNodeKind::XBE
+                                                                   && later[static_cast<size_t>(waiting) + 1].label == "default.xbe");
+    // The plain folder opened: its names are a job of their own, with a loading row until they are read.
+    open.insert(TitleNodeKey("E:\\Big", "E:\\Big\\plain"));
+    later = ListTitleNodes(list, open);
+    Check("an open plain folder that is not listed yet has a loading row", later[2].kind == TitleNodeKind::LOADING);
+    int inside = AddListedFolder(&list, "E:\\Big\\plain", "E:\\Big", false);
+    Check("the plain folder is listed once", inside == 1 && AddListedFolder(&list, "E:\\Big\\plain", "E:\\Big", false) == 1);
+    chosen.clear();
+    RunJobs(disk, &list, Focus{}, 1, &chosen);
+    later = ListTitleNodes(list, open);
+    Check("its names are read before any more details, and what it holds is a row at once", chosen.empty() && later[2].label == "Inner" && later[2].depth == 2
+                                                                                               && later[2].unread);
+    FindFocus(later, 2, 1, &focus, &wanted);
+    focus.urgent = EntryRef{};
+    RunJobs(disk, &list, focus, 1, &chosen);
+    later = ListTitleNodes(list, open);
+    Check("selected, that row is read next", Join(chosen) == "Inner" && later[2].kind == TitleNodeKind::FOLDER && later[2].location == "E:\\Big");
+
+    // Everything read: complete, each XBE read once.
+    RunJobs(disk, &list, Focus{}, 10000);
+    CheckThat("with every job done the list is complete", IsComplete(list) && GetProgress(list).read == 854 && GetProgress(list).entries == 854,
+          std::to_string(GetProgress(list).read));
+    CheckThat("each title's certificate was read once, and no picture unasked", disk.certificateReads.size() == 853 && disk.pictureReads.empty(),
+          std::to_string(disk.certificateReads.size()));
+    Check("nothing is left to choose", !ChooseJob(&list, Focus{}).has_value());
+    nodes = ListTitleNodes(list, open);
+    CheckThat("the title folder's row counts its titles", !nodes[0].loading && nodes[0].count == 852, std::to_string(nodes[0].count));
+    Check("a title read later is found by its ID", std::string(FindTitleName(list, 0x58580000u + 777)) == "Game 777");
+
+    // The list begun again (the title folders changed): a result of the list before is dropped.
+    TitleList again;
+    BeginList(&again, {TitleFolder{"E:\\Big", false}}, 32);
+    std::optional<Job> names = ChooseJob(&again, Focus{});
+    JobResult stale = RunJob(disk.Open(), *names);
+    BeginList(&again, {TitleFolder{"E:\\Big", false}, TitleFolder{"E:\\Other", true}}, 32);
+    TitlePicture picture;
+    bool dropped = ApplyResult(&again, std::move(stale), &picture).kind == ResultKind::DROPPED;
+    Check("a result of the list before is dropped", dropped && again.listedFolders.size() == 2 && again.listedFolders[0].entries.empty()
+                                                        && again.listedFolders[0].state == ReadState::UNREAD);
+    Check("the new list's title folders are rows at once", ListTitleNodes(again, open).size() == 3);
+}
+
+// Changes while the list is read: an upload into a title's folder reads that entry again and no other, a job that was
+// under way for it is dropped, a new folder gets its row in its place by name, and a deleted one takes its titles along.
+void CheckTitleChanges()
+{
+    using namespace dash::titles;
+    using namespace dash::screen;
+    TestDisk disk;
+    MakeBigDisk(&disk);
+    TitleList list;
+    BeginList(&list, {TitleFolder{"E:\\Big", true}}, 32);
+    OpenFolders open{TitleNodeKey("E:\\Big")};
+    Focus focus;
+    RunJobs(disk, &list, focus, 1);
+    std::vector<TitleNode> nodes = ListTitleNodes(list, open);
+    std::vector<int> wanted;
+    FindFocus(nodes, static_cast<size_t>(FindNode(nodes, "Title 0005")), 1, &focus, &wanted);
+    RunJobs(disk, &list, focus, 10);
+    Check("in the deploy folder a title's folder is measured with its details", !disk.measured.empty() && disk.measured[0] == "E:\\Big\\Title 0005");
+    Check("what the list shows of a file in a title's folder is the folder", FindShownPath(list, "E:\\Big\\Title 0005\\media\\a.bin"), "E:\\Big\\Title 0005");
+    Check("and of the title folder itself, itself", FindShownPath(list, "e:\\big"), "e:\\big");
+    Check("nothing of a path outside the title folders", FindShownPath(list, "E:\\Elsewhere\\x.xbe"), "");
+    Check("nor of a name that only starts as the title folder's", FindShownPath(list, "E:\\Bigger\\x.xbe"), "");
+
+    // A job reads Title 0300 while a client uploads into it: the job's result is dropped, and the entry is read again.
+    nodes = ListTitleNodes(list, open);
+    focus = Focus{};
+    focus.urgent = nodes[static_cast<size_t>(FindNode(nodes, "Title 0300"))].entry;
+    std::optional<Job> job = ChooseJob(&list, focus);
+    Disk opened = disk.Open();
+    JobResult underWay = RunJob(opened, *job);
+    disk.folders["E:\\Big\\Title 0300"] = {File("default.xbe"), File("second.xbe")};
+    Check("a change in a title's folder is something the list shows", MarkChanged(&list, "E:\\Big\\Title 0300"));
+    TitlePicture picture;
+    Check("the result of the job that was under way is dropped", ApplyResult(&list, std::move(underWay), &picture).kind == ResultKind::DROPPED);
+    size_t certificatesBefore = disk.certificateReads.size();
+    size_t listingsBefore = disk.listed.size();
+    std::vector<std::string> chosen;
+    std::optional<Job> next = ChooseJob(&list, focus);
+    Check("the folder's names are listed again first", next.has_value() && next->kind == JobKind::NAMES && next->folder == "E:\\Big");
+    ApplyResult(&list, RunJob(opened, *next), &picture);
+    RunJobs(disk, &list, focus, 1, &chosen);
+    Check("then the changed entry is read again", Join(chosen), "Title 0300");
+    CheckThat("and nothing else was: one listing of the title folder, one of the title's, its two certificates",
+          disk.listed.size() == listingsBefore + 2 && disk.certificateReads.size() == certificatesBefore + 2,
+          std::to_string(disk.listed.size() - listingsBefore) + " " + std::to_string(disk.certificateReads.size() - certificatesBefore));
+    nodes = ListTitleNodes(list, open);
+    Check("the entries read before kept what was read of them", !nodes[static_cast<size_t>(FindNode(nodes, "Title 0005"))].unread
+                                                                   && nodes[static_cast<size_t>(FindNode(nodes, "Title 0300"))].count == 2);
+
+    // A new title's folder: its row is where its name puts it, and the rows before and after it are the same rows.
+    size_t rowsBefore = nodes.size();
+    std::vector<FolderEntry> entries = disk.folders["E:\\Big"];
+    entries.push_back(Folder("Title 0005 b"));
+    disk.folders["E:\\Big"] = entries;
+    disk.folders["E:\\Big\\Title 0005 b"] = {File("default.xbe")};
+    Check("an upload of a new title is a change of the title folder", MarkChanged(&list, FindShownPath(list, "E:\\Big\\Title 0005 b\\default.xbe")));
+    RunJobs(disk, &list, Focus{}, 1);
+    nodes = ListTitleNodes(list, open);
+    int added = FindNode(nodes, "Title 0005 b");
+    Check("a new folder's row is in its place by name, unread", nodes.size() == rowsBefore + 1 && added > 0 && nodes[static_cast<size_t>(added)].unread
+                                                                   && nodes[static_cast<size_t>(added) - 1].label == "Title 0005"
+                                                                   && nodes[static_cast<size_t>(added) + 1].label == "Title 0006");
+    Check("the rows around it kept their details", !nodes[static_cast<size_t>(added) - 1].unread);
+
+    // A title's folder deleted: its row and its titles go, the others stay where they are in the list.
+    int gone = nodes[static_cast<size_t>(FindNode(nodes, "Title 0005"))].title;
+    Check("the title is found by its ID while it is there", std::string(FindTitleName(list, 0x58580005u)) == "Game 5" && gone >= 0);
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [](const FolderEntry &entry) {
+        return entry.name == "Title 0005";
+    }), entries.end());
+    disk.folders["E:\\Big"] = entries;
+    disk.folders.erase("E:\\Big\\Title 0005");
+    MarkChanged(&list, "E:\\Big\\Title 0005");
+    size_t titlesBefore = list.titles.size();
+    RunJobs(disk, &list, Focus{}, 1);
+    nodes = ListTitleNodes(list, open);
+    Check("a deleted folder's row is gone", nodes.size() == rowsBefore && FindNode(nodes, "Title 0005") == -1);
+    Check("its title is in the list no more, and the others keep their numbers",
+          !list.titles[static_cast<size_t>(gone)].listed && list.titles.size() == titlesBefore && FindTitleName(list, 0x58580005u).empty());
+    Check("a change of something the list does not show is none", !MarkChanged(&list, "F:\\Other\\x.xbe"));
+}
+
+// The pictures the screen holds: those of the rows around the selection, asked for the nearest first, freed when the
+// selection moves away, never more than MAX_TITLE_PICTURES, and a title without one is not asked again.
+void CheckPictureSlots()
+{
+    using namespace dash::titles;
+    using namespace dash::screen;
+    TestDisk disk;
+    MakeBigDisk(&disk);
+    TitleList list;
+    BeginList(&list, {TitleFolder{"E:\\Big", false}}, 16);
+    OpenFolders open{TitleNodeKey("E:\\Big")};
+    RunJobs(disk, &list, Focus{}, 10000);
+    std::vector<TitleNode> nodes = ListTitleNodes(list, open);
+    Focus focus;
+    std::vector<int> wanted;
+    size_t selected = static_cast<size_t>(FindNode(nodes, "Title 0100"));
+    FindFocus(nodes, selected, 1, &focus, &wanted);
+    CheckThat("the rows a picture is wanted for: the selected one and those around it",
+              wanted.size() == 2 * PICTURE_ROWS + 1 && wanted[0] == nodes[selected].picture && wanted[1] == nodes[selected + 1].picture
+                  && wanted[2] == nodes[selected - 1].picture,
+              std::to_string(wanted.size()));
+    PictureSlots slots;
+    std::vector<int> released;
+    Check("no slot is taken at first", slots.used == 0 && FindPictureSlot(slots, wanted[0]) == -1);
+    PlanPictureSlots(&slots, wanted, &released, &focus.pictures);
+    CheckThat("the pictures asked for are the nearest MAX_TITLE_PICTURES, the nearest first",
+          focus.pictures.size() == MAX_TITLE_PICTURES && focus.pictures[0] == wanted[0] && released.empty(), std::to_string(focus.pictures.size()));
+    // The jobs read them, scaled to the list's side; a title without a picture is marked so.
+    Disk opened = disk.Open();
+    TitlePicture picture;
+    size_t held = 0;
+    size_t without = 0;
+    for (;;) {
+        std::optional<Job> job = ChooseJob(&list, focus);
+        if (!job)
+            break;
+        ResultOutcome outcome = ApplyResult(&list, RunJob(opened, *job), &picture);
+        if (job->kind != JobKind::PICTURE || outcome.kind != ResultKind::PICTURE)
+            break;
+        if (!outcome.hasPicture) {
+            without++;
+            continue;
+        }
+        if (picture.width != 16 || picture.pixels.size() != 16 * 16 || TakePictureSlot(&slots, outcome.title) < 0)
+            break;
+        held++;
+        // As the screen does when a picture's texture is made: what it still waits for is planned again.
+        PlanPictureSlots(&slots, wanted, &released, &focus.pictures);
+    }
+    CheckThat("each picture asked for is read once, scaled to the list's side",
+              disk.pictureReads.size() == MAX_TITLE_PICTURES && held + without == MAX_TITLE_PICTURES && slots.used == held,
+              std::to_string(disk.pictureReads.size()) + " " + std::to_string(held) + " " + std::to_string(without));
+    Check("the titles without a picture among them are marked", without >= 5 && list.titles[static_cast<size_t>(nodes[selected].picture)].pictureState
+                                                                                     == PictureState::NONE);
+    PlanPictureSlots(&slots, wanted, &released, &focus.pictures);
+    size_t reads = disk.pictureReads.size();
+    RunJobs(disk, &list, focus, 100);
+    Check("a title without a picture is not read for one again", disk.pictureReads.size() == reads && released.empty());
+    Check("the selected row's neighbour holds its picture", FindPictureSlot(slots, nodes[selected + 1].picture) >= 0);
+
+    // The selection moves one row: one picture leaves, the others stay.
+    FindFocus(nodes, selected + 1, 1, &focus, &wanted);
+    PlanPictureSlots(&slots, wanted, &released, &focus.pictures);
+    CheckThat("a step frees the picture that left the rows around the selection, and no other", released.size() <= 1 && slots.used >= held - 1,
+          std::to_string(released.size()));
+    // The selection jumps far away: every picture is freed, and the new rows' are asked for.
+    size_t far = static_cast<size_t>(FindNode(nodes, "Title 0700"));
+    FindFocus(nodes, far, 1, &focus, &wanted);
+    size_t before = slots.used;
+    PlanPictureSlots(&slots, wanted, &released, &focus.pictures);
+    Check("far from the old rows every picture is freed", released.size() == before && slots.used == 0 && focus.pictures.size() == MAX_TITLE_PICTURES);
+    Check("a freed title's picture is read again when its row comes back", list.titles[static_cast<size_t>(nodes[selected + 1].picture)].pictureState
+                                                                              == PictureState::AVAILABLE);
+    // Every slot taken: no more are given.
+    ClearPictureSlots(&slots);
+    bool allTaken = true;
+    for (size_t index = 0; index < MAX_TITLE_PICTURES; index++)
+        allTaken = allTaken && TakePictureSlot(&slots, static_cast<int>(1000 + index)) >= 0;
+    Check("there are MAX_TITLE_PICTURES slots and no more", allTaken && slots.used == MAX_TITLE_PICTURES && TakePictureSlot(&slots, 5000) == -1);
+    std::vector<int> twice = {1000, 1000, 2000, 2000};
+    PlanPictureSlots(&slots, twice, &released, &focus.pictures);
+    Check("a title wanted twice is asked for once, and held ones are not asked for", released.size() == MAX_TITLE_PICTURES - 1 && focus.pictures.size() == 1
+                                                                                          && focus.pictures[0] == 2000);
+}
+
+// The answer to SITE TITLES says whether the list is complete, in a line a tool from before skips, and lists what was
+// read so far in the tree's order.
+void CheckTitlesReply()
+{
+    using namespace dash::titles;
+    TestDisk disk;
+    disk.folders["E:\\XODK-DEV"] = {Folder("zeta"), Folder("Alpha"), File("loose.xbe"), Folder("plain")};
+    disk.folders["E:\\XODK-DEV\\zeta"] = {File("default.xbe")};
+    disk.folders["E:\\XODK-DEV\\Alpha"] = {File("default.xbe")};
+    disk.folders["E:\\XODK-DEV\\plain"] = {Folder("Inner")};
+    disk.folders["E:\\XODK-DEV\\plain\\Inner"] = {File("default.xbe")};
+    disk.certificateNames["E:\\XODK-DEV\\Alpha\\default.xbe"] = "Alpha\tOne";
+    TitleList list;
+    BeginList(&list, {TitleFolder{"E:\\XODK-DEV", true}, TitleFolder{"K:", false}}, 32);
+    Check("before anything is read: loading, the title folders, no titles", FormatTitlesReply(list),
+          "200-Titles\r\n scan\tloading\t0\t0\r\n folder\tE:\\XODK-DEV\tdeploy\tavailable\r\n folder\tK:\tother\tavailable\r\n200 End\r\n");
+    RunJobs(disk, &list, Focus{}, 3);
+    Check("while it is read: loading, with what was read so far", FormatTitlesReply(list),
+          "200-Titles\r\n scan\tloading\t1\t4\r\n folder\tE:\\XODK-DEV\tdeploy\tavailable\r\n folder\tK:\tother\tunavailable\r\n"
+          " title\tE:\\XODK-DEV\tE:\\XODK-DEV\\Alpha\\default.xbe\tAlpha One\r\n200 End\r\n");
+    RunJobs(disk, &list, Focus{}, 100);
+    AddListedFolder(&list, "E:\\XODK-DEV\\plain", "E:\\XODK-DEV", true);
+    Check("an opened folder not read yet: loading again", FormatTitlesReply(list).find(" scan\tloading\t4\t4\r\n") != std::string::npos);
+    RunJobs(disk, &list, Focus{}, 100);
+    Check("complete: every title, in the tree's order, an opened plain folder's where the folder is", FormatTitlesReply(list),
+          "200-Titles\r\n scan\tcomplete\t5\t5\r\n folder\tE:\\XODK-DEV\tdeploy\tavailable\r\n folder\tK:\tother\tunavailable\r\n"
+          " title\tE:\\XODK-DEV\tE:\\XODK-DEV\\Alpha\\default.xbe\tAlpha One\r\n"
+          " title\tE:\\XODK-DEV\tE:\\XODK-DEV\\plain\\Inner\\default.xbe\tInner\r\n"
+          " title\tE:\\XODK-DEV\tE:\\XODK-DEV\\zeta\\default.xbe\tzeta\r\n"
+          " title\tE:\\XODK-DEV\tE:\\XODK-DEV\\loose.xbe\tloose.xbe\r\n200 End\r\n");
 }
 
 // The deploy folder: each title's folder is measured once, the deploy folder itself never; its own XBE's size is the file's.
@@ -538,8 +1082,8 @@ void CheckDeployFolderSizes()
     Check("the deploy folder: folders' sizes measured, an XBE's its own", Summarise(list),
           "E:\\XODK-DEV\\demo\\default.xbe [demo] 5000 folder demo in E:\\XODK-DEV\n"
           "E:\\XODK-DEV\\demo\\other.xbe [demo] 5000 folder demo in E:\\XODK-DEV\n"
-          "E:\\XODK-DEV\\loose.xbe [loose.xbe] 4096 file in E:\\XODK-DEV\n"
           "subfolder E:\\XODK-DEV\\empty\n"
+          "E:\\XODK-DEV\\loose.xbe [loose.xbe] 4096 file in E:\\XODK-DEV\n"
           "read E:\\XODK-DEV\n");
     Check("a title's folder is measured once, the deploy folder never", Join(disk.measured), "E:\\XODK-DEV\\demo");
     // A drive's top folder as the deploy folder is not measured either.
@@ -691,7 +1235,8 @@ std::string DescribeActions(const std::vector<dash::live_services::Service> &ser
     std::string text;
     for (Action action : {Action::ADD, Action::RECOVER, Action::DELETE_PROFILE}) {
         ActionState state = GetActionState(action, services, highlighted, active);
-        text += std::string(action != Action::ADD ? "; " : "") + GetActionLabel(action) + (state.enabled ? " on" : " off (" + state.hint + ")");
+        text += std::string(action != Action::ADD ? "; " : "") + GetActionLabel(action) +
+                (state.enabled ? " on" : state.unsupported ? " unsupported (" + state.hint + ")" : " off (" + state.hint + ")");
     }
     return text;
 }
@@ -710,23 +1255,55 @@ void CheckProfileActions()
     // A reason names the action of its own button.
     Check("XODK Live highlighted, another service active", DescribeActions(services, 3, 2),
           "ADD off (ENABLE XODK LIVE TO ADD); RECOVER off (ENABLE XODK LIVE TO RECOVER); DELETE off (ENABLE XODK LIVE TO DELETE)");
-    Check("another service highlighted and active", DescribeActions(services, 2, 2),
-          "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE on");
+    // RECOVER is every service's that has a domain; ADD is XODK Live's alone.
+    Check("another service with a domain highlighted and active", DescribeActions(services, 2, 2),
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER on; DELETE on");
     Check("another service highlighted, XODK active", DescribeActions(services, 1, 3),
-          "ADD off (USE XB LIVE TO ADD); RECOVER off (USE XB LIVE TO RECOVER); DELETE off (ENABLE XB LIVE TO DELETE)");
-    // Default's ADD and RECOVER are dim without a reason line.
-    Check("Default highlighted and active", DescribeActions(services, 0, 0), "ADD off (); RECOVER off (); DELETE on");
-    Check("Default highlighted, a service active", DescribeActions(services, 0, 3), "ADD off (); RECOVER off (); DELETE off (ENABLE DEFAULT TO DELETE)");
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER off (ENABLE XB LIVE TO RECOVER); DELETE off (ENABLE XB LIVE TO DELETE)");
+    // Default is like any other service that is not XODK's own.
+    Check("Default highlighted and active", DescribeActions(services, 0, 0),
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER unsupported (NOT CURRENTLY SUPPORTED); DELETE on");
+    Check("Default highlighted, a service active", DescribeActions(services, 0, 3),
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER unsupported (NOT CURRENTLY SUPPORTED); DELETE off (ENABLE DEFAULT TO DELETE)");
+    Check("the reason of either button for them", dash::live_profiles::NOT_SUPPORTED, "NOT CURRENTLY SUPPORTED");
+    Check("XODK Live is never unsupported, active or not",
+          !dash::live_profiles::GetActionState(dash::live_profiles::Action::ADD, services, 3, 3).unsupported &&
+              !dash::live_profiles::GetActionState(dash::live_profiles::Action::RECOVER, services, 3, 2).unsupported &&
+              !dash::live_profiles::GetActionState(dash::live_profiles::Action::DELETE_PROFILE, services, 1, 1).unsupported);
     Check("custom DNS servers saved: no active service", DescribeActions(services, 3, -1),
           "ADD off (NO ACTIVE SERVICE); RECOVER off (NO ACTIVE SERVICE); DELETE off (NO ACTIVE SERVICE)");
     Check("custom DNS servers saved, another service highlighted", DescribeActions(services, 2, -1),
-          "ADD off (USE INSIGNIA TO ADD); RECOVER off (USE INSIGNIA TO RECOVER); DELETE off (NO ACTIVE SERVICE)");
-    Check("custom DNS servers saved, Default highlighted", DescribeActions(services, 0, -1), "ADD off (); RECOVER off (); DELETE off (NO ACTIVE SERVICE)");
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER off (NO ACTIVE SERVICE); DELETE off (NO ACTIVE SERVICE)");
+    Check("custom DNS servers saved, Default highlighted", DescribeActions(services, 0, -1),
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER unsupported (NOT CURRENTLY SUPPORTED); DELETE off (NO ACTIVE SERVICE)");
     Check("a row beyond the table is no service", DescribeActions(services, 9, 9), "ADD off (NO SERVICE); RECOVER off (NO SERVICE); DELETE off (NO SERVICE)");
     std::vector<dash::live_services::Service> own = dash::live_services::ListServices(
         {{"Renamed", "192.0.2.1", "0.0.0.0", "Team-Assembly.COM"}, {"XODK", "192.0.2.2", "0.0.0.0", ""}}, true);
     Check("a renamed line with the domain, in other capitals, is the service", DescribeActions(own, 1, 1), "ADD on; RECOVER on; DELETE on");
-    Check("the name without the domain is not", DescribeActions(own, 2, 2), "ADD off (USE XODK TO ADD); RECOVER off (USE XODK TO RECOVER); DELETE on");
+    Check("the name without the domain is not", DescribeActions(own, 2, 2),
+          "ADD unsupported (NOT CURRENTLY SUPPORTED); RECOVER unsupported (NOT CURRENTLY SUPPORTED); DELETE on");
+    // RECOVER at a service other than XODK Live goes by the console's account; XODK Live's buttons do not.
+    using dash::live_profiles::AccountState;
+    auto DescribeRecover = [&services](int highlighted, int active, AccountState account) {
+        dash::live_profiles::ActionState state =
+            dash::live_profiles::GetActionState(dash::live_profiles::Action::RECOVER, services, highlighted, active, account);
+        return std::string(state.enabled ? "on" : "off") + (state.accountBlocked ? " amber" : "") + " (" + state.hint + ")";
+    };
+    Check("another service, active, the console's account its own", DescribeRecover(1, 1, AccountState{true}), "on ()");
+    Check("the console's account another's, none or unread", DescribeRecover(1, 1, AccountState{false}),
+          "off amber (CONSOLE NOT REGISTERED WITH XB LIVE)");
+    Check("a service that is not active keeps its own reason, whatever the account", DescribeRecover(1, 3, AccountState{false}),
+          "off (ENABLE XB LIVE TO RECOVER)");
+    std::string ownButtons;
+    for (AccountState account : {AccountState{true}, AccountState{false}}) {
+        ownButtons += DescribeRecover(3, 3, account) + " ";
+        ownButtons += dash::live_profiles::GetActionState(dash::live_profiles::Action::ADD, services, 3, 3, account).enabled ? "add on | " : "add off | ";
+    }
+    Check("XODK Live's ADD and RECOVER do not go by the account", ownButtons, "on () add on | on () add on | ");
+    Check("ADD at another service stays unsupported, and DELETE does not go by the account",
+          dash::live_profiles::GetActionState(dash::live_profiles::Action::ADD, services, 1, 1, AccountState{false}).unsupported &&
+              dash::live_profiles::GetActionState(dash::live_profiles::Action::DELETE_PROFILE, services, 1, 1, AccountState{false}).enabled);
+    Check("Default's RECOVER stays unsupported", DescribeRecover(0, 0, AccountState{false}), "off (NOT CURRENTLY SUPPORTED)");
     Check("the question before a service is enabled names it", dash::live_profiles::FormatEnableQuestion("Xb Live"),
           "ENABLE XBOX LIVE SERVICE XB LIVE?");
     Check("and says the network restarts", std::string(dash::live_profiles::ENABLE_DETAIL), "THE NETWORK RESTARTS.");
@@ -998,18 +1575,26 @@ void CheckProfilePageRules()
     Check("confirmation: the same address in other capitals", GetFieldProblem(FieldKind::EMAIL_CONFIRMATION, "PILOT@example.NET", "pilot@example.net").empty());
     Check("registration key: none, or the pattern's dash alone", problem(FieldKind::REGISTRATION_KEY, "") == "REGISTRATION KEY NEEDED" &&
                                                                      problem(FieldKind::REGISTRATION_KEY, "-") == "REGISTRATION KEY NEEDED");
-    Check("registration key: how many are typed", problem(FieldKind::REGISTRATION_KEY, "2345-678"), "KEY: 7 OF 12 CHARACTERS");
-    Check("registration key: a character outside its alphabet", problem(FieldKind::REGISTRATION_KEY, "2345-6789-ABCI"),
-          "KEY: USE 2-9 AND A-Z WITHOUT I, L, O");
-    Check("registration key: one that passes", problem(FieldKind::REGISTRATION_KEY, "2345-6789-abcd").empty());
+    Check("registration key: how many are typed", problem(FieldKind::REGISTRATION_KEY, "2345-678"), "KEY: 7 OF 16 DIGITS");
+    Check("registration key: not a digit", problem(FieldKind::REGISTRATION_KEY, "2345-6789-ABCD-EFGH"), "KEY: DIGITS ONLY");
+    Check("registration key: one that passes, with its dashes, with spaces and without",
+          problem(FieldKind::REGISTRATION_KEY, "1234-5678-9012-3456").empty() && problem(FieldKind::REGISTRATION_KEY, "1234 5678 9012 3456").empty() &&
+              problem(FieldKind::REGISTRATION_KEY, "1234567890123456").empty());
+    Check("registration key: the old form of twelve characters is no key any more", problem(FieldKind::REGISTRATION_KEY, "2345-6789-ABCD"),
+          "KEY: DIGITS ONLY");
+    Check("the two keys are checked alike but for the name of the one that is missing",
+          problem(FieldKind::REGISTRATION_KEY, "0123-4") == problem(FieldKind::RECOVERY_KEY, "0123-4") &&
+              problem(FieldKind::REGISTRATION_KEY, "0123-4567-8901-2345") == problem(FieldKind::RECOVERY_KEY, "0123-4567-8901-2345"));
     Check("recovery key: none", problem(FieldKind::RECOVERY_KEY, ""), "RECOVERY KEY NEEDED");
-    Check("recovery key: how many are typed", problem(FieldKind::RECOVERY_KEY, "01234"), "KEY: 5 OF 10 DIGITS");
-    Check("recovery key: not a digit", problem(FieldKind::RECOVERY_KEY, "01234-6789"), "KEY: DIGITS ONLY");
-    Check("recovery key: one that passes", problem(FieldKind::RECOVERY_KEY, "0123456789").empty());
+    Check("recovery key: how many are typed", problem(FieldKind::RECOVERY_KEY, "0123-4"), "KEY: 5 OF 16 DIGITS");
+    Check("recovery key: not a digit", problem(FieldKind::RECOVERY_KEY, "0123-4567-89AB-CDEF"), "KEY: DIGITS ONLY");
+    Check("recovery key: one that passes, with its dashes and without",
+          problem(FieldKind::RECOVERY_KEY, "0123-4567-8901-2345").empty() && problem(FieldKind::RECOVERY_KEY, "0123456789012345").empty());
+    Check("recovery key: ten digits are no key any more", problem(FieldKind::RECOVERY_KEY, "0123456789"), "KEY: 10 OF 16 DIGITS");
     Check("the hints", std::string(GetFieldHint(FieldKind::GAMERTAG)) + " / " + GetFieldHint(FieldKind::EMAIL) + " / " +
                            GetFieldHint(FieldKind::EMAIL_CONFIRMATION) + " / " + GetFieldHint(FieldKind::REGISTRATION_KEY) + " / " +
                            GetFieldHint(FieldKind::RECOVERY_KEY),
-          "1-15 LETTERS, DIGITS, SPACE, UNDERSCORE / NAME@DOMAIN / NAME@DOMAIN / 12 CHARACTERS, AS E-MAILED / 10 DIGITS, AS E-MAILED");
+          "1-15 LETTERS, DIGITS, SPACE, UNDERSCORE / NAME@DOMAIN / NAME@DOMAIN / 16 DIGITS, AS THE SERVICE GAVE IT / 16 DIGITS, AS THE SERVICE GAVE IT");
 
     // CREATE PROFILE: the gamertag and the registration key; the button is row 2.
     const FieldKind tag = FieldKind::GAMERTAG;
@@ -1017,19 +1602,19 @@ void CheckProfilePageRules()
     Check("create: nothing typed, the gamertag highlighted: its hint", DescribePage({{tag, ""}, {key, ""}}, 0),
           "hint: 1-15 LETTERS, DIGITS, SPACE, UNDERSCORE | button off");
     Check("create: nothing typed, the key highlighted: its hint", DescribePage({{tag, ""}, {key, ""}}, 1),
-          "hint: 12 CHARACTERS, AS E-MAILED | button off");
+          "hint: 16 DIGITS, AS THE SERVICE GAVE IT | button off");
     Check("create: a bad gamertag highlighted: why", DescribePage({{tag, "Pilot "}, {key, ""}}, 0), "reason: GAMERTAG: NO SPACE AT THE END | button off");
     Check("create: a good gamertag highlighted, no key: the key is needed", DescribePage({{tag, "Test Pilot"}, {key, ""}}, 0),
           "reason: REGISTRATION KEY NEEDED | button off");
     Check("create: the empty key highlighted beside a bad gamertag: the key's hint", DescribePage({{tag, "Pilot "}, {key, ""}}, 1),
-          "hint: 12 CHARACTERS, AS E-MAILED | button off");
+          "hint: 16 DIGITS, AS THE SERVICE GAVE IT | button off");
     Check("create: a key the pattern left with its dash alone is empty", DescribePage({{tag, "Test Pilot"}, {key, "-"}}, 1),
-          "hint: 12 CHARACTERS, AS E-MAILED | button off");
+          "hint: 16 DIGITS, AS THE SERVICE GAVE IT | button off");
     Check("create: a short key highlighted: how many", DescribePage({{tag, "Test Pilot"}, {key, "2345-6789-"}}, 1),
-          "reason: KEY: 8 OF 12 CHARACTERS | button off");
+          "reason: KEY: 8 OF 16 DIGITS | button off");
     Check("create: the first field's reason comes first", DescribePage({{tag, "Test  Pilot"}, {key, "2345"}}, 1),
           "reason: GAMERTAG: NO DOUBLE SPACE | button off");
-    Check("create: both pass", DescribePage({{tag, "Test Pilot"}, {key, "2345-6789-ABCD"}}, 2), "none | button on");
+    Check("create: both pass", DescribePage({{tag, "Test Pilot"}, {key, "2345-6789-0123-4567"}}, 2), "none | button on");
     // REQUEST REGISTRATION: the address twice.
     const FieldKind mail = FieldKind::EMAIL;
     const FieldKind again = FieldKind::EMAIL_CONFIRMATION;
@@ -1047,9 +1632,9 @@ void CheckProfilePageRules()
     const FieldKind recovery = FieldKind::RECOVERY_KEY;
     Check("send key: no gamertag", DescribePage({{tag, ""}}, 0), "hint: 1-15 LETTERS, DIGITS, SPACE, UNDERSCORE | button off");
     Check("send key: a gamertag", DescribePage({{tag, "Test Pilot"}}, 1), "none | button on");
-    Check("recover: the empty key highlighted", DescribePage({{tag, "Test Pilot"}, {recovery, ""}}, 1), "hint: 10 DIGITS, AS E-MAILED | button off");
-    Check("recover: a short key", DescribePage({{tag, "Test Pilot"}, {recovery, "01234"}}, 1), "reason: KEY: 5 OF 10 DIGITS | button off");
-    Check("recover: both pass", DescribePage({{tag, "Test Pilot"}, {recovery, "0123456789"}}, 2), "none | button on");
+    Check("recover: the empty key highlighted", DescribePage({{tag, "Test Pilot"}, {recovery, ""}}, 1), "hint: 16 DIGITS, AS THE SERVICE GAVE IT | button off");
+    Check("recover: a short key", DescribePage({{tag, "Test Pilot"}, {recovery, "0123-4"}}, 1), "reason: KEY: 5 OF 16 DIGITS | button off");
+    Check("recover: both pass", DescribePage({{tag, "Test Pilot"}, {recovery, "0123-4567-8901-2345"}}, 2), "none | button on");
 }
 
 // What is typed is checked before the service is asked: the service's gamertag rule, an e-mail address's form, and
@@ -1068,21 +1653,23 @@ void CheckProfileCreationTexts()
         Check(std::string("not an e-mail address: \"") + bad + "\"", !IsEmailAllowed(bad));
     Check("an e-mail address of 128 bytes", IsEmailAllowed(std::string(116, 'a') + "@example.net"));
     Check("one of 129 bytes is too long", !IsEmailAllowed(std::string(117, 'a') + "@example.net"));
-    for (const char *good : {"ABCD-EFGH-JKMN", "ABCDEFGHJKMN", "abcd-efgh-jkmn", "2345 6789 PQRS", "wxyz23456789"})
+    for (const char *good : {"1234-5678-9012-3456", "1234567890123456", "1234 5678 9012 3456"})
         Check(std::string("a registration key: ") + good, IsKeyAllowed(good));
-    for (const char *bad : {"", "ABCD-EFGH-JKM", "ABCD-EFGH-JKMNP", "ABCD-EFGH-JKLM", "ABCD-EFGH-JKM0", "ABCD-EFGH-JKM1", "ABCI-EFGH-JKMN", "ABCO-EFGH-JKMN",
-                            "ABCD_EFGH_JKMN"})
+    for (const char *bad : {"", "-", "1234-5678-9012-345", "1234-5678-9012-34567", "ABCD-EFGH-JKMN", "1234-5678-9012-345A", "1234_5678_9012_3456"})
         Check(std::string("not a registration key: \"") + bad + "\"", !IsKeyAllowed(bad));
-    Check("the key is sent as typed, without spaces", FormatKey(" abcd-EFGH jkmn "), "abcd-EFGHjkmn");
-    Check("the keyboard takes the key with its dashes", MOST_KEY_TYPED == KEY_CHARACTERS + 2);
-    Check("the key's pattern is the form it is mailed in", std::string(KEY_PATTERN), "____-____-____");
-    Check("a key in the pattern's form passes the check and is sent with its dashes",
-          IsKeyAllowed("2345-6789-ABCD") && FormatKey("2345-6789-ABCD") == "2345-6789-ABCD");
-    Check("a key the pattern left short does not", !IsKeyAllowed("2345-6789-") && !IsKeyAllowed("2345-6789-ABC"));
+    Check("the key is sent as its digits alone, without the dashes the keyboard wrote and without spaces",
+          FormatKey(" 1234-5678 9012-3456 "), "1234567890123456");
+    Check("the other form, with the dashes", FormatKey("1234567890123456", true), "1234-5678-9012-3456");
+    Check("the keyboard takes the key with its three dashes", KEY_LENGTH == KEY_DIGITS + 3 && std::string(KEY_PATTERN).size() == KEY_LENGTH);
+    Check("the key's pattern is the form it is mailed in", std::string(KEY_PATTERN), "____-____-____-____");
+    Check("the recovery key has the registration key's field: one pattern, one length",
+          std::string(dash::profile_recovery::KEY_PATTERN) == KEY_PATTERN && dash::profile_recovery::KEY_LENGTH == KEY_LENGTH &&
+              dash::profile_recovery::KEY_DIGITS == KEY_DIGITS);
 }
 
 // No result of Live reads as a bare failure: every one maps to an outcome whose notice names the step that failed and
-// says what went wrong, in the dash's words or, for a result the dash has none for, in Live's with the codes.
+// says what went wrong, in the dash's words or, for a result the dash has none for, in Live's with the codes. Where
+// the reason would repeat the title, the title stands alone.
 void CheckProfileFailureNotices()
 {
     using namespace dash::profile_creation;
@@ -1107,12 +1694,15 @@ void CheckProfileFailureNotices()
                 continue;
             Notice notice = ComposeNotice(request, outcome, facts, "Test Pilot");
             std::string log = FormatFailureLog(request, outcome, facts, "Test Pilot");
+            // A reason that is the title's own words is said by the title alone.
+            bool titleSaysIt = notice.detail.empty() && DescribeFailure(request, outcome, facts, "Test Pilot") == notice.title;
             bool told = !notice.title.empty() && notice.title != "FAILED" && notice.title != "REQUEST FAILED" &&
-                        (outcome == Outcome::CANCELLED || (!notice.detail.empty() && notice.detail != "FAILED" && notice.detail != "REQUEST FAILED")) &&
+                        (outcome == Outcome::CANCELLED || titleSaysIt ||
+                         (!notice.detail.empty() && notice.detail != "FAILED" && notice.detail != "REQUEST FAILED")) &&
                         log.find(GetStepName(request)) != std::string::npos && log.find("words of the SDK") != std::string::npos;
             if (outcome == Outcome::FAILED) {
                 leftOver++;
-                told = told && notice.detail.find("FAILED: WORDS OF THE SDK\nSTATUS ") == 0;
+                told = told && notice.detail == "FAILED: WORDS OF THE SDK";
             }
             if (!told)
                 untold += std::to_string(value) + " ";
@@ -1143,11 +1733,18 @@ void CheckProfileFailureNotices()
     Check("an account that was not stored, with its advice", DescribeNotice(Request::CREATION, Outcome::STORAGE_FAILED),
           "PROFILE NOT CREATED | PROFILE NOT STORED\nRECOVER IT");
     Check("a service the dash has no address for", DescribeNotice(Request::REGISTRATION_REQUEST, Outcome::NO_SERVICE_ADDRESS),
-          "REGISTRATION REQUEST FAILED | NO REGISTRATION ADDRESS FOR THIS SERVICE");
-    Check("a result without words of the dash's: Live's, and the codes of a sealed request", DescribeNotice(Request::CONSOLE_REGISTRATION, Outcome::FAILED),
-          "CONSOLE REGISTRATION FAILED | FAILED: WORDS OF THE SDK\nSTATUS 2148876441 CODE 0x00000000 DETAIL 0x80151905 KDC 6");
-    Check("and of a profile request", DescribeNotice(Request::RECOVERY, Outcome::FAILED),
-          "PROFILE NOT RECOVERED | FAILED: WORDS OF THE SDK\nSTATUS 0 CODE 0x80154099 DETAIL 0x80151905 KDC 6");
+          "REGISTRATION REQUEST FAILED | REGISTRATION UNAVAILABLE");
+    Check("a console registration the service refused is said once, by the title",
+          DescribeNotice(Request::CONSOLE_REGISTRATION, Outcome::CONSOLE_NOT_REGISTERED), "CONSOLE REGISTRATION FAILED | ");
+    Check("and so is a recovery's registration", DescribeNotice(Request::RECOVERY_REGISTRATION, Outcome::CONSOLE_NOT_REGISTERED),
+          "CONSOLE REGISTRATION FAILED | ");
+    Check("under another step's title it is the reason", DescribeNotice(Request::CREATION, Outcome::CONSOLE_NOT_REGISTERED),
+          "PROFILE NOT CREATED | CONSOLE REGISTRATION FAILED");
+    Check("for a recovery too", DescribeNotice(Request::RECOVERY, Outcome::CONSOLE_NOT_REGISTERED), "PROFILE NOT RECOVERED | CONSOLE REGISTRATION FAILED");
+    Check("a result without words of the dash's is told in Live's, without codes", DescribeNotice(Request::CONSOLE_REGISTRATION, Outcome::FAILED),
+          "CONSOLE REGISTRATION FAILED | FAILED: WORDS OF THE SDK");
+    Check("and so is a profile request's", DescribeNotice(Request::RECOVERY, Outcome::FAILED), "PROFILE NOT RECOVERED | FAILED: WORDS OF THE SDK");
+    Check("the codes are a line for the debug output", DescribeCodes(Request::RECOVERY, facts), "STATUS 0 CODE 0x80154099 DETAIL 0x80151905 KDC 6");
     Check("a cancelled request is told as that alone", DescribeNotice(Request::CREATION, Outcome::CANCELLED), "CANCELLED | ");
     Check("a success keeps its own words and advice", DescribeNotice(Request::RECOVERY_KEY_REQUEST, Outcome::SENT),
           "RECOVERY KEY SENT TO TEST PILOT EMAIL | VALID 15 MINUTES");
@@ -1172,14 +1769,12 @@ void CheckProfileFailureNotices()
               std::string("CONSOLE REGISTRATION FAILED | ") + consoleCase.text);
     }
 
-    // The activity log's line: the step, Live's words, what the screen said and the codes; nothing typed but the gamertag.
+    // The activity log's line: the step, Live's words and what the screen said; nothing typed but the gamertag.
     facts.console.credentials = ConsoleCredentials::SERIAL_NUMBER_NOT_DIGITS;
     Check("a failed console registration in the log", FormatFailureLog(Request::CONSOLE_REGISTRATION, Outcome::NO_CONSOLE_CREDENTIALS, facts, ""),
-          "Xbox Live console registration failed: words of the SDK (CONSOLE SERIAL IS NOT 12 DIGITS; STATUS 2148876441 CODE 0x00000000 DETAIL "
-          "0x80151905 KDC 6)");
+          "Xbox Live console registration failed: words of the SDK (CONSOLE SERIAL IS NOT 12 DIGITS)");
     Check("a failed creation in the log", FormatFailureLog(Request::CREATION, Outcome::SERVICE_REFUSED, facts, "Test Pilot"),
-          "Xbox Live profile creation of Test Pilot failed: words of the SDK (SERVICE REFUSED (0x80154099); STATUS 0 CODE 0x80154099 DETAIL 0x80151905 "
-          "KDC 6)");
+          "Xbox Live profile creation of Test Pilot failed: words of the SDK (SERVICE REFUSED (0x80154099))");
     Check("the other steps' names", std::string(GetStepName(Request::REGISTRATION_REQUEST)) + ", " + GetStepName(Request::RECOVERY_KEY_REQUEST) + ", " +
                                         GetStepName(Request::RECOVERY_REGISTRATION) + ", " + GetStepName(Request::RECOVERY),
           "registration request, recovery key request, console registration, profile recovery");
@@ -1196,6 +1791,137 @@ void CheckProfileFailureNotices()
     Check("no log line has room for a key or an address: the facts hold none", noKey);
 }
 
+// A font of 8 units a character, in the place of the screen's.
+float MeasureEightUnitsACharacter(std::string_view text)
+{
+    return 8.0f * static_cast<float>(text.size());
+}
+
+// A translator that knows every fixed word of a request for a registration's ending.
+std::string_view TranslateToTestWords(std::string_view english)
+{
+    using namespace dash::profile_creation;
+    static const std::map<std::string_view, std::string_view> WORDS = {
+        {KEY_SENT_PATTERN, "CLAVE ENVIADA A %s"},     {KEY_SENT_AGAIN_TEXT, "CLAVE NUEVA"}, {KEY_AFTER_APPROVAL_TEXT, "TRAS APROBAR"},
+        {COME_BACK_TEXT, "VUELVA CON LA CLAVE"},      {TOO_SOON_PATTERN, "ESPERE %s S"},     {TOO_SOON_TEXT, "DEMASIADO PRONTO"},
+    };
+    auto found = WORDS.find(english);
+    return found == WORDS.end() ? english : found->second;
+}
+
+// What the service says of a request for a registration, as the REQUEST REGISTRATION page ends: a key that was
+// sent names the address, a key sent again says the earlier one is revoked, a request that came too soon names the
+// wait, and a service that says nothing, or that it waits for approval, reads as before.
+void CheckRegistrationRequestOutcomes()
+{
+    using namespace dash::profile_creation;
+    using xodk::live::RegistrationOutcome;
+    using xodk::live::Result;
+    const Request asked = Request::REGISTRATION_REQUEST;
+    // The mapping.
+    Check("a key that was sent", FindOutcome(asked, Result::SUCCESS, RegistrationOutcome::KEY_SENT) == Outcome::KEY_SENT);
+    Check("a key that was sent again", FindOutcome(asked, Result::SUCCESS, RegistrationOutcome::KEY_SENT_AGAIN) == Outcome::KEY_SENT_AGAIN);
+    Check("a request that waits for approval reads as a service that says nothing",
+          FindOutcome(asked, Result::SUCCESS, RegistrationOutcome::WAITING_FOR_APPROVAL) == Outcome::SENT &&
+              FindOutcome(asked, Result::SUCCESS, RegistrationOutcome::UNKNOWN) == Outcome::SENT && FindOutcome(asked, Result::SUCCESS) == Outcome::SENT);
+    Check("a request that came too soon", FindOutcome(asked, Result::THROTTLED, RegistrationOutcome::TOO_SOON) == Outcome::TOO_SOON);
+    Check("too many requests stay what they were", FindOutcome(asked, Result::THROTTLED, RegistrationOutcome::UNKNOWN) == Outcome::THROTTLED &&
+                                                       FindOutcome(asked, Result::THROTTLED) == Outcome::THROTTLED);
+    Check("an outcome that does not go with the result changes nothing",
+          FindOutcome(asked, Result::SUCCESS, RegistrationOutcome::TOO_SOON) == Outcome::SENT &&
+              FindOutcome(asked, Result::THROTTLED, RegistrationOutcome::KEY_SENT) == Outcome::THROTTLED &&
+              FindOutcome(asked, Result::TIMED_OUT, RegistrationOutcome::KEY_SENT) == Outcome::TIMED_OUT &&
+              FindOutcome(asked, Result::FIELD_REFUSED, RegistrationOutcome::KEY_SENT_AGAIN) == Outcome::FIELD_REFUSED);
+    Check("the other requests have no such outcome",
+          FindOutcome(Request::RECOVERY_KEY_REQUEST, Result::SUCCESS, RegistrationOutcome::KEY_SENT) == Outcome::SENT &&
+              FindOutcome(Request::CONSOLE_REGISTRATION, Result::SUCCESS, RegistrationOutcome::KEY_SENT_AGAIN) == Outcome::REGISTERED &&
+              FindOutcome(Request::RECOVERY_KEY_REQUEST, Result::THROTTLED, RegistrationOutcome::TOO_SOON) == Outcome::THROTTLED);
+    Check("a sent key is information and a request that came too soon is not",
+          IsInformation(Outcome::KEY_SENT) && IsInformation(Outcome::KEY_SENT_AGAIN) && !IsInformation(Outcome::TOO_SOON));
+
+    // The notices. The title has 376 units for a line at a screen 640 wide (a dialog 400 wide less its margins).
+    auto show = [](const Notice &notice) {
+        return notice.title + " | " + notice.detail + (notice.keepsCase ? " | as written" : " | in capitals");
+    };
+    RequestFacts facts;
+    facts.description = "words of the SDK";
+    facts.email = "person@example.com";
+    facts.lineWidth = 376;
+    facts.measure = MeasureEightUnitsACharacter;
+    Check("a key that was sent names the address as typed", show(ComposeNotice(asked, Outcome::KEY_SENT, facts, "")),
+          "REGISTRATION KEY SENT TO person@example.com | COME BACK HERE WITH THE KEY | as written");
+    Check("a key that was sent again", show(ComposeNotice(asked, Outcome::KEY_SENT_AGAIN, facts, "")),
+          "NEW KEY SENT AND OLD KEY REVOKED | COME BACK HERE WITH THE KEY | in capitals");
+    Check("a request that waits for approval", show(ComposeNotice(asked, Outcome::SENT, facts, "")),
+          "REQUEST SENT | KEY WILL BE E-MAILED AFTER APPROVAL\nCOME BACK HERE WITH THE KEY | in capitals");
+    facts.retrySeconds = 42;
+    Check("a request that came too soon names the wait", show(ComposeNotice(asked, Outcome::TOO_SOON, facts, "")),
+          "REGISTRATION REQUEST FAILED | REQUEST TOO SOON - WAIT 42S | in capitals");
+    facts.retrySeconds = 3600;
+    Check("the longest wait", ComposeNotice(asked, Outcome::TOO_SOON, facts, "").detail, "REQUEST TOO SOON - WAIT 3600S");
+    facts.retrySeconds = 1;
+    Check("the shortest wait", ComposeNotice(asked, Outcome::TOO_SOON, facts, "").detail, "REQUEST TOO SOON - WAIT 1S");
+    facts.retrySeconds = 0;
+    Check("a request that came too soon without a wait", show(ComposeNotice(asked, Outcome::TOO_SOON, facts, "")),
+          "REGISTRATION REQUEST FAILED | REQUEST TOO SOON | in capitals");
+    Check("too many requests keep their words", show(ComposeNotice(asked, Outcome::THROTTLED, facts, "")),
+          "REGISTRATION REQUEST FAILED | TOO MANY REQUESTS, TRY LATER | in capitals");
+
+    // A long address at 640 wide: 47 characters of 8 units fit the line, 25 of them the words before the address.
+    facts.email = "a.very.long.name.of.a.person@mail.example.org";
+    Notice longNotice = ComposeNotice(asked, Outcome::KEY_SENT, facts, "");
+    Check("a long address is shortened to the title's line", longNotice.title, "REGISTRATION KEY SENT TO a.very.long.name.of...");
+    Check("and the line fits", MeasureEightUnitsACharacter(longNotice.title) <= 376 && longNotice.keepsCase);
+    facts.email = "exactly.22@example.org";
+    Check("an address that just fits stays whole", ComposeNotice(asked, Outcome::KEY_SENT, facts, "").title,
+          "REGISTRATION KEY SENT TO exactly.22@example.org");
+    facts.email = "exactly.23x@example.org";
+    Check("one character more is cut", ComposeNotice(asked, Outcome::KEY_SENT, facts, "").title, "REGISTRATION KEY SENT TO exactly.23x@example...");
+    Check("the pattern by itself", FormatKeySent(KEY_SENT_PATTERN, "person@example.com", 376, MeasureEightUnitsACharacter),
+          "REGISTRATION KEY SENT TO person@example.com");
+    Check("a line with room for one character of the address", FormatKeySent(KEY_SENT_PATTERN, "person@example.com", 8 * 28, MeasureEightUnitsACharacter),
+          "REGISTRATION KEY SENT TO p..");
+    Check("a line with room for none keeps the address whole: the dialog takes more lines",
+          FormatKeySent(KEY_SENT_PATTERN, "person@example.com", 8 * 27, MeasureEightUnitsACharacter), "REGISTRATION KEY SENT TO person@example.com");
+    Check("without a measure the address is whole",
+          FormatKeySent(KEY_SENT_PATTERN, std::string(100, 'a') + "@example.com", 376, nullptr).size() == 25 + 112);
+    Check("a UTF-8 character is cut whole", FormatKeySent("TO %s", "ab\xC3\xA9\xC3\xA9\xC3\xA9@example.com", 8 * 9, MeasureEightUnitsACharacter),
+          "TO ab\xC3\xA9..");
+    facts.email = {};
+    Check("a sent key without an address still says so", show(ComposeNotice(asked, Outcome::KEY_SENT, facts, "")),
+          "REGISTRATION KEY SENT | COME BACK HERE WITH THE KEY | in capitals");
+
+    // The translator is asked for every fixed word, and the address and the seconds go where its patterns say.
+    facts.email = "person@example.com";
+    facts.translate = TranslateToTestWords;
+    facts.retrySeconds = 42;
+    Check("a translated sent key", show(ComposeNotice(asked, Outcome::KEY_SENT, facts, "")),
+          "CLAVE ENVIADA A person@example.com | VUELVA CON LA CLAVE | as written");
+    Check("a translated key sent again", show(ComposeNotice(asked, Outcome::KEY_SENT_AGAIN, facts, "")), "CLAVE NUEVA | VUELVA CON LA CLAVE | in capitals");
+    Check("a translated request that waits for approval", ComposeNotice(asked, Outcome::SENT, facts, "").detail, "TRAS APROBAR\nVUELVA CON LA CLAVE");
+    Check("a translated wait", ComposeNotice(asked, Outcome::TOO_SOON, facts, "").detail, "ESPERE 42 S");
+    facts.retrySeconds = 0;
+    Check("a translated request that came too soon without a wait", ComposeNotice(asked, Outcome::TOO_SOON, facts, "").detail, "DEMASIADO PRONTO");
+    facts.translate = nullptr;
+
+    // The activity log says the outcome in the screen's words and never the address.
+    Check("a sent key in the log", FormatSuccessLog(asked, Outcome::KEY_SENT, ""), "Xbox Live registration: REGISTRATION KEY SENT");
+    Check("a key sent again in the log", FormatSuccessLog(asked, Outcome::KEY_SENT_AGAIN, ""),
+          "Xbox Live registration: NEW KEY SENT AND OLD KEY REVOKED");
+    Check("a request that waits for approval in the log", FormatSuccessLog(asked, Outcome::SENT, ""), "Xbox Live registration: REQUEST SENT");
+    Check("a recovery key's request in the log", FormatSuccessLog(Request::RECOVERY_KEY_REQUEST, Outcome::SENT, "Test Pilot"),
+          "Xbox Live profile Test Pilot: RECOVERY KEY SENT TO TEST PILOT EMAIL");
+    facts.retrySeconds = 42;
+    Check("a request that came too soon in the log", FormatFailureLog(asked, Outcome::TOO_SOON, facts, ""),
+          "Xbox Live registration request failed: words of the SDK (REQUEST TOO SOON - WAIT 42S)");
+    bool noAddress = true;
+    for (Outcome outcome : {Outcome::SENT, Outcome::KEY_SENT, Outcome::KEY_SENT_AGAIN, Outcome::TOO_SOON, Outcome::THROTTLED}) {
+        std::string line = IsInformation(outcome) ? FormatSuccessLog(asked, outcome, "") : FormatFailureLog(asked, outcome, facts, "");
+        noAddress = noAddress && line.find('@') == std::string::npos && line.find("person") == std::string::npos;
+    }
+    Check("no log line of a request for a registration names the address", noAddress);
+}
+
 // How a request's end reads, by the request: its success, the sealed interface's refusals, the accounts service's
 // codes from one table, and the ends every request shares.
 void CheckProfileCreationOutcomes()
@@ -1210,7 +1936,7 @@ void CheckProfileCreationOutcomes()
                                         GetSuccess(Request::RECOVERY_REGISTRATION) == Outcome::REGISTERED &&
                                         GetSuccess(Request::CREATION) == Outcome::CREATED && GetSuccess(Request::RECOVERY) == Outcome::RECOVERED);
     Check("a registration that was requested", Describe(Request::REGISTRATION_REQUEST, Outcome::SENT),
-          "information: REQUEST SENT | A REGISTRATION KEY WILL BE E-MAILED WHEN APPROVED\nCOME BACK HERE WITH THE KEY");
+          "information: REQUEST SENT | KEY WILL BE E-MAILED AFTER APPROVAL\nCOME BACK HERE WITH THE KEY");
     Check("a recovery key that was asked for", Describe(Request::RECOVERY_KEY_REQUEST, Outcome::SENT),
           "information: RECOVERY KEY SENT TO TEST PILOT EMAIL | VALID 15 MINUTES");
     Check("a registered console is information (the flow goes on, with no notice)", Describe(Request::CONSOLE_REGISTRATION, Outcome::REGISTERED),
@@ -1231,7 +1957,7 @@ void CheckProfileCreationOutcomes()
     Check("another status of a sealed request", Describe(Request::REGISTRATION_REQUEST, Outcome::SERVICE_REFUSED, 500),
           "failure: SERVICE REFUSED (HTTP 500) | ");
     Check("a console the service does not know", Describe(Request::CREATION, Outcome::CONSOLE_NOT_REGISTERED),
-          "failure: CONSOLE NOT REGISTERED OR KEYS REFUSED | ");
+          "failure: CONSOLE REGISTRATION FAILED | ");
     for (Request request : {Request::CREATION, Request::RECOVERY}) {
         Check("a console clock the service refuses", FindOutcome(request, xodk::live::Result::CLOCK_SKEW) == Outcome::CLOCK_SKEW &&
                                                          Describe(request, Outcome::CLOCK_SKEW) == "failure: CONSOLE CLOCK WRONG | SET THE DATE AND TIME");
@@ -1243,8 +1969,7 @@ void CheckProfileCreationOutcomes()
               notice.title == GetFailureTitle(request) && notice.detail == "CONSOLE CLOCK WRONG\nSET THE DATE AND TIME");
         std::string line = FormatFailureLog(request, Outcome::CLOCK_SKEW, clockFacts, "");
         Check("its line in the activity log",
-              line.find("failed: the service refuses the console's date and time (CONSOLE CLOCK WRONG;") != std::string::npos &&
-                  line.find("KDC 37") != std::string::npos);
+              line.find("failed: the service refuses the console's date and time (CONSOLE CLOCK WRONG)") != std::string::npos);
     }
     // The accounts service's codes.
     auto refused = [&Describe](Request request, uint32_t code) {
@@ -1259,11 +1984,12 @@ void CheckProfileCreationOutcomes()
     Check("too many requests at the accounts service", refused(Request::CREATION, 0x80154031), "failure: TOO MANY REQUESTS, TRY LATER | ");
     Check("a request the service could not read", refused(Request::CREATION, 0x80154010), "failure: REQUEST NOT READABLE | ");
     Check("an account the service could not store", refused(Request::CREATION, 0x80154013),
-          "failure: SERVICE COULD NOT STORE THE ACCOUNT, TRY LATER | ");
+          "failure: SERVICE ERROR - TRY LATER | ");
     Check("a wrong recovery key at the recovery", refused(Request::RECOVERY, 0x80154032), "failure: WRONG RECOVERY KEY | ");
     Check("an expired recovery key", refused(Request::RECOVERY, 0x80154033), "failure: RECOVERY KEY EXPIRED | ");
-    Check("no such account", refused(Request::RECOVERY, 0x80154002), "failure: NO SUCH ACCOUNT | ");
-    Check("a wrong recovery number", refused(Request::RECOVERY, 0x80151009), "failure: WRONG RECOVERY NUMBER | ");
+    Check("a gamertag unknown to a service that says so with a code of its own", refused(Request::RECOVERY, 0x80154002),
+          "failure: UNKNOWN GAMERTAG | ");
+    Check("a wrong recovery key at a service that keeps the original's code", refused(Request::RECOVERY, 0x80151009), "failure: WRONG RECOVERY KEY | ");
     Check("the codes of the removed in-association forms are no longer special", refused(Request::CREATION, 0x80154022) ==
                                                                                      "failure: SERVICE REFUSED (0x80154022) | " &&
                                                                                      refused(Request::RECOVERY, 0x80154030) ==
@@ -1311,12 +2037,12 @@ struct RecoveryMove {
 };
 
 // The steps RECOVER goes through for a run of moves, from the first question.
-std::string WalkRecovery(std::initializer_list<RecoveryMove> moves)
+std::string WalkRecovery(std::initializer_list<RecoveryMove> moves, bool ownService = true)
 {
-    dash::profile_recovery::Step step = dash::profile_recovery::Step::ASK_KEY;
+    dash::profile_recovery::Step step = dash::profile_recovery::GetFirstStep(ownService);
     std::string walked = NameStep(step);
     for (const RecoveryMove &move : moves) {
-        step = dash::profile_recovery::GetNextStep(step, move.answer, move.reply);
+        step = dash::profile_recovery::GetNextStep(step, move.answer, move.reply, ownService);
         walked += std::string(" > ") + NameStep(step);
     }
     return walked;
@@ -1367,11 +2093,34 @@ void CheckProfileRecoverySteps()
     Check("a code counts only with a refusal of the service, and a throttled or failed request is no reply of the flow",
           ClassifyReply(Outcome::TIMED_OUT, 0x80154033) == Reply::OTHER && ClassifyReply(Outcome::THROTTLED, 0) == Reply::OTHER &&
               ClassifyReply(Outcome::CONSOLE_NOT_REGISTERED, 0) == Reply::OTHER);
-    for (const char *good : {"0123456789", "9999999999"})
+    for (const char *good : {"0123-4567-8901-2345", "9999999999999999", "0123 4567 8901 2345"})
         Check(std::string("a recovery key: ") + good, IsKeyAllowed(good));
-    for (const char *bad : {"", "012345678", "01234567890", "01234-6789", "012345678a", "0123 56789"})
+    for (const char *bad : {"", "0123456789", "0123-4567-8901-234", "0123-4567-8901-23456", "0123-4567-8901-234a", "0123_4567_8901_2345"})
         Check(std::string("not a recovery key: \"") + bad + "\"", !IsKeyAllowed(bad));
-    Check("the key's pattern has ten positions and no separator", std::string(KEY_PATTERN) == std::string(KEY_DIGITS, '_'));
+    // A service without a registration interface: one page, one request.
+    Check("another service's RECOVER opens the page with the key and asks for the profile", WalkRecovery({yes, recovered}, false),
+          "recover page > recovering > done");
+    Check("its page's B leaves", WalkRecovery({back}, false), "recover page > done");
+    Check("a wrong key, an expired one and any other end go back to its page",
+          WalkRecovery({yes, wrong}, false) + " | " + WalkRecovery({yes, expired}, false) + " | " + WalkRecovery({yes, other}, false),
+          "recover page > recovering > recover page | recover page > recovering > recover page | recover page > recovering > recover page");
+    Check("a service's own code for a wrong key is one", ClassifyReply(Outcome::SERVICE_REFUSED, 0x80151009) == Reply::WRONG_KEY);
+    // One key for every service: a card number's form, sent as its digits.
+    using dash::profile_recovery::FormatSentKey;
+    using dash::profile_recovery::IsKeySentWithDashes;
+    Check("the key's pattern is a card number's, and the field takes as many characters as it has",
+          std::string(KEY_PATTERN) == "____-____-____-____" && dash::profile_recovery::KEY_LENGTH == std::string(KEY_PATTERN).size() &&
+              KEY_DIGITS == 16);
+    Check("the key's hint", dash::profile_creation::GetFieldHint(dash::profile_creation::FieldKind::RECOVERY_KEY), "16 DIGITS, AS THE SERVICE GAVE IT");
+    Check("no service gets the dashes: the one with a registration interface never, the others by one switch",
+          !IsKeySentWithDashes(true) && IsKeySentWithDashes(false) == dash::profile_recovery::OTHER_SERVICE_KEY_SENT_WITH_DASHES &&
+              !dash::profile_recovery::OTHER_SERVICE_KEY_SENT_WITH_DASHES);
+    Check("the key travels as its digits alone", FormatSentKey(false, "1234-5678-9012-3456"), "1234567890123456");
+    Check("the other form, for a service that wants the dashes", FormatSentKey(true, "1234567890123456"), "1234-5678-9012-3456");
+    Check("the node's code for a wrong key, which it also gives an unknown gamertag, reads as a wrong key",
+          dash::profile_creation::DescribeOutcome(Request::RECOVERY, Outcome::SERVICE_REFUSED, 0x80154032, "") == "WRONG RECOVERY KEY" &&
+              ClassifyReply(Outcome::SERVICE_REFUSED, 0x80154032) == Reply::WRONG_KEY);
+    Check("a service that does not offer the accounts service", dash::profile_recovery::DescribeNotOffered("Xb Live"), "RECOVER NOT OFFERED BY XB LIVE");
     Check("the pages' titles and buttons", std::string(SEND_TITLE) + " / " + SEND_BUTTON + " / " + RECOVER_TITLE + " / " + RECOVER_BUTTON,
           "SEND RECOVERY KEY / SEND KEY / RECOVER PROFILE / RECOVER");
 }
@@ -1635,13 +2384,23 @@ void CheckFriendsFailures()
     Check("a full list", DescribeFriendsFailure(Change::REQUEST, Result::TABLE_FULL), "FRIENDS LIST FULL");
     Check("a friend or a request the list has", DescribeFriendsFailure(Change::REQUEST, Result::ALREADY_IN_LIST), "ALREADY IN FRIENDS LIST");
     Check("the profile's own gamertag", DescribeFriendsFailure(Change::REQUEST, Result::INVALID_ARGUMENT), "OWN GAMERTAG");
+    Check("an answer to a request the profile sent itself, in the dash's words",
+          DescribeFriendsFailure(Change::ACCEPT, Result::INVALID_ARGUMENT) + " | " + DescribeFriendsFailure(Change::DECLINE, Result::INVALID_ARGUMENT),
+          "REQUEST WAS SENT BY THIS PROFILE | REQUEST WAS SENT BY THIS PROFILE");
+    Check("a removal or a cancel Live refuses as an argument",
+          DescribeFriendsFailure(Change::REMOVE, Result::INVALID_ARGUMENT) + " | " + DescribeFriendsFailure(Change::CANCEL, Result::INVALID_ARGUMENT),
+          "NOT POSSIBLE FOR THIS ENTRY | NOT POSSIBLE FOR THIS ENTRY");
+    std::string raw;
+    for (Change change : {Change::REMOVE, Change::ACCEPT, Change::DECLINE, Change::CANCEL, Change::REQUEST})
+        raw += DescribeFriendsFailure(change, Result::INVALID_ARGUMENT);
+    Check("no friends action shows Live's raw words for it", raw.find("INVALID ARGUMENT") == std::string::npos);
     Check("a change while another runs", DescribeFriendsFailure(Change::REMOVE, Result::BUSY), "BUSY, TRY AGAIN");
     Check("the service not reached", DescribeFriendsFailure(Change::REQUEST, Result::SERVICE_UNREACHABLE), "SERVICE NOT REACHABLE");
     Check("a connection that was lost", DescribeFriendsFailure(Change::NONE, Result::CONNECTION_LOST), "SERVICE NOT REACHABLE");
     Check("no verdict in time", DescribeFriendsFailure(Change::REQUEST, Result::TIMED_OUT), "TIMED OUT");
     Check("the console's clock", DescribeFriendsFailure(Change::NONE, Result::CLOCK_SKEW), "CONSOLE CLOCK WRONG");
     Check("a console the service does not know", DescribeFriendsFailure(Change::NONE, Result::CONSOLE_NOT_REGISTERED),
-          "CONSOLE NOT REGISTERED OR KEYS REFUSED");
+          "CONSOLE REGISTRATION FAILED");
     Check("no network", DescribeFriendsFailure(Change::NONE, Result::NO_NETWORK), "NO NETWORK");
     Check("a wrong pass code", DescribeFriendsFailure(Change::NONE, Result::WRONG_PASSCODE), "WRONG PASS CODE");
     Check("a profile the service refuses", DescribeFriendsFailure(Change::NONE, Result::USER_REFUSED), "PROFILE REFUSED BY THE SERVICE");
@@ -1662,6 +2421,335 @@ void CheckFriendsFailures()
           "NOT REMOVED | NOT ACCEPTED | NOT DECLINED | NOT CANCELLED | REQUEST NOT SENT");
     Check("the pane's failure titles", std::string(SIGN_IN_FAILED) + " | " + SIGNED_OUT + " | " + FRIENDS_NOT_LOADED,
           "SIGN-IN FAILED | SIGNED OUT | FRIENDS NOT LOADED");
+    // A failed sign-in shows one reason. Its figures are one line for the debug output, which is never drawn.
+    using dash::live_friends::DescribeUnreadReplies;
+    using dash::live_friends::FormatSignInDetails;
+    using dash::live_friends::SignInFacts;
+    Check("the figures of a failed sign-in, for the debug output",
+          FormatSignInDetails(SignInFacts{.detailCode = 0x80151909, .ticketRequests = 7, .unreadReplies = 6, .unreadReplyType = 0x7E}),
+          "detail code 0x80151909, ticket server error 0, 7 ticket and 0 gateway datagrams sent, 0 errors not acted on (last 0), "
+          "6 replies not understood (first byte 0x7E)");
+    Check("a ticket server that answered in a form that does not read is not \"not reachable\"",
+          DescribeUnreadReplies(xodk::live::Result::SERVICE_UNREACHABLE, 6), "SERVICE REPLY NOT UNDERSTOOD");
+    Check("a service that sent nothing is",
+          DescribeUnreadReplies(xodk::live::Result::SERVICE_UNREACHABLE, 0) + DescribeFriendsFailure(Change::NONE, xodk::live::Result::SERVICE_UNREACHABLE),
+          "SERVICE NOT REACHABLE");
+    Check("any other result keeps its own reason, whatever was counted",
+          DescribeUnreadReplies(xodk::live::Result::SERVICE_FAILED, 6) + DescribeUnreadReplies(xodk::live::Result::CONSOLE_NOT_REGISTERED, 6) +
+              DescribeUnreadReplies(xodk::live::Result::CLOCK_SKEW, 6),
+          "");
+    Check("a refusal reads with the service's code alone",
+          dash::live_friends::DescribeFailure(Change::NONE, xodk::live::Result::SERVICE_FAILED, 0x80150007, "words of the SDK"),
+          "SERVICE REFUSED (0x80150007)");
+    using dash::live_friends::DescribeOtherService;
+    Check("a console set up for another service says whose",
+          DescribeOtherService(xodk::live::Result::CONSOLE_NOT_REGISTERED, "insignia.live", "xb.live"), "CONSOLE SET UP FOR INSIGNIA.LIVE");
+    Check("also without credentials to ask for a machine account with",
+          DescribeOtherService(xodk::live::Result::NO_CONSOLE_CREDENTIALS, "insignia.live", "xb.live"), "CONSOLE SET UP FOR INSIGNIA.LIVE");
+    Check("the same domain, an unknown one and another result keep the general reason",
+          DescribeOtherService(xodk::live::Result::CONSOLE_NOT_REGISTERED, "XB.live", "xb.LIVE") +
+              DescribeOtherService(xodk::live::Result::CONSOLE_NOT_REGISTERED, "", "xb.live") +
+              DescribeOtherService(xodk::live::Result::CONSOLE_NOT_REGISTERED, "insignia.live", "") +
+              DescribeOtherService(xodk::live::Result::SERVICE_UNREACHABLE, "insignia.live", "xb.live"),
+          "");
+}
+
+// The services panel's CONSOLE ACCOUNT section: its line for an account, for none and for a disk that cannot be read,
+// and its place under the list, which gives way by scrolling when the panel is short.
+void CheckConsoleAccount()
+{
+    using dash::live_profiles::FormatConsoleAccount;
+    using dash::live_profiles::GetConsoleAccountHeight;
+    using dash::live_profiles::GetServiceListHeight;
+    using xodk::live::Result;
+    dash::live_profiles::ConsoleAccountLine stored = FormatConsoleAccount(Result::SUCCESS, "SN.987654321098", "xb.live");
+    Check("a stored account reads as its service sees it, in capitals", stored.text == "SN.987654321098@XB.LIVE" && stored.isAccount);
+    Check("one without a domain is its name", FormatConsoleAccount(Result::SUCCESS, "SN.987654321098", "").text, "SN.987654321098");
+    dash::live_profiles::ConsoleAccountLine none = FormatConsoleAccount(Result::NO_ACCOUNT, "", "");
+    Check("no stored account", none.text == "NONE" && !none.isAccount);
+    Check("a disk that cannot be read", FormatConsoleAccount(Result::FAILED, "", "").text, "NOT READABLE");
+    Check("any other result reads the same", FormatConsoleAccount(Result::OUT_OF_MEMORY, "x", "y").text, "NOT READABLE");
+    Check("the section's words", std::string(dash::live_profiles::CONSOLE_ACCOUNT_HEADING) + "|" + dash::live_profiles::NO_CONSOLE_ACCOUNT + "|" +
+                                     dash::live_profiles::CONSOLE_ACCOUNT_NOT_READABLE,
+          "CONSOLE ACCOUNT|NONE|NOT READABLE");
+    // The heading's row is 22 units and the text's 14 in the dash's fonts; a row of the list is 24.
+    float account = GetConsoleAccountHeight(22, 14);
+    Check("the section takes a gap, its heading, a gap, its line and the room under it", account == 6 + 22 + 4 + 14 + 2);
+    // The account against the active service, and what enabling a service does to it.
+    using dash::live_profiles::ConfigStatus;
+    using dash::live_profiles::GetConfigLine;
+    using dash::live_profiles::JudgeConfig;
+    using dash::live_profiles::DescribeAccountSwitch;
+    using dash::live_profiles::GetAccountDomain;
+    Check("the stored account's domain is kept for the comparison", stored.domain == "xb.live" && none.domain.empty());
+    Check("the active service's own account, whatever the case of its letters", JudgeConfig(true, "XB.live", "xb.LIVE") == ConfigStatus::OK);
+    Check("an account of another service than the active one", JudgeConfig(true, "insignia.live", "xb.live") == ConfigStatus::MISMATCH);
+    Check("nothing to say without a stored account, as with NONE and NOT READABLE",
+          JudgeConfig(true, none.domain, "xb.live") == ConfigStatus::UNKNOWN && JudgeConfig(true, "", "") == ConfigStatus::UNKNOWN);
+    Check("nor without an active service", JudgeConfig(false, "insignia.live", "") == ConfigStatus::UNKNOWN);
+    dash::live_services::Service automatic;
+    dash::live_services::Service listed{"XB LIVE", "192.0.2.10", "0.0.0.0", "xb.live"};
+    dash::live_services::Service unnamed{"Other", "192.0.2.11", "0.0.0.0", ""};
+    Check("a listed service's accounts carry its domain; Default and a service without a domain give none, so no account is set for them",
+          GetAccountDomain(automatic) + "|" + GetAccountDomain(listed) + "|" + GetAccountDomain(unnamed), "|xb.live|");
+    Check("Default with a stored account cannot be validated", JudgeConfig(true, "xbox.com", GetAccountDomain(automatic)) == ConfigStatus::NOT_VALIDATED &&
+                                                                   JudgeConfig(true, "xb.live", GetAccountDomain(automatic)) == ConfigStatus::NOT_VALIDATED);
+    Check("nor a service listed without a domain", JudgeConfig(true, "insignia.live", GetAccountDomain(unnamed)) == ConfigStatus::NOT_VALIDATED);
+    Check("Default without a stored account shows no line", JudgeConfig(true, "", GetAccountDomain(automatic)) == ConfigStatus::UNKNOWN);
+    Check("the line's words", std::string(GetConfigLine(ConfigStatus::OK)) + "|" + GetConfigLine(ConfigStatus::MISMATCH) + "|" +
+                                  GetConfigLine(ConfigStatus::NOT_VALIDATED),
+          "XBOX LIVE SERVICE CONFIG OK|CONSOLE ACCOUNT DOES NOT MATCH SERVICE|CONSOLE ACCOUNT NOT VALIDATED");
+    Check("nothing to say shows no line", GetConfigLine(ConfigStatus::UNKNOWN) == nullptr);
+    Check("the longest line fits the tab at 640 units of screen and 7 units a character",
+          static_cast<float>(std::string(dash::live_profiles::CONFIG_MISMATCH).size()) * 7 <= 640 - 16 - 28);
+    // The request for the console's account: when it is made, what ends it, and what the log says of its end.
+    using dash::live_profiles::Activity;
+    using dash::live_profiles::CancelsAccountSetup;
+    using dash::live_profiles::DescribeAccountSetup;
+    using dash::live_profiles::NeedsAccountSetup;
+    Check("a stored account of another service than the active one is set up", NeedsAccountSetup(true, "team-assembly.com", "xb.live"));
+    Check("and so is a console without an account", NeedsAccountSetup(true, "", "xb.live"));
+    Check("an account that is the service's already is not", !NeedsAccountSetup(true, "XB.live", "xb.LIVE"));
+    Check("nor is anything for Default or a service without a domain", !NeedsAccountSetup(true, "team-assembly.com", GetAccountDomain(automatic)) &&
+                                                                         !NeedsAccountSetup(true, "team-assembly.com", GetAccountDomain(unnamed)));
+    Check("nor with a store that could not be read", !NeedsAccountSetup(false, "", "xb.live"));
+    std::string cancelling;
+    for (Activity activity : {Activity::CHANGE_TAB, Activity::START_TITLE, Activity::CHANGE_NETWORK, Activity::REMOTE_LAUNCH, Activity::EXIT_DASH,
+                              Activity::NETWORK_DOWN})
+        cancelling += CancelsAccountSetup(activity) ? '1' : '0';
+    Check("the work goes on behind another tab; a title, the network's settings, a launch from the PC, the exit and a network that drops end it",
+          cancelling, "011111");
+    // The tab is veiled as without a network while the work runs; the network's reason wins; the foot line has results alone.
+    using dash::live_profiles::Availability;
+    using dash::live_profiles::GetTabAvailability;
+    const Availability up{true, ""};
+    const Availability down{false, "WAITING FOR DHCP"};
+    auto DescribeTab = [](const Availability &availability) {
+        return std::string(availability.enabled ? "in use" : "veiled: ") + availability.reason;
+    };
+    Check("no work: the tab is in use", DescribeTab(GetTabAvailability(up, "")) + " | " + DescribeTab(GetTabAvailability(up, nullptr)), "in use | in use");
+    Check("the console's account being set up veils it, and it takes no press",
+          DescribeTab(GetTabAvailability(up, dash::live_profiles::SETTING_UP_TEXT)), "veiled: SETTING UP CONSOLE ACCOUNT...");
+    Check("so does the console being registered", DescribeTab(GetTabAvailability(up, "REGISTERING CONSOLE WITH XB LIVE...")),
+          "veiled: REGISTERING CONSOLE WITH XB LIVE...");
+    Check("a network that is not up says so, whatever the work", DescribeTab(GetTabAvailability(down, dash::live_profiles::SETTING_UP_TEXT)),
+          "veiled: WAITING FOR DHCP");
+    std::string footLines;
+    for (dash::live_profiles::ConfigStatus status : {dash::live_profiles::ConfigStatus::OK, dash::live_profiles::ConfigStatus::MISMATCH,
+                                                      dash::live_profiles::ConfigStatus::NOT_VALIDATED})
+        footLines += std::string(dash::live_profiles::GetConfigLine(status)) + "|";
+    Check("the foot line's texts are results: none tells of work under way",
+          footLines == "XBOX LIVE SERVICE CONFIG OK|CONSOLE ACCOUNT DOES NOT MATCH SERVICE|CONSOLE ACCOUNT NOT VALIDATED|" &&
+              footLines.find("...") == std::string::npos && dash::live_profiles::GetConfigLine(dash::live_profiles::ConfigStatus::UNKNOWN) == nullptr);
+    Check("the whole work ends within two minutes of its first request", dash::live_profiles::ACCOUNT_SETUP_LIMIT_MS == 120000);
+    Check("a work that ran into its limit says so in the log", DescribeAccountSetup(Result::TIMED_OUT, "XB LIVE", ""),
+          "console account setup for XB LIVE not finished in time");
+    Check("the log: an account set, none given, a service not reached, a cancelled request, anything else",
+          DescribeAccountSetup(Result::SUCCESS, "XB LIVE", "") + " | " + DescribeAccountSetup(Result::CONSOLE_NOT_REGISTERED, "XB LIVE", "") + " | " +
+              DescribeAccountSetup(Result::NO_CONSOLE_CREDENTIALS, "XB LIVE", "") + " | " +
+              DescribeAccountSetup(Result::SERVICE_UNREACHABLE, "XB LIVE", "") + " | " + DescribeAccountSetup(Result::CANCELLED, "XB LIVE", "") + " | " +
+              DescribeAccountSetup(Result::CLOCK_SKEW, "XB LIVE", "words of the SDK"),
+          "console account set for XB LIVE | XB LIVE gave this console no account | XB LIVE gave this console no account | XB LIVE not reachable | "
+          "console account setup for XB LIVE cancelled | console account not set for XB LIVE: words of the SDK");
+    Check("the network is waited for 30 seconds after a switch and 60 after the dash's start",
+          dash::live_profiles::ACCOUNT_SETUP_WAIT_AFTER_ENABLE_MS == 30000 && dash::live_profiles::ACCOUNT_SETUP_WAIT_AFTER_START_MS == 60000);
+    using dash::live_profiles::DescribeNotRegistered;
+    Check("a service that refused the console is named at the tab's foot and in a failure's reason",
+          DescribeNotRegistered(Result::CONSOLE_NOT_REGISTERED, "Xb Live"), "CONSOLE NOT REGISTERED WITH XB LIVE");
+    Check("only that result reads so, and only with a name",
+          DescribeNotRegistered(Result::SERVICE_UNREACHABLE, "Xb Live") + DescribeNotRegistered(Result::NO_CONSOLE_CREDENTIALS, "Xb Live") +
+              DescribeNotRegistered(Result::CANCELLED, "Xb Live") + DescribeNotRegistered(Result::SUCCESS, "Xb Live") +
+              DescribeNotRegistered(Result::CONSOLE_NOT_REGISTERED, ""),
+          "");
+    Check("the line fits the tab at 640 units of screen with the longest shipped name, at 7 units a character",
+          static_cast<float>(DescribeNotRegistered(Result::CONSOLE_NOT_REGISTERED, "XODK Live").size()) * 7 <= 640 - 16 - 28);
+    Check("a refusal is no silence in the log",
+          DescribeAccountSetup(Result::CONSOLE_NOT_REGISTERED, "Insignia", "") == "Insignia gave this console no account" &&
+              DescribeAccountSetup(Result::SERVICE_UNREACHABLE, "Insignia", "") == "Insignia not reachable");
+    Check("enabling a service whose account is kept", DescribeAccountSwitch(Result::SUCCESS, "xb.live", "success"), "console account set for xb.live");
+    Check("one whose account is not kept", DescribeAccountSwitch(Result::NO_ACCOUNT, "xb.live", "no account"), "no console account kept for xb.live");
+    Check("and a disk that fails", DescribeAccountSwitch(Result::FAILED, "xb.live", "failed"), "console account not set for xb.live: failed");
+    // Default, the shipped file's three services and one more.
+    Check("a list that fits is as tall as its rows, and the section follows it", GetServiceListHeight(5, 24, 260, 0, account) == 5 * 24);
+    Check("with the custom servers' line under it too", GetServiceListHeight(5, 24, 260, 20, account) == 5 * 24);
+    Check("a panel too short for the rows shortens the list, never the section", GetServiceListHeight(5, 24, 150, 0, account) == 150 - account);
+    Check("seventeen services scroll in what is left", GetServiceListHeight(17, 24, 260, 20, account) == 260 - 20 - account);
+    Check("the list keeps one row at least", GetServiceListHeight(5, 24, 30, 20, account) == 24);
+    // The account at 7 units a character against the panel's inner width at 640 and at 854 units of screen.
+    for (float screenWidth : {640.0f, 854.0f}) {
+        dash::live_profiles::Split split = dash::live_profiles::SplitPanel(8, screenWidth - 16, 6, 6);
+        float needed = static_cast<float>(stored.text.size()) * 7;
+        Check("the account's 23 characters at a screen " + std::to_string(static_cast<int>(screenWidth)) + " units wide: " +
+                  (needed <= split.leftWidth - 16 ? "fit" : "are shortened with an ellipsis"),
+              split.leftWidth > 16);
+    }
+}
+
+// A console registered over a service's web interface: when, the request's and the reply's forms for each service's row,
+// the steps after a reply, and the texts, none of which holds a value of the console.
+void CheckConsoleRegistration()
+{
+    using namespace dash::console_registration;
+    using xodk::live::Result;
+    const Endpoint *xbLive = FindEndpoint("XB.Live");
+    const Endpoint *insignia = FindEndpoint("insignia.live");
+    Check("two services have a row, found by their domains whatever the case", xbLive != nullptr && insignia != nullptr && xbLive != insignia);
+    Check("no other service has one", FindEndpoint("team-assembly.com") == nullptr && FindEndpoint("xbox.com") == nullptr && FindEndpoint("") == nullptr);
+    if (xbLive == nullptr || insignia == nullptr)
+        return;
+    Check("where each is asked", std::string(xbLive->host) + xbLive->path + ":" + std::to_string(xbLive->port) + " | " + insignia->host +
+                                     insignia->path + ":" + std::to_string(insignia->port),
+          "online.xb.live/api/v1/xbox:443 | insignia.live/api/v1/xbox:443");
+    // When: the set-up ended with the service refusing or not knowing the console, once.
+    Check("a refused console at a service with a row is registered", NeedsRegistration("xb.live", Result::CONSOLE_NOT_REGISTERED, false) &&
+                                                                        NeedsRegistration("insignia.live", Result::CONSOLE_NOT_REGISTERED, false));
+    Check("once", !NeedsRegistration("xb.live", Result::CONSOLE_NOT_REGISTERED, true));
+    Check("never at a service without a row", !NeedsRegistration("team-assembly.com", Result::CONSOLE_NOT_REGISTERED, false));
+    std::string others;
+    for (Result result : {Result::SUCCESS, Result::SERVICE_UNREACHABLE, Result::CANCELLED, Result::NO_CONSOLE_CREDENTIALS, Result::TIMED_OUT,
+                          Result::CLOCK_SKEW})
+        others += NeedsRegistration("xb.live", result, false) ? '1' : '0';
+    Check("never after a set-up that succeeded, was silent, was cancelled or failed otherwise", others, "000000");
+
+    // The request, from known values.
+    ConsoleValues console;
+    std::memcpy(console.serialNumber.data(), "987654321098", 12);
+    console.networkAddress = {0x00, 0x50, 0xF2, 0xAB, 0xCD, 0xEF};
+    for (size_t index = 0; index < 16; index++) {
+        console.storedOnlineKey[index] = static_cast<uint8_t>(0xA0 + index);
+        console.hardDiskKey[index] = static_cast<uint8_t>(0x10 + index);
+    }
+    std::vector<dash::live_profiles::Profile> profiles(4);
+    profiles[0].gamertag = "TestPilot";
+    profiles[0].domain = "xb.live";
+    profiles[0].verified = true;
+    profiles[1].gamertag = "TestPilot";
+    profiles[1].domain = "insignia.live";
+    profiles[1].verified = true;
+    profiles[2].gamertag = "Say \"hi\"";
+    profiles[2].domain = "XB.LIVE";
+    profiles[2].verified = true;
+    profiles[3].gamertag = "Broken";
+    profiles[3].domain = "xb.live";
+    std::vector<std::string> gamertags = ListGamertags(profiles, "xb.live");
+    Check("the service is told of its own profiles alone, whose records read",
+          gamertags.size() == 2 && gamertags[0] == "TestPilot" && gamertags[1] == "Say \"hi\"");
+    Check("xb.live's body: the four values in lower-case hexadecimal, and its gamertags", BuildBody(*xbLive, console, gamertags),
+          "{\"serial_number\":\"987654321098\",\"mac_address\":\"00:50:f2:ab:cd:ef\",\"online_key\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\","
+          "\"hdd_key\":\"101112131415161718191a1b1c1d1e1f\",\"gamertags\":[\"TestPilot\",\"Say \\\"hi\\\"\"]}");
+    Check("a console without a profile of the service sends an empty list",
+          BuildBody(*xbLive, console, {}).ends_with("\"gamertags\":[]}"));
+    Check("Insignia's body: three members, the keys in capitals, no network address and no gamertag", BuildBody(*insignia, console, gamertags),
+          "{\"serial_number\":\"987654321098\",\"hdd_key\":\"101112131415161718191A1B1C1D1E1F\","
+          "\"online_key\":\"A0A1A2A3A4A5A6A7A8A9AAABACADAEAF\"}");
+    Check("the request's head, with the dash's own name", BuildRequest(*xbLive, "0.1.15", "{}"),
+          "POST /api/v1/xbox HTTP/1.1\r\nHost: online.xb.live\r\nUser-Agent: XODK-Dash/0.1.15\r\nAccept: application/json\r\n"
+          "Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    Check("Insignia's goes to its own host", BuildRequest(*insignia, "0.1.15", "{}").find("\r\nHost: insignia.live\r\n") != std::string::npos);
+
+    // What a service does not take is never sent.
+    Check("xb.live has nothing against a console's values", CheckConsole(*xbLive, ConsoleValues{}) == Outcome::REGISTERED);
+    Check("Insignia takes this console's", CheckConsole(*insignia, console) == Outcome::REGISTERED);
+    ConsoleValues zeroKey = console;
+    zeroKey.hardDiskKey = {};
+    Check("Insignia takes no hard-disk key of zeros", CheckConsole(*insignia, zeroKey) == Outcome::HARD_DISK_KEY_NOT_TAKEN);
+    ConsoleValues badSerial = console;
+    badSerial.serialNumber[11] = 'X';
+    Check("nor a serial number that is not 12 digits", CheckConsole(*insignia, badSerial) == Outcome::SERIAL_NUMBER_NOT_TAKEN);
+
+    // The reply.
+    auto Describe = [](const Endpoint &endpoint, const std::string &reply) {
+        Reply parsed = ParseReply(endpoint, reply);
+        char id[24];
+        std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(parsed.machineId));
+        const char *names[] = {"registered", "keys rejected", "too many requests", "hard disk key", "serial number", "not reachable",
+                               "certificate", "other status", "not understood", "cancelled"};
+        return std::string(names[static_cast<size_t>(parsed.outcome)]) + " " + std::to_string(parsed.status) + " " + id + " " +
+               (parsed.machineKey[0] == 0x90 && parsed.machineKey[15] == 0x9F ? "key" : "no key") + " [" + parsed.rejection + "]";
+    };
+    const std::string ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+    const std::string key = "\"machine_account_key\":\"909192939495969798999a9b9c9d9e9f\"";
+    Check("xb.live's 200 with the key, the id as a number and users", Describe(*xbLive, ok + "{" + key + ",\"machine_xuid\":18014398509482000,"
+                                                                                  "\"users\":[{\"gamertag\":\"TestPilot\",\"xuid\":1}]}"),
+          "registered 200 0040000000000010 key []");
+    Check("without users, the id as hexadecimal text under its other name", Describe(*xbLive, ok + "{" + key + ",\"xuid\":\"0xFA00000000001234\"}"),
+          "registered 200 FA00000000001234 key []");
+    Check("the id as decimal text", Describe(*xbLive, ok + "{" + key + ",\"machine_xuid\":\"1234\"}"), "registered 200 00000000000004D2 key []");
+    Check("a 200 without the key", Describe(*xbLive, ok + "{\"machine_xuid\":1234}"), "not understood 200 0000000000000000 no key []");
+    Check("a 200 without an id", Describe(*xbLive, ok + "{" + key + "}"), "not understood 200 0000000000000000 no key []");
+    Check("a 200 with a key that is no 32 digits", Describe(*xbLive, ok + "{\"machine_account_key\":\"9091\",\"machine_xuid\":1234}"),
+          "not understood 200 0000000000000000 no key []");
+    Check("a 200 whose body is no JSON", Describe(*xbLive, ok + "<html>"), "not understood 200 0000000000000000 no key []");
+    Check("xb.live's 422", Describe(*xbLive, "HTTP/1.1 422 Unprocessable\r\n\r\n{\"message\":\"no\"}"), "keys rejected 422 0000000000000000 no key []");
+    Check("another status", Describe(*xbLive, "HTTP/1.1 503 Busy\r\n\r\n"), "other status 503 0000000000000000 no key []");
+    Check("xb.live has no status for too many requests", Describe(*xbLive, "HTTP/1.1 429 Slow\r\n\r\n"), "other status 429 0000000000000000 no key []");
+    Check("text that is no reply", Describe(*xbLive, "garbage"), "not understood 0 0000000000000000 no key []");
+    Check("Insignia's 200 is judged by its status alone: nothing of the reply is kept", Describe(*insignia, ok + "{\"anything\":true}"),
+          "registered 200 0000000000000000 no key []");
+    Check("its 422 with texts under errors gives the first, when it is short",
+          Describe(*insignia, "HTTP/1.1 422 Unprocessable\r\n\r\n1f\r\n{\"errors\":{\"hdd_key\":[\"HDD key invalid\",\"second\"]}}\r\n0\r\n"),
+          "keys rejected 422 0000000000000000 no key [HDD key invalid]");
+    Check("a long text is not repeated",
+          Describe(*insignia, "HTTP/1.1 422 X\r\n\r\n{\"errors\":[\"" + std::string(60, 'x') + "\"]}"), "keys rejected 422 0000000000000000 no key []");
+    Check("a 422 without texts", Describe(*insignia, "HTTP/1.1 422 X\r\n\r\nnot json"), "keys rejected 422 0000000000000000 no key []");
+    Check("its 429", Describe(*insignia, "HTTP/1.1 429 Too Many\r\n\r\n"), "too many requests 429 0000000000000000 no key []");
+
+    // The steps after a reply.
+    auto Walk = [](std::string_view domain, Step step, Result result, Outcome outcome) {
+        Next next = GetNextStep(step, StepEnd{result, outcome}, domain);
+        const char *names[] = {"setting up", "registering", "setting up again", "proving", "done"};
+        return std::string(names[static_cast<size_t>(next.step)]) + (next.storesAccount ? " stores" : "") +
+               (next.waitMilliseconds != 0 ? " waits " + std::to_string(next.waitMilliseconds) : "");
+    };
+    Check("a refused set-up goes on to the registration", Walk("xb.live", Step::SETTING_UP, Result::CONSOLE_NOT_REGISTERED, Outcome::REGISTERED),
+          "registering");
+    Check("a set-up that succeeded, or a service without a row, is done",
+          Walk("xb.live", Step::SETTING_UP, Result::SUCCESS, Outcome::REGISTERED) + " | " +
+              Walk("team-assembly.com", Step::SETTING_UP, Result::CONSOLE_NOT_REGISTERED, Outcome::REGISTERED),
+          "done | done");
+    Check("a registered console is set up again", Walk("xb.live", Step::REGISTERING, Result::SUCCESS, Outcome::REGISTERED), "setting up again");
+    std::string ends;
+    for (Outcome outcome : {Outcome::KEYS_REJECTED, Outcome::TOO_MANY_REQUESTS, Outcome::HARD_DISK_KEY_NOT_TAKEN, Outcome::SERIAL_NUMBER_NOT_TAKEN,
+                            Outcome::NOT_REACHABLE, Outcome::CERTIFICATE_NOT_ACCEPTED, Outcome::OTHER_STATUS, Outcome::REPLY_NOT_UNDERSTOOD})
+        ends += Walk("xb.live", Step::REGISTERING, Result::SUCCESS, outcome) + " ";
+    Check("any other outcome of the registration is the end", ends, "done done done done done done done done ");
+    Check("the second set-up succeeded: done, and nothing of the reply is stored",
+          Walk("xb.live", Step::SETTING_UP_AGAIN, Result::SUCCESS, Outcome::REGISTERED), "done");
+    Check("xb.live's account from the reply is stored only when the second set-up is refused, and then proved",
+          Walk("xb.live", Step::SETTING_UP_AGAIN, Result::CONSOLE_NOT_REGISTERED, Outcome::REGISTERED), "proving stores");
+    Check("Insignia's reply gives none: the request is made once more after three seconds",
+          Walk("insignia.live", Step::SETTING_UP_AGAIN, Result::CONSOLE_NOT_REGISTERED, Outcome::REGISTERED), "proving waits 3000");
+    Check("the proof is the end, whatever it says", Walk("xb.live", Step::PROVING, Result::CONSOLE_NOT_REGISTERED, Outcome::REGISTERED) + " | " +
+                                                      Walk("insignia.live", Step::PROVING, Result::SUCCESS, Outcome::REGISTERED),
+          "done | done");
+
+    // The texts: none holds a value of the console.
+    Check("the veil while a service is asked", FormatBusyText("Xb Live") + " | " + FormatBusyText("Insignia"),
+          "REGISTERING CONSOLE WITH XB LIVE... | REGISTERING CONSOLE WITH INSIGNIA...");
+    std::string lines = DescribeStart("XB LIVE") + "\n";
+    Reply reply;
+    reply.machineId = 0xFA00000000001234;
+    reply.machineKey.fill(0x9A);
+    reply.status = 503;
+    for (Outcome outcome : {Outcome::REGISTERED, Outcome::KEYS_REJECTED, Outcome::TOO_MANY_REQUESTS, Outcome::HARD_DISK_KEY_NOT_TAKEN,
+                            Outcome::SERIAL_NUMBER_NOT_TAKEN, Outcome::NOT_REACHABLE, Outcome::CERTIFICATE_NOT_ACCEPTED, Outcome::OTHER_STATUS,
+                            Outcome::REPLY_NOT_UNDERSTOOD, Outcome::CANCELLED}) {
+        reply.outcome = outcome;
+        lines += DescribeOutcome(reply, "XB LIVE") + "\n";
+    }
+    reply.outcome = Outcome::KEYS_REJECTED;
+    reply.rejection = "HDD key invalid";
+    lines += DescribeOutcome(reply, "Insignia") + "\n" + DescribeNoAccountYet("Insignia") + "\n";
+    Check("the activity log's lines", lines,
+          "registering this console with XB LIVE\nXB LIVE registered this console\nXB LIVE rejected this console's keys\n"
+          "XB LIVE: too many requests, try later\nXB LIVE does not take this console's hard disk key\n"
+          "XB LIVE does not take this console's serial number\nXB LIVE's registration not reachable\nXB LIVE's certificate not accepted\n"
+          "XB LIVE's registration answered 503\nXB LIVE's registration reply not understood\nregistration with XB LIVE cancelled\n"
+          "Insignia: HDD key invalid\nInsignia accepted the registration and gave no account yet\n");
+    Check("no line holds a key, an id or the serial number",
+          lines.find("9a9a") == std::string::npos && lines.find("9A9A") == std::string::npos && lines.find("FA00") == std::string::npos &&
+              lines.find("1234") == std::string::npos && lines.find("987654321098") == std::string::npos && lines.find("101112") == std::string::npos);
+    Check("the mechanism is on", ENABLED);
 }
 
 // The widest text a row must hold at a width of 7 units a character, about the dash's text font with its letter
@@ -1695,7 +2783,7 @@ std::string DescribeLayoutFit(float screenWidth)
         problems += " DECLINE does not fit its button;";
     // The reason under the facts and the pane's lines: the longest fixed ones.
     if (layout.friends.width - 2 * PANE_PADDING < 39 * TEST_CHARACTER_WIDTH)
-        problems += " CONSOLE NOT REGISTERED OR KEYS REFUSED does not fit the friends pane;";
+        problems += " PROFILE REFUSED BY THE SERVICE does not fit the friends pane;";
     return problems.empty() ? "fits" : problems;
 }
 
@@ -1885,11 +2973,14 @@ int main()
     CheckProfilePageRules();
     CheckProfileCreationTexts();
     CheckProfileCreationOutcomes();
+    CheckRegistrationRequestOutcomes();
     CheckProfileFailureNotices();
     CheckProfileRows();
     CheckServiceProfiles();
     CheckLiveAvailability();
     CheckLiveSplit();
+    CheckConsoleAccount();
+    CheckConsoleRegistration();
     CheckProfileSelection();
     CheckProfileActions();
     CheckProfileDetails();
@@ -1897,6 +2988,12 @@ int main()
     CheckTitlePaths();
     CheckDriveTitleFolder();
     CheckDeployFolderSizes();
+    CheckPictureScaling();
+    CheckFolderXbe();
+    CheckTitleScan();
+    CheckTitleChanges();
+    CheckPictureSlots();
+    CheckTitlesReply();
     CheckAvailability();
     CheckDeleteRule();
     CheckExtensions();

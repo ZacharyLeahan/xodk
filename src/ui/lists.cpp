@@ -21,6 +21,9 @@ namespace {
 constexpr float TREE_INDENT = 18;
 constexpr float TREE_ICON_X = 13;
 constexpr float TREE_LABEL_X = 32;
+// A row's picture stays this far from the row's top and bottom, and its label starts this far after it.
+constexpr float TREE_PICTURE_MARGIN = 1;
+constexpr float TREE_PICTURE_GAP = 6;
 // The room left of a list's rows for the selection bar's chevron, and the scrollbar's width.
 constexpr float SCROLLBAR_WIDTH = 4;
 
@@ -32,7 +35,9 @@ void DrawTreeNode(const TreeNode &node, const Rect &row, bool selected, float se
     float middle = row.y + row.h / 2;
     float textHeight = GetTextHeight();
     float infoWidth = MeasureText(node.info);
-    float textX = nodeX + TREE_LABEL_X;
+    // A picture takes the icon's place and is as tall as the row allows, so its label starts further right.
+    float pictureSide = row.h - 2 * TREE_PICTURE_MARGIN;
+    float textX = node.picture != nullptr ? nodeX + TREE_ICON_X + pictureSide + TREE_PICTURE_GAP : nodeX + TREE_LABEL_X;
     float room = row.x + row.w - infoWidth - 12 - textX;
     if (node.expandable)
         DrawTreeArrow(nodeX + 5, middle, node.open, FadeColour(theme.accentLight, selected ? 1.0f : 0.7f));
@@ -41,7 +46,11 @@ void DrawTreeNode(const TreeNode &node, const Rect &row, bool selected, float se
         iconColour = theme.dimText;
     else if (selected)
         iconColour = theme.accentPale;
-    if (node.icon == TreeIcon::FOLDER)
+    if (node.picture != nullptr) {
+        float shade = node.dimmed ? 0.5f : 1.0f;
+        canvas::DrawTexture(node.picture, Rect{nodeX + TREE_ICON_X, row.y + TREE_PICTURE_MARGIN, pictureSide, pictureSide}, Colour{shade, shade, shade, 1},
+                            canvas::Blend::NONE);
+    } else if (node.icon == TreeIcon::FOLDER)
         DrawFolderIcon(nodeX + TREE_ICON_X, middle - 6, iconColour);
     else if (node.icon == TreeIcon::FILE)
         DrawFileIcon(nodeX + TREE_ICON_X + 3, middle - 6, iconColour);

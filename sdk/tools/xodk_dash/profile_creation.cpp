@@ -6,6 +6,7 @@
 #include "profile_creation.hpp"
 
 #include <cstdio>
+#include "live_friends.hpp"
 
 namespace dash::profile_creation {
 
@@ -41,11 +42,11 @@ constexpr CodeMeaning CODE_MEANINGS[] = {
     {CODE_KEY_EXPIRED, "REGISTRATION KEY EXPIRED"},
     {CODE_TOO_MANY_REQUESTS, "TOO MANY REQUESTS, TRY LATER"},
     {CODE_REQUEST_NOT_READABLE, "REQUEST NOT READABLE"},
-    {CODE_ACCOUNT_NOT_STORED, "SERVICE COULD NOT STORE THE ACCOUNT, TRY LATER"},
+    {CODE_ACCOUNT_NOT_STORED, "SERVICE ERROR - TRY LATER"},
     {CODE_RECOVERY_KEY_WRONG, "WRONG RECOVERY KEY"},
     {CODE_RECOVERY_KEY_EXPIRED, "RECOVERY KEY EXPIRED"},
-    {CODE_NO_SUCH_ACCOUNT, "NO SUCH ACCOUNT"},
-    {CODE_RECOVERY_NUMBER_WRONG, "WRONG RECOVERY NUMBER"},
+    {CODE_NO_SUCH_ACCOUNT, "UNKNOWN GAMERTAG"},
+    {CODE_RECOVERY_NUMBER_WRONG, "WRONG RECOVERY KEY"},
 };
 
 const CodeMeaning *FindMeaning(uint32_t code)
@@ -95,12 +96,18 @@ Request GetStepRequest(Step step)
 // --- The pages
 
 
-std::string FormatKey(std::string_view text)
+std::string FormatKey(std::string_view text, bool withDashes)
 {
+    constexpr size_t GROUP_DIGITS = 4;
     std::string key;
+    size_t digits = 0;
     for (char character : text) {
-        if (character != ' ')
-            key += character;
+        if (character < '0' || character > '9')
+            continue;
+        if (withDashes && digits > 0 && digits % GROUP_DIGITS == 0)
+            key += '-';
+        key += character;
+        digits++;
     }
     return key;
 }
@@ -114,9 +121,8 @@ const char *GetFieldHint(FieldKind kind)
     case FieldKind::EMAIL_CONFIRMATION:
         return "NAME@DOMAIN";
     case FieldKind::REGISTRATION_KEY:
-        return "12 CHARACTERS, AS E-MAILED";
     case FieldKind::RECOVERY_KEY:
-        return "10 DIGITS, AS E-MAILED";
+        return "16 DIGITS, AS THE SERVICE GAVE IT";
     }
     return "";
 }
@@ -166,33 +172,21 @@ std::string CountKey(size_t count, size_t needed, const char *unit)
     return "KEY: " + std::to_string(count) + " OF " + std::to_string(needed) + " " + unit;
 }
 
-std::string FindRegistrationKeyProblem(std::string_view text)
+// A key's problem, the two keys' alike but for the name of the one that is missing. The dashes the keyboard's pattern
+// writes between the groups, and spaces, do not count.
+std::string FindKeyProblem(std::string_view text, const char *missing)
 {
     size_t count = 0;
     for (char character : text) {
         if (character == '-' || character == ' ')
             continue;
-        char upper = character >= 'a' && character <= 'z' ? static_cast<char>(character - 'a' + 'A') : character;
-        bool digit = upper >= '2' && upper <= '9';
-        bool letter = upper >= 'A' && upper <= 'Z' && upper != 'I' && upper != 'L' && upper != 'O';
-        if (!digit && !letter)
-            return "KEY: USE 2-9 AND A-Z WITHOUT I, L, O";
+        if (character < '0' || character > '9')
+            return "KEY: DIGITS ONLY";
         count++;
     }
     if (count == 0)
-        return "REGISTRATION KEY NEEDED";
-    return count == KEY_CHARACTERS ? "" : CountKey(count, KEY_CHARACTERS, "CHARACTERS");
-}
-
-std::string FindRecoveryKeyProblem(std::string_view text)
-{
-    if (text.empty())
-        return "RECOVERY KEY NEEDED";
-    for (char character : text) {
-        if (character < '0' || character > '9')
-            return "KEY: DIGITS ONLY";
-    }
-    return text.size() == RECOVERY_KEY_DIGITS ? "" : CountKey(text.size(), RECOVERY_KEY_DIGITS, "DIGITS");
+        return missing;
+    return count == KEY_DIGITS ? "" : CountKey(count, KEY_DIGITS, "DIGITS");
 }
 
 }  // namespace
@@ -207,9 +201,9 @@ std::string GetFieldProblem(FieldKind kind, std::string_view text, std::string_v
     case FieldKind::EMAIL_CONFIRMATION:
         return UpperCase(text) == UpperCase(email) ? "" : "ADDRESSES DO NOT MATCH";
     case FieldKind::REGISTRATION_KEY:
-        return FindRegistrationKeyProblem(text);
+        return FindKeyProblem(text, "REGISTRATION KEY NEEDED");
     case FieldKind::RECOVERY_KEY:
-        return FindRecoveryKeyProblem(text);
+        return FindKeyProblem(text, "RECOVERY KEY NEEDED");
     }
     return "";
 }
@@ -226,7 +220,7 @@ bool IsEmailAllowed(std::string_view text)
 
 bool IsKeyAllowed(std::string_view text)
 {
-    return FindRegistrationKeyProblem(text).empty();
+    return FindKeyProblem(text, "REGISTRATION KEY NEEDED").empty();
 }
 
 PageState GetPageState(std::span<const FieldText> fields, int selected)
@@ -297,8 +291,19 @@ Outcome GetSuccess(Request request)
 
 bool IsInformation(Outcome outcome)
 {
-    return outcome == Outcome::SENT || outcome == Outcome::REGISTERED || outcome == Outcome::CREATED || outcome == Outcome::RECOVERED;
+    return outcome == Outcome::SENT || outcome == Outcome::KEY_SENT || outcome == Outcome::KEY_SENT_AGAIN || outcome == Outcome::REGISTERED ||
+           outcome == Outcome::CREATED || outcome == Outcome::RECOVERED;
 }
+
+namespace {
+
+// english through the screen's translator, when there is one.
+std::string TranslateWord(Translate translate, const char *english)
+{
+    return std::string(translate != nullptr ? translate(english) : std::string_view(english));
+}
+
+}  // namespace
 
 std::string DescribeOutcome(Request request, Outcome outcome, uint32_t serviceCode, std::string_view gamertag)
 {
@@ -308,6 +313,10 @@ std::string DescribeOutcome(Request request, Outcome outcome, uint32_t serviceCo
     case Outcome::SENT:
         // The service does not say whether the gamertag exists.
         return recovery ? "RECOVERY KEY SENT TO " + UpperCase(gamertag) + " EMAIL" : "REQUEST SENT";
+    case Outcome::KEY_SENT:
+        return "REGISTRATION KEY SENT";
+    case Outcome::KEY_SENT_AGAIN:
+        return KEY_SENT_AGAIN_TEXT;
     case Outcome::REGISTERED:
         return "CONSOLE REGISTERED";
     case Outcome::CREATED:
@@ -332,12 +341,14 @@ std::string DescribeOutcome(Request request, Outcome outcome, uint32_t serviceCo
         return "CONSOLE REFUSED BY THE SERVICE";
     case Outcome::THROTTLED:
         return "TOO MANY REQUESTS, TRY LATER";
+    case Outcome::TOO_SOON:
+        return TOO_SOON_TEXT;
     case Outcome::FIELD_REFUSED:
         if (request == Request::REGISTRATION_REQUEST)
             return "E-MAIL NOT VALID";
         return request == Request::RECOVERY_KEY_REQUEST ? "GAMERTAG NOT VALID" : "REQUEST NOT VALID";
     case Outcome::CONSOLE_NOT_REGISTERED:
-        return "CONSOLE NOT REGISTERED OR KEYS REFUSED";
+        return "CONSOLE REGISTRATION FAILED";
     case Outcome::CLOCK_SKEW:
         return "CONSOLE CLOCK WRONG";
     case Outcome::NO_FREE_SLOT:
@@ -359,16 +370,23 @@ std::string DescribeOutcome(Request request, Outcome outcome, uint32_t serviceCo
     case Outcome::NO_CONSOLE_CREDENTIALS:
         return "CONSOLE HAS NO CREDENTIALS";
     case Outcome::NO_SERVICE_ADDRESS:
-        return "NO REGISTRATION ADDRESS FOR THIS SERVICE";
+        return "REGISTRATION UNAVAILABLE";
     case Outcome::FAILED:
         break;
     }
     return "FAILED";
 }
 
-Outcome FindOutcome(Request request, xodk::live::Result result)
+Outcome FindOutcome(Request request, xodk::live::Result result, xodk::live::RegistrationOutcome said)
 {
+    using xodk::live::RegistrationOutcome;
     using xodk::live::Result;
+    if (request == Request::REGISTRATION_REQUEST && result == Result::SUCCESS && said == RegistrationOutcome::KEY_SENT)
+        return Outcome::KEY_SENT;
+    if (request == Request::REGISTRATION_REQUEST && result == Result::SUCCESS && said == RegistrationOutcome::KEY_SENT_AGAIN)
+        return Outcome::KEY_SENT_AGAIN;
+    if (request == Request::REGISTRATION_REQUEST && result == Result::THROTTLED && said == RegistrationOutcome::TOO_SOON)
+        return Outcome::TOO_SOON;
     switch (result) {
     case Result::SUCCESS:
         return GetSuccess(request);
@@ -413,16 +431,40 @@ Outcome FindOutcome(Request request, xodk::live::Result result)
     return Outcome::FAILED;
 }
 
-std::string DescribeAdvice(Request request, Outcome outcome)
+std::string DescribeAdvice(Request request, Outcome outcome, Translate translate)
 {
     if (outcome == Outcome::SENT && request == Request::REGISTRATION_REQUEST)
-        return "A REGISTRATION KEY WILL BE E-MAILED WHEN APPROVED\nCOME BACK HERE WITH THE KEY";
+        return TranslateWord(translate, KEY_AFTER_APPROVAL_TEXT) + "\n" + TranslateWord(translate, COME_BACK_TEXT);
+    if (outcome == Outcome::KEY_SENT || outcome == Outcome::KEY_SENT_AGAIN)
+        return TranslateWord(translate, COME_BACK_TEXT);
     if (outcome == Outcome::SENT)
         return "VALID 15 MINUTES";
     if (outcome == Outcome::CLOCK_SKEW)
         return "SET THE DATE AND TIME";
     // The account is at the service and not on the console.
     return outcome == Outcome::STORAGE_FAILED ? "RECOVER IT" : "";
+}
+
+std::string FormatKeySent(std::string_view pattern, std::string_view email, float width, float (*measure)(std::string_view text))
+{
+    std::string line;
+    live_friends::FillPattern(pattern, email, line);
+    if (measure == nullptr || measure(line) <= width)
+        return line;
+    // The longest start of the address that fits with ".." after it, and one character of it at least; a UTF-8
+    // character is kept or dropped whole.
+    std::string shortened;
+    std::string cut;
+    for (size_t kept = email.size(); kept-- > 1;) {
+        if ((static_cast<unsigned char>(email[kept]) & 0xC0) == 0x80)
+            continue;
+        cut.assign(email.substr(0, kept));
+        cut += "..";
+        live_friends::FillPattern(pattern, cut, shortened);
+        if (measure(shortened) <= width)
+            return shortened;
+    }
+    return line;
 }
 
 namespace {
@@ -459,6 +501,13 @@ std::string DescribeFailure(Request request, Outcome outcome, const RequestFacts
         return DescribeConsole(facts.console);
     if (outcome == Outcome::FAILED)
         return facts.description.empty() ? "FAILED: NO REASON GIVEN" : "FAILED: " + UpperCase(facts.description);
+    if (outcome == Outcome::TOO_SOON) {
+        if (facts.retrySeconds == 0)
+            return TranslateWord(facts.translate, TOO_SOON_TEXT);
+        std::string wait;
+        live_friends::FillPattern(TranslateWord(facts.translate, TOO_SOON_PATTERN), std::to_string(facts.retrySeconds), wait);
+        return wait;
+    }
     return DescribeOutcome(request, outcome, facts.serviceCode, gamertag);
 }
 
@@ -511,9 +560,16 @@ const char *GetFailureTitle(Request request)
 Notice ComposeNotice(Request request, Outcome outcome, const RequestFacts &facts, std::string_view gamertag)
 {
     Notice notice;
-    const std::string advice = DescribeAdvice(request, outcome);
+    const std::string advice = DescribeAdvice(request, outcome, facts.translate);
     if (IsInformation(outcome)) {
-        notice.title = DescribeOutcome(request, outcome, facts.serviceCode, gamertag);
+        if (outcome == Outcome::KEY_SENT && !facts.email.empty()) {
+            notice.title = FormatKeySent(TranslateWord(facts.translate, KEY_SENT_PATTERN), facts.email, facts.lineWidth, facts.measure);
+            notice.keepsCase = true;
+        } else if (outcome == Outcome::KEY_SENT_AGAIN) {
+            notice.title = TranslateWord(facts.translate, KEY_SENT_AGAIN_TEXT);
+        } else {
+            notice.title = DescribeOutcome(request, outcome, facts.serviceCode, gamertag);
+        }
         notice.detail = advice;
         return notice;
     }
@@ -522,12 +578,20 @@ Notice ComposeNotice(Request request, Outcome outcome, const RequestFacts &facts
         return notice;
     }
     notice.title = GetFailureTitle(request);
+    // A reason in the title's own words (a console registration the service refused) is said once, by the title.
     notice.detail = DescribeFailure(request, outcome, facts, gamertag);
+    if (notice.detail == notice.title)
+        notice.detail.clear();
     if (!advice.empty())
-        notice.detail += "\n" + advice;
-    if (outcome == Outcome::FAILED)
-        notice.detail += "\n" + DescribeCodes(request, facts);
+        notice.detail += (notice.detail.empty() ? "" : "\n") + advice;
     return notice;
+}
+
+std::string FormatSuccessLog(Request request, Outcome outcome, std::string_view gamertag)
+{
+    // A request for a registration has no gamertag: the line names none.
+    const std::string who = gamertag.empty() ? std::string("registration") : "profile " + std::string(gamertag);
+    return "Xbox Live " + who + ": " + DescribeOutcome(request, outcome, 0, gamertag);
 }
 
 std::string FormatFailureLog(Request request, Outcome outcome, const RequestFacts &facts, std::string_view gamertag)
@@ -537,7 +601,7 @@ std::string FormatFailureLog(Request request, Outcome outcome, const RequestFact
         line += " of " + std::string(gamertag);
     line += outcome == Outcome::CANCELLED ? " cancelled: " : " failed: ";
     line += facts.description.empty() ? std::string("no reason given") : std::string(facts.description);
-    line += " (" + DescribeFailure(request, outcome, facts, gamertag) + "; " + DescribeCodes(request, facts) + ")";
+    line += " (" + DescribeFailure(request, outcome, facts, gamertag) + ")";
     return line;
 }
 

@@ -178,6 +178,29 @@ test("the dash's title folders: as SITE TITLES lists them, else the deploy folde
         titles: [{ folder: 'E:\\XODK-DEV\\threads', xbes: [{ path: 'E:\\XODK-DEV\\threads\\default.xbe', name: 'threads' }] }] }]);
 });
 
+test("a title list the dash still reads is loading, and listed again until it is complete", () => {
+    const registry = new ConsoleRegistry();
+    registry.observeNetwork([dash, debuggerFor(DASH_PATH)], 1000);
+    const [entry] = registry.consoles(1000);
+    assert.equal(entry.titlesLoading, false);
+    assert.equal(entry.titlesListed, false);
+    const partial = [{ folder: 'E:\\Games', deploy: true, titles: [{ folder: 'E:\\Games\\a', xbes: [{ path: 'E:\\Games\\a\\default.xbe', name: 'A' }] }] }];
+    registry.setBuilds(entry.id, ['a'], 'E:\\Games', 1500, partial, false);
+    let now = registry.consoles(1500)[0];
+    assert.equal(now.titlesListed, true);
+    assert.equal(now.titlesLoading, true);
+    assert.deepEqual(now.titleFolders, partial);
+    const whole = [{ folder: 'E:\\Games', deploy: true, titles: [...partial[0].titles,
+        { folder: 'E:\\Games\\b', xbes: [{ path: 'E:\\Games\\b\\default.xbe', name: 'B' }] }] }];
+    registry.setBuilds(entry.id, ['a', 'b'], 'E:\\Games', 1600, whole, true);
+    now = registry.consoles(1600)[0];
+    assert.equal(now.titlesLoading, false);
+    assert.equal(now.titleFolders[0].titles.length, 2);
+    // A tool or a dash from before says nothing of it: its list is complete.
+    registry.setBuilds(entry.id, ['a'], 'E:\\Games', 1700, partial);
+    assert.equal(registry.consoles(1700)[0].titlesLoading, false);
+});
+
 test("listed titles stay while the dash keeps answering, and go when it starts again with another build", () => {
     const withBuild = (build) => parseAnswer('xodk_dash dash=xodk_dash;version=1.0.2;build=' + build + ';console=oxos-gdb;ip=192.0.2.10;'
         + 'mac=00:50:f2:12:34:06;kernel=OXOS 0.5.13;dev_folder=E:\\XODK-DEV;debugger=installed;debugger_name=oxos-gdb;debugger_port=2159', '192.0.2.10');

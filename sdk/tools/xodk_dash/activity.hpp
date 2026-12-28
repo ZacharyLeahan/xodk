@@ -63,11 +63,16 @@ void ReadLogLines(size_t count, size_t skipNewest, std::vector<LogLine> &lines);
 [[nodiscard]] uint32_t GetChangeCount();
 void MarkChanged();
 
-// A client changed files (stored, deleted, made or moved something), so the title lists may be out of date.
-void MarkFilesChanged();
+// A client changed what is at path (a drive path, "E:\XODK-DEV\demo\default.xbe": it stored, deleted, made or moved
+// it), so what the title list shows of it may be out of date. Without a path, what changed is the title folders
+// themselves (the deploy folder was chosen): the whole list is.
+void MarkFilesChanged(const std::string &path = {});
 
-// Whether files changed since the last call.
-[[nodiscard]] bool TakeFilesChanged();
+// What changed since the last call: the paths, in the order they were marked (the same path marked twice in a row is
+// there once), and in everything whether the whole list is out of date, which it also is when more paths were marked
+// than MOST_CHANGED_PATHS. False when nothing changed.
+inline constexpr size_t MOST_CHANGED_PATHS = 256;
+[[nodiscard]] bool TakeFilesChanged(std::vector<std::string> *paths, bool *everything);
 
 // --- Transfers
 

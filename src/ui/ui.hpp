@@ -870,6 +870,9 @@ struct TreeNode {
     float labelScale = 1;       // larger (1.5) for the rows that matter most, drawn in the text colour (shadowed with textShadows);
                                 // with the theme's treeLabelFont, any scale above 1 draws the label in that font at scale 1
     TreeIcon icon = TreeIcon::NONE;
+    const graphics::canvas::Texture *picture = nullptr;  // drawn in place of the icon when set: a square 2 units less than the row
+                                // is tall, the label after it (a title's own picture). Give it a texture of about that
+                                // many pixels: one minified to less than half its size shimmers
     bool expandable = false;    // an arrow: open (pointing down) or closed (pointing right)
     bool open = false;
     bool highlighted = false;   // its icon in the accent (a folder that is special, as a deploy target)
@@ -1147,6 +1150,10 @@ struct Dialog {
 
 // A dialog box centred in area, which is dimmed under it.
 void DrawDialog(const Rect &area, const Dialog &dialog);
+
+// The width a dialog over area has for its title, detail and alert (a WARNING's title has its sign's width less): a
+// title this wide or less in the theme's font at scale 1 stays on one line, and a longer one takes more lines.
+[[nodiscard]] float GetDialogTextWidth(const Rect &area);
 
 // The answer a button press gives dialog: A confirms (a QUESTION or WARNING only while canConfirm), B cancels, and
 // alternativeButton gives ALTERNATIVE on a QUESTION or WARNING with an alternative; on a

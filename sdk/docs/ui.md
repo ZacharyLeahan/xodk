@@ -731,7 +731,8 @@ and passed by. `samples/ui/ui_settings` is four forms under tabs.
 ### Dialogs
 
 `ui::DrawDialog(area, dialog)` dims `area` and draws a box centred in it. The title, detail, alert and (in a WAIT) body
-show in every kind; what differs:
+show in every kind; a title too long for a line takes more lines, and `ui::GetDialogTextWidth(area)` is the width a
+line has, for a title whose name is shortened to stay on one (`ui::ShortenToWidth`). What differs by kind:
 
 | `dialog.kind` | Shows |
 |---|---|

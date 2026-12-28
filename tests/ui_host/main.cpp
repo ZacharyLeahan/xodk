@@ -400,6 +400,8 @@ void TestWords()
     dialog.showCountdown = false;
     ui::GetDialogHints(dialog, kept);
     Check("dialog hints shrink with the dialog", kept.size() == 1 && kept[0].label == "OK" && ui::GetDialogHints(dialog).size() == 1);
+    CheckNumber("a dialog's text width over a wide area", ui::GetDialogTextWidth(ui::Rect{0, 0, 640, 480}), 376);
+    CheckNumber("and over an area narrower than the box", ui::GetDialogTextWidth(ui::Rect{0, 0, 300, 480}), 236);
 }
 
 // --- The keyboard's letters-and-digits layout and its enter word

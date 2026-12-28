@@ -56,7 +56,12 @@ enum class Reply : uint8_t {
 //   with the key;
 // - a recovered profile ends the flow; an expired key goes to the page that sends a new one; any other reply goes
 //   back to the page with the key.
-[[nodiscard]] Step GetNextStep(Step step, profile_creation::Answer answer, Reply reply);
+// That is the flow of the service with a registration interface (ownService: the one ADD works at). Any other service
+// has one page and one request: the flow starts on the page with the key, whose button asks for the profile (the
+// console signs in alone, with the machine account its store holds) and whose B leaves; a recovered profile ends the
+// flow, and every other reply goes back to the page.
+[[nodiscard]] Step GetFirstStep(bool ownService);
+[[nodiscard]] Step GetNextStep(Step step, profile_creation::Answer answer, Reply reply, bool ownService);
 
 // The request a step makes; meaningful for the three steps that ask the service.
 [[nodiscard]] profile_creation::Request GetStepRequest(Step step);
@@ -66,12 +71,29 @@ enum class Reply : uint8_t {
 // The first question, with its three answers: A, X and B.
 inline constexpr const char *KEY_QUESTION = "DO YOU HAVE A RECOVERY KEY?";
 
-inline constexpr size_t KEY_DIGITS = profile_creation::RECOVERY_KEY_DIGITS;
-// The keyboard's input pattern for a key (ui.hpp, "Input patterns"): ten positions, no separator.
-inline constexpr const char *KEY_PATTERN = "__________";
+// The recovery key is a key as ADD's registration key is (profile_creation.hpp): the same field, pattern and checks.
+inline constexpr size_t KEY_DIGITS = profile_creation::KEY_DIGITS;
+inline constexpr const char *KEY_PATTERN = profile_creation::KEY_PATTERN;
+inline constexpr size_t KEY_LENGTH = profile_creation::KEY_LENGTH;
 
-// Whether text can be a recovery key: ten digits (profile_creation::FieldKind::RECOVERY_KEY's check).
+// How the key travels in the request's card number at a service other than the one with a registration interface:
+// as its digits alone (false), which is the form a service was seen to take, or with the dashes the keyboard shows
+// (true), should a service want them. The service with a registration interface takes the digits alone.
+inline constexpr bool OTHER_SERVICE_KEY_SENT_WITH_DASHES = false;
+
+// The key as a request carries it, from the field's text: its digits alone, the dashes the keyboard wrote taken out,
+// or its four groups with dashes between them.
+[[nodiscard]] std::string FormatSentKey(bool withDashes, std::string_view typed);
+
+// Whether the key goes with its dashes to this service (ownService: the one with a registration interface).
+[[nodiscard]] bool IsKeySentWithDashes(bool ownService);
+
+// Whether text can be a recovery key: 16 digits (profile_creation::FieldKind::RECOVERY_KEY's check).
 [[nodiscard]] bool IsKeyAllowed(std::string_view text);
+
+// The reason of a recovery at a service whose sign-in does not grant the accounts service: "RECOVER NOT OFFERED BY
+// NAME", with the service's name in capitals.
+[[nodiscard]] std::string DescribeNotOffered(std::string_view serviceName);
 
 // The pages' titles and buttons. Their rows' rules are profile_creation::GetPageState's.
 inline constexpr const char *SEND_TITLE = "SEND RECOVERY KEY";

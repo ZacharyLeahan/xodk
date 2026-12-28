@@ -57,18 +57,40 @@ const char *GetBuildTime()
 namespace {
 
 std::atomic<uint32_t> changeCount;
+
+// The paths clients changed since the main thread took them last, under changedLock; everythingChanged in their place
+// when the title folders themselves changed or the paths grew too many.
+std::mutex changedLock;
+std::vector<std::string> changedPaths;
+bool everythingChanged = false;
 std::atomic<bool> filesChanged;
 
 }  // namespace
 
-void MarkFilesChanged()
+void MarkFilesChanged(const std::string &path)
 {
+    std::lock_guard lock(changedLock);
+    if (path.empty() || changedPaths.size() >= MOST_CHANGED_PATHS) {
+        everythingChanged = true;
+        changedPaths.clear();
+    } else if (!everythingChanged && (changedPaths.empty() || changedPaths.back() != path)) {
+        changedPaths.push_back(path);
+    }
     filesChanged = true;
 }
 
-bool TakeFilesChanged()
+bool TakeFilesChanged(std::vector<std::string> *paths, bool *everything)
 {
-    return filesChanged.exchange(false);
+    paths->clear();
+    *everything = false;
+    // Nothing changed, as nearly always: no lock is taken.
+    if (!filesChanged.exchange(false))
+        return false;
+    std::lock_guard lock(changedLock);
+    paths->swap(changedPaths);
+    *everything = everythingChanged;
+    everythingChanged = false;
+    return true;
 }
 
 uint32_t GetChangeCount()

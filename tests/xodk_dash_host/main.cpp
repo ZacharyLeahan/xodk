@@ -28,6 +28,7 @@
 #include "title_tree.hpp"
 #include "titles.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>

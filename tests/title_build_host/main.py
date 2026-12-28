@@ -33,7 +33,9 @@ for compiler in ("clang", "clang++"):
     if shutil.which(compiler) is None:
         sys.exit(f"title_build_host: {compiler} is missing (the host's clang compiles the title here)")
 
-folder = pathlib.Path(tempfile.mkdtemp(prefix="title_build_host_"))
+# Resolved, and handed to make with forward slashes: make names its files so (macOS reaches its temporary folder through a
+# link, Windows by a short name and with backslashes).
+folder = pathlib.Path(tempfile.mkdtemp(prefix="title_build_host_")).resolve()
 # The SDK as it ships, as far as a title's objects need it: xodk.mk and rules.mk as they are, the toolchain stubbed, and
 # empty stand-ins for what xodk.mk checks is there.
 sdk = folder / "sdk"
@@ -211,7 +213,7 @@ sdk = other_sdk
 shutil.copy(TREE / "sdk" / "share" / "images" / "default_title_image.png", sdk / "share" / "images" / "default_title_image.png")
 (sdk / "bin" / "title_image").write_text("")
 (sdk / "bin" / "compact_unwind_tables.py").write_text("")
-xbe = str(title / "build" / "xbox" / "default.xbe")
+xbe = (title / "build" / "xbox" / "default.xbe").as_posix()
 
 
 def commands(*settings):
@@ -220,18 +222,20 @@ def commands(*settings):
 
 
 default = commands()
-default_picture = str(sdk / "share" / "images" / "default_title_image.png")
+default_picture = (sdk / "share" / "images" / "default_title_image.png").as_posix()
 check(f"--size 128 --setting XODK_TITLE_IMAGE '{default_picture}'" in default and f"--size 64 --setting XODK_TITLE_IMAGE '{default_picture}'" in default,
       "a title that names no picture gets the SDK's own as its title image and its save image")
 check("-TITLEIMAGE:" in default and "title_image.xbx" in default and "-SAVEIMAGE:" in default and "save_image.xbx" in default,
       "cxbe is handed the title image and the save image")
 (title / "icon.png").write_bytes((sdk / "share" / "images" / "default_title_image.png").read_bytes())
+icon = (title / "icon.png").as_posix()
+save = (title / "save.png").as_posix()
 named = commands("XODK_TITLE_IMAGE=icon.png")
-check(f"--size 128 --setting XODK_TITLE_IMAGE '{title / 'icon.png'}'" in named and f"--size 64 --setting XODK_TITLE_IMAGE '{title / 'icon.png'}'" in named,
+check(f"--size 128 --setting XODK_TITLE_IMAGE '{icon}'" in named and f"--size 64 --setting XODK_TITLE_IMAGE '{icon}'" in named,
       "a title's own picture is its title image and, scaled down, its save image")
 (title / "save.png").write_bytes((title / "icon.png").read_bytes())
 both = commands("XODK_TITLE_IMAGE=icon.png", "XODK_SAVE_IMAGE=save.png")
-check(f"--size 128 --setting XODK_TITLE_IMAGE '{title / 'icon.png'}'" in both and f"--size 64 --setting XODK_SAVE_IMAGE '{title / 'save.png'}'" in both,
+check(f"--size 128 --setting XODK_TITLE_IMAGE '{icon}'" in both and f"--size 64 --setting XODK_SAVE_IMAGE '{save}'" in both,
       "a save image of its own is made from its own picture")
 none = commands("XODK_TITLE_IMAGE=none")
 check("title_image" not in none and "-TITLEIMAGE:" not in none and "-SAVEIMAGE:" not in none and "cxbe" in none,
@@ -240,18 +244,20 @@ no_save = commands("XODK_SAVE_IMAGE=none")
 check("-TITLEIMAGE:" in no_save and "-SAVEIMAGE:" not in no_save and "--size 64" not in no_save, "XODK_SAVE_IMAGE = none leaves the save image out alone")
 only_save = commands("XODK_TITLE_IMAGE=none", "XODK_SAVE_IMAGE=save.png")
 check("-TITLEIMAGE:" not in only_save and "-SAVEIMAGE:" in only_save, "a save image without a title image is built alone")
-missing = make("XODK_TITLE_IMAGE=nothing.png", str(title / "build" / "bin" / "title_image.xbx"))
+missing = make("XODK_TITLE_IMAGE=nothing.png", (title / "build" / "bin" / "title_image.xbx").as_posix())
 check(missing.returncode != 0 and "XODK_TITLE_IMAGE" in missing.stderr and "nothing.png" in missing.stderr
       and not (title / "build" / "bin" / "title_image.xbx").exists(),
       f"a picture that is not there fails the build with its setting's name ({missing.stderr.strip()[-200:]})")
-missing_save = make("XODK_SAVE_IMAGE=nothing.png", str(title / "build" / "bin" / "save_image.xbx"))
+missing_save = make("XODK_SAVE_IMAGE=nothing.png", (title / "build" / "bin" / "save_image.xbx").as_posix())
 check(missing_save.returncode != 0 and "XODK_SAVE_IMAGE" in missing_save.stderr, "a missing save image names XODK_SAVE_IMAGE")
 # Files carried inside the XBE (XODK_XBE_FILES): cxbe is handed each as NAME=its full path, the XBE is built again
 # after a file changes, a file that is not there fails the build with the setting's name, and so does a word that is no
 # NAME=file pair.
 (title / "roots.pem").write_text("certificates\n")
 carried = commands("XODK_XBE_FILES=ca_bundle=roots.pem notes=../common/near.hpp")
-check(f"-INSERTFILE:'ca_bundle={title / 'roots.pem'}'" in carried and f"-INSERTFILE:'notes={folder / 'titles' / 'common' / 'near.hpp'}'" in carried,
+roots = (title / "roots.pem").as_posix()
+notes = (folder / "titles" / "common" / "near.hpp").as_posix()
+check(f"-INSERTFILE:'ca_bundle={roots}'" in carried and f"-INSERTFILE:'notes={notes}'" in carried,
       "each file of XODK_XBE_FILES is handed to cxbe under its name, by its full path")
 check("-INSERTFILE" not in default, "a title without the setting carries no file")
 no_file = make("XODK_XBE_FILES=ca_bundle=nothing.pem", "xodk_missing_file")
@@ -262,11 +268,11 @@ no_pair = make("XODK_XBE_FILES=roots.pem", "objects")
 check(no_pair.returncode != 0 and "NAME=file" in no_pair.stderr, f"a word that is no NAME=file pair is refused ({no_pair.stderr.strip()[-160:]})")
 before_files = settings.read_text()
 check(make("XODK_XBE_FILES=ca_bundle=roots.pem", "objects").returncode == 0 and settings.read_text() != before_files
-      and f"ca_bundle={title / 'roots.pem'}" in settings.read_text(), "the files change the record of the XBE's settings")
+      and f"ca_bundle={(title / 'roots.pem').as_posix()}" in settings.read_text(), "the files change the record of the XBE's settings")
 make("objects")
 record = settings.read_text().splitlines()
 check(make("XODK_TITLE_IMAGE=icon.png", "objects").returncode == 0 and settings.read_text().splitlines() != record
-      and str(title / "icon.png") in settings.read_text(), "a new picture changes the record of the XBE's settings")
+      and (title / "icon.png").as_posix() in settings.read_text(), "a new picture changes the record of the XBE's settings")
 
 shutil.rmtree(folder)
 print(f"title_build_host: done, {failures} failed", flush=True)

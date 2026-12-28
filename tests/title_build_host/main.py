@@ -246,6 +246,24 @@ check(missing.returncode != 0 and "XODK_TITLE_IMAGE" in missing.stderr and "noth
       f"a picture that is not there fails the build with its setting's name ({missing.stderr.strip()[-200:]})")
 missing_save = make("XODK_SAVE_IMAGE=nothing.png", str(title / "build" / "bin" / "save_image.xbx"))
 check(missing_save.returncode != 0 and "XODK_SAVE_IMAGE" in missing_save.stderr, "a missing save image names XODK_SAVE_IMAGE")
+# Files carried inside the XBE (XODK_XBE_FILES): cxbe is handed each as NAME=its full path, the XBE is built again
+# after a file changes, a file that is not there fails the build with the setting's name, and so does a word that is no
+# NAME=file pair.
+(title / "roots.pem").write_text("certificates\n")
+carried = commands("XODK_XBE_FILES=ca_bundle=roots.pem notes=../common/near.hpp")
+check(f"-INSERTFILE:'ca_bundle={title / 'roots.pem'}'" in carried and f"-INSERTFILE:'notes={folder / 'titles' / 'common' / 'near.hpp'}'" in carried,
+      "each file of XODK_XBE_FILES is handed to cxbe under its name, by its full path")
+check("-INSERTFILE" not in default, "a title without the setting carries no file")
+no_file = make("XODK_XBE_FILES=ca_bundle=nothing.pem", "xodk_missing_file")
+check("there is no file at" in commands("XODK_XBE_FILES=ca_bundle=nothing.pem"), "the XBE is not built without it")
+check(no_file.returncode != 0 and "XODK_XBE_FILES" in no_file.stderr and "nothing.pem" in no_file.stderr,
+      f"a file that is not there fails the build with the setting's name ({no_file.stderr.strip()[-200:]})")
+no_pair = make("XODK_XBE_FILES=roots.pem", "objects")
+check(no_pair.returncode != 0 and "NAME=file" in no_pair.stderr, f"a word that is no NAME=file pair is refused ({no_pair.stderr.strip()[-160:]})")
+before_files = settings.read_text()
+check(make("XODK_XBE_FILES=ca_bundle=roots.pem", "objects").returncode == 0 and settings.read_text() != before_files
+      and f"ca_bundle={title / 'roots.pem'}" in settings.read_text(), "the files change the record of the XBE's settings")
+make("objects")
 record = settings.read_text().splitlines()
 check(make("XODK_TITLE_IMAGE=icon.png", "objects").returncode == 0 and settings.read_text().splitlines() != record
       and str(title / "icon.png") in settings.read_text(), "a new picture changes the record of the XBE's settings")

@@ -16,7 +16,8 @@ COMPRESSOR_SOURCES := $(addprefix $(IMAGE)/,block_compression.cpp compressed_ima
 SOURCES := $(XODK)/src/title/xbe_images.cpp $(XODK)/tests/title_image_host/main.cpp
 TOOL_SOURCES := $(COMPRESSOR_SOURCES) $(XODK)/tools/title_image/main.cpp
 CXBE_SOURCES := $(wildcard $(XODK)/tools/cxbe/*.cpp)
-HEADERS := $(IMAGE)/image.hpp $(IMAGE)/image_private.h $(XODK)/src/title/title.hpp $(XODK)/src/title/image_file_format.h
+HEADERS := $(IMAGE)/image.hpp $(IMAGE)/image_private.h $(XODK)/src/title/title.hpp $(XODK)/src/title/image_file_format.h \
+    $(XODK)/src/title/xbe_sections.h
 # The public headers as the SDK ships them (staged by `make headers` in the source tree), the private ones from src.
 STAGED_INCLUDE := $(XODK)/build/sdk/xodk/include
 FLAGS := -std=c++23 -O1 -g -Wall -Wextra -Werror -I$(STAGED_INCLUDE) -I$(XODK)/src -isystem $(XODK)/third_party/stb \

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <vector>
 #include <xodk/title/title.h>
 #include <xodk/title/title.hpp>
 
@@ -20,6 +21,13 @@ static_assert(XODK_TITLE_LAUNCH_PAGE_BYTES == title::LAUNCH_PAGE_BYTES);
 static_assert(XODK_TITLE_LAUNCH_KIND_BY_TITLE == static_cast<uint32_t>(title::LaunchKind::BY_TITLE));
 static_assert(XODK_TITLE_LAUNCH_KIND_BY_DASHBOARD == static_cast<uint32_t>(title::LaunchKind::BY_DASHBOARD));
 static_assert(XODK_TITLE_LAUNCH_KIND_UNKNOWN == static_cast<uint32_t>(title::LaunchKind::UNKNOWN));
+static_assert(XODK_TITLE_SECTION_SUCCESS == static_cast<uint32_t>(title::SectionResult::SUCCESS));
+static_assert(XODK_TITLE_SECTION_CANNOT_OPEN == static_cast<uint32_t>(title::SectionResult::CANNOT_OPEN));
+static_assert(XODK_TITLE_SECTION_NOT_AN_XBE == static_cast<uint32_t>(title::SectionResult::NOT_AN_XBE));
+static_assert(XODK_TITLE_SECTION_NO_SUCH_SECTION == static_cast<uint32_t>(title::SectionResult::NO_SUCH_SECTION));
+static_assert(XODK_TITLE_SECTION_TOO_LARGE == static_cast<uint32_t>(title::SectionResult::TOO_LARGE));
+static_assert(XODK_TITLE_SECTION_TRUNCATED == static_cast<uint32_t>(title::SectionResult::TRUNCATED));
+static_assert(XODK_TITLE_SECTION_CHANGED == static_cast<uint32_t>(title::SectionResult::CHANGED));
 static_assert(XODK_TITLE_IMAGE_KIND_TITLE == static_cast<uint32_t>(title::TitleImageKind::TITLE));
 static_assert(XODK_TITLE_IMAGE_KIND_SAVE == static_cast<uint32_t>(title::TitleImageKind::SAVE));
 static_assert(XODK_TITLE_DISC_IMAGE_SUCCESS == static_cast<uint32_t>(title::DiscImageResult::SUCCESS));
@@ -162,6 +170,21 @@ extern "C" bool xodk_title_read_title_id(const char *xbe_path, uint32_t *title_i
         return false;
     *title_id = read.id;
     return true;
+}
+
+extern "C" const char *xodk_title_describe_section_result(xodk_title_section_result result)
+{
+    return title::DescribeSectionResult(static_cast<title::SectionResult>(result));
+}
+
+extern "C" xodk_title_section_result xodk_title_read_own_section(const char *name, uint8_t *bytes, size_t capacity, size_t *size)
+{
+    std::vector<uint8_t> read;
+    title::SectionResult result = title::ReadOwnSection(name, capacity, &read);
+    *size = read.size();
+    if (result == title::SectionResult::SUCCESS)
+        std::memcpy(bytes, read.data(), read.size());
+    return static_cast<xodk_title_section_result>(result);
 }
 
 extern "C" bool xodk_title_read_xbe_image(const char *xbe_path, xodk_title_image_kind kind, uint32_t *pixels, size_t capacity, uint32_t *width,

@@ -44,6 +44,16 @@ typedef enum xodk_title_image_kind {
     XODK_TITLE_IMAGE_KIND_SAVE = 1,
 } xodk_title_image_kind;
 
+typedef enum xodk_title_section_result {
+    XODK_TITLE_SECTION_SUCCESS = 0,
+    XODK_TITLE_SECTION_CANNOT_OPEN = 1,
+    XODK_TITLE_SECTION_NOT_AN_XBE = 2,
+    XODK_TITLE_SECTION_NO_SUCH_SECTION = 3,
+    XODK_TITLE_SECTION_TOO_LARGE = 4,
+    XODK_TITLE_SECTION_TRUNCATED = 5,
+    XODK_TITLE_SECTION_CHANGED = 6,
+} xodk_title_section_result;
+
 typedef enum xodk_title_disc_state {
     XODK_TITLE_DISC_STATE_TITLE = 0,
     XODK_TITLE_DISC_STATE_DVD_MOVIE = 1,
@@ -93,6 +103,11 @@ __attribute__((noreturn)) void xodk_title_launch_disc(void);
 bool xodk_title_read_title_name(const char *xbe_path, char *name, size_t size);
 // The title ID in the XBE's certificate; false when the file is not an XBE.
 bool xodk_title_read_title_id(const char *xbe_path, uint32_t *title_id);
+const char *xodk_title_describe_section_result(xodk_title_section_result result);
+// ReadOwnSection: the bytes of the section called name in the running title's own XBE on disk (a file of
+// XODK_XBE_FILES) copied into bytes, the caller's memory with room for capacity bytes; size gets how many there are.
+// XODK_TITLE_SECTION_TOO_LARGE when the section holds more than capacity. Any thread.
+xodk_title_section_result xodk_title_read_own_section(const char *name, uint8_t *bytes, size_t capacity, size_t *size);
 // ReadXbeImage: the XBE's title image or save image as A8R8G8B8 pixels in pixels (room for capacity of them), its size
 // in width and height; false when the XBE has none, it is not a DXT1 texture or it has more pixels than capacity.
 bool xodk_title_read_xbe_image(const char *xbe_path, xodk_title_image_kind kind, uint32_t *pixels, size_t capacity, uint32_t *width,

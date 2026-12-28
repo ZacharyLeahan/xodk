@@ -67,7 +67,8 @@ struct Section {
 };
 
 // The running title's section called name, or nothing when it has none. The title images' sections ("$$XTIMAGE",
-// "$$XSIMAGE") are never loaded: nothing is mapped at their addresses, and ReadOwnImageFile reads them from the XBE.
+// "$$XSIMAGE") and the files of XODK_XBE_FILES are never loaded: nothing is mapped at their addresses, and
+// ReadOwnSection reads them from the XBE.
 [[nodiscard]] std::optional<Section> FindSection(const char *name);
 
 // How the running title was started; data points to the LAUNCH_DATA_BYTES another title passed (BY_TITLE).
@@ -205,18 +206,46 @@ inline constexpr const char *SAVE_IMAGE_SECTION = "$$XSIMAGE";
 // The largest image file read from an XBE or written beside saved data; a larger section is not taken for a picture.
 inline constexpr size_t MAX_IMAGE_FILE_BYTES = 256 * 1024;
 
-// The bytes the XBE at xbePath holds for its section called name (the name as the XBE spells it, compared exactly).
-// False, with bytes left empty, when the file cannot be read or is not an XBE, it has no such section, or the section
-// holds more than maxBytes. Reads the XBE's headers (4 KB, up to 64 KB when they are longer) and the section.
-[[nodiscard]] bool ReadXbeSection(const char *xbePath, const char *name, size_t maxBytes, std::vector<uint8_t> *bytes);
+// What reading a section out of an XBE file did (ReadXbeSection, ReadOwnSection).
+enum class SectionResult : uint8_t {
+    SUCCESS,
+    CANNOT_OPEN,      // the file is not there or cannot be opened (the running title's own: it is being written)
+    NOT_AN_XBE,       // the file does not begin as an XBE does
+    NO_SUCH_SECTION,  // the XBE has no section of that name (an XBE built without the file, or an older version of it)
+    TOO_LARGE,        // the section holds more than the caller's limit
+    TRUNCATED,        // the section reaches past the file's end, or its bytes could not be read
+    CHANGED,          // the file changed while it was read: nothing of it is given
+};
+
+// A short description of result, for logs and messages.
+[[nodiscard]] const char *DescribeSectionResult(SectionResult result);
+
+// The bytes the XBE at xbePath holds for its section called name (the name as the XBE spells it, compared exactly),
+// in bytes, whose memory the call allocates and the caller frees (it is the vector's: let it go, or swap it empty).
+// Everything is read from the file as it is at the call: its own headers say where the section lies, and they are
+// checked against the file's size. On any other result than SUCCESS bytes is left empty: never part of a section, and
+// never another file's bytes. A section larger than maxBytes is refused. Reads the XBE's headers (4 KB, up to 64 KB
+// when they are longer) and the section. Any thread.
+[[nodiscard]] SectionResult ReadXbeSection(const char *xbePath, const char *name, size_t maxBytes, std::vector<uint8_t> *bytes);
+
+// The same for a section of the running title's own XBE: a file the title carries inside its XBE (XODK_XBE_FILES in
+// its Makefile: "ca_bundle=assets/roots.pem" is read as ReadOwnSection("ca_bundle", ...)), which the kernel never
+// loads, so it costs the running title no memory until this call and none once bytes is freed. The file is opened by
+// the image path the kernel started the title from (GetImagePath, "\Device\Harddisk0\Partition1\apps\menu.xbe"),
+// under whatever name it has, never through D: or another drive letter, which a title may map elsewhere. It is read as
+// it is on the disk now, not as it was loaded: when the XBE was replaced since the title started (an update installed
+// over a running title), the section is the new file's, and NO_SUCH_SECTION when that one has none. While another
+// program writes the file the call gives CANNOT_OPEN, and writers wait while it reads. It touches no state of the
+// title's: safe from any thread, a worker's too, and from several at once.
+[[nodiscard]] SectionResult ReadOwnSection(const char *name, size_t maxBytes, std::vector<uint8_t> *bytes);
 
 // The image file of the XBE at xbePath (its section for kind), as TitleImage.xbx and SaveImage.xbx hold it; false when
 // the XBE has none.
 [[nodiscard]] bool ReadXbeImageFile(const char *xbePath, TitleImageKind kind, std::vector<uint8_t> *file);
 
-// The same for the running title, read from its XBE in its own folder, D: (the section costs a running title no
+// The same for the running title, read from its own XBE on disk (ReadOwnSection; the section costs a running title no
 // memory): one file read, for when the picture is needed, never each frame. False when the title was built without one
-// (XODK_TITLE_IMAGE = none) or its XBE cannot be read (a title that mapped D: elsewhere).
+// (XODK_TITLE_IMAGE = none) or its XBE cannot be read.
 [[nodiscard]] bool ReadOwnImageFile(TitleImageKind kind, std::vector<uint8_t> *file);
 
 // The texture in an image file (the bytes of a section, or of a .xbx file): one 2D texture in an XPR0 container. A DXT1

@@ -18,6 +18,8 @@
 #include <unistd.h>
 #include <xodk/title/title.hpp>
 
+#include "title/xbe_sections.h"
+
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
@@ -439,11 +441,15 @@ void TestReadBack()
     Check("the title image's file reads back whole", title::ReadXbeImageFile(xbe.c_str(), title::TitleImageKind::TITLE, &file) && file == titleFile);
     Check("the save image's file reads back whole", title::ReadXbeImageFile(xbe.c_str(), title::TitleImageKind::SAVE, &file) && file == saveFile);
     std::vector<uint8_t> text;
-    Check("a section of the EXE reads back by its name", title::ReadXbeSection(xbe.c_str(), ".text", 4096, &text) && text.size() >= 0x40 && text[0] == 0x90
+    using title::SectionResult;
+    Check("a section of the EXE reads back by its name", title::ReadXbeSection(xbe.c_str(), ".text", 4096, &text) == SectionResult::SUCCESS
+                                                             && text.size() >= 0x40 && text[0] == 0x90
                                                              && text[0x3F] == 0x90);
-    Check("a section larger than the caller's limit is refused", !title::ReadXbeSection(xbe.c_str(), "$$XTIMAGE", 4096, &file) && file.empty());
+    Check("a section larger than the caller's limit is refused",
+          title::ReadXbeSection(xbe.c_str(), "$$XTIMAGE", 4096, &file) == SectionResult::TOO_LARGE && file.empty());
     Check("a name is compared whole",
-          !title::ReadXbeSection(xbe.c_str(), "$$XTIMAG", 65536, &file) && !title::ReadXbeSection(xbe.c_str(), "$$XTIMAGES", 65536, &file));
+          title::ReadXbeSection(xbe.c_str(), "$$XTIMAG", 65536, &file) == SectionResult::NO_SUCH_SECTION
+              && title::ReadXbeSection(xbe.c_str(), "$$XTIMAGES", 65536, &file) == SectionResult::NO_SUCH_SECTION);
     image::Image kept;
     kept.width = 7;
     Check("an XBE without pictures has none", !title::ReadXbeImageFile(plain.c_str(), title::TitleImageKind::TITLE, &file) && file.empty()
@@ -454,6 +460,121 @@ void TestReadBack()
     cut.resize(0x150);
     Check("an XBE cut short in its headers has none", WriteFile(PathOf("cut.xbe"), cut)
                                                           && !title::ReadXbeImage(PathOf("cut.xbe").c_str(), title::TitleImageKind::TITLE, &kept));
+}
+
+// --- Files carried inside the XBE
+
+// A file's bytes for a test: count of them, each from its place and a seed.
+std::vector<uint8_t> MakeBytes(size_t count, uint8_t seed)
+{
+    std::vector<uint8_t> bytes(count);
+    for (size_t index = 0; index < count; index++)
+        bytes[index] = static_cast<uint8_t>(seed + index * 7 + index / 251);
+    return bytes;
+}
+
+// cxbe's INSERTFILE puts any file into the XBE as a section of the name given: at the end of the table, flagged
+// inserted file and not preload, apart from every other section, every byte kept; the section reads back from the
+// file by its name, and a read says what is wrong when the file is another, was replaced, is cut short or is no XBE.
+void TestInsertedFiles()
+{
+    using title::SectionResult;
+    std::vector<uint8_t> roots = MakeBytes(200'003, 11);
+    std::vector<uint8_t> notes = MakeBytes(77, 200);
+    bool ready = WriteFile(PathOf("roots.pem"), roots) && WriteFile(PathOf("notes.txt"), notes);
+    std::string options = "-TITLEIMAGE:" + PathOf("title.xbx") + " -INSERTFILE:ca_bundle=" + PathOf("roots.pem") + " -INSERTFILE:notes=" + PathOf("notes.txt");
+    bool built = ready && RunCxbe(options, PathOf("files.xbe"));
+    Check("cxbe builds an XBE with a picture and two inserted files", built);
+    std::vector<uint8_t> xbe = ReadFile(PathOf("files.xbe"));
+    std::vector<XbeSection> sections = ListSections(xbe);
+    Check("the files are the last sections, after the picture, in the order given",
+          sections.size() == 5 && sections[2].name == "$$XTIMAGE" && sections[3].name == "ca_bundle" && sections[4].name == "notes",
+          std::to_string(sections.size()));
+    if (sections.size() != 5)
+        return;
+    bool insertedAlone = sections[3].flags == SECTION_FLAG_INSERTED_FILE && sections[4].flags == SECTION_FLAG_INSERTED_FILE;
+    Check("they are flagged inserted file alone: not preloaded", insertedAlone && (sections[3].flags & SECTION_FLAG_PRELOAD) == 0);
+    Check("their sizes are the files', their addresses page-aligned", sections[3].fileSize == roots.size() && sections[3].virtualSize == roots.size()
+                                                                         && sections[4].fileSize == notes.size() && sections[3].virtualAddress % 0x1000 == 0
+                                                                         && sections[4].virtualAddress % 0x1000 == 0 && sections[3].fileAddress % 0x1000 == 0);
+    std::string overlaps;
+    bool inHeaders = true;
+    for (size_t first = 0; first < sections.size(); first++) {
+        inHeaders = inHeaders && sections[first].headerInHeaders;
+        for (size_t second = first + 1; second < sections.size(); second++) {
+            const XbeSection &one = sections[first];
+            const XbeSection &other = sections[second];
+            bool inMemory = one.virtualAddress < other.virtualAddress + other.virtualSize && other.virtualAddress < one.virtualAddress + one.virtualSize;
+            bool inFile = one.fileSize != 0 && other.fileSize != 0 && one.fileAddress < other.fileAddress + other.fileSize
+                          && other.fileAddress < one.fileAddress + one.fileSize;
+            if (inMemory || inFile)
+                overlaps += one.name + "/" + other.name + " ";
+        }
+    }
+    Check("no two sections overlap, in memory or in the file", overlaps.empty(), overlaps);
+    Check("every section header and name lies inside the size of headers", inHeaders, Hex(WordAt(xbe, 0x108)));
+    Check("the size of the image covers the last section", WordAt(xbe, 0x10C) >= sections[4].virtualAddress + sections[4].virtualSize - XBE_BASE);
+    Check("the first file's bytes are the file's", sections[3].fileAddress + roots.size() <= xbe.size()
+                                                       && std::memcmp(xbe.data() + sections[3].fileAddress, roots.data(), roots.size()) == 0);
+    std::vector<uint8_t> read;
+    Check("a file reads back by its section's name, byte for byte",
+          title::ReadXbeSection(PathOf("files.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::SUCCESS && read == roots);
+    Check("and so does the other", title::ReadXbeSection(PathOf("files.xbe").c_str(), "notes", 1 << 20, &read) == SectionResult::SUCCESS && read == notes);
+    Check("a file larger than the caller's limit is refused, and nothing of it given",
+          title::ReadXbeSection(PathOf("files.xbe").c_str(), "ca_bundle", 100'000, &read) == SectionResult::TOO_LARGE && read.empty());
+    Check("a name used twice is refused",
+          !RunCxbe("-INSERTFILE:notes=" + PathOf("notes.txt") + " -INSERTFILE:notes=" + PathOf("roots.pem"), PathOf("twice.xbe")));
+    Check("a name of an EXE section is refused", !RunCxbe("-INSERTFILE:.text=" + PathOf("notes.txt"), PathOf("clash.xbe")));
+    Check("a name longer than 15 characters is refused", !RunCxbe("-INSERTFILE:a_name_too_long_1=" + PathOf("notes.txt"), PathOf("long.xbe")));
+    Check("a file that is not there is refused", !RunCxbe("-INSERTFILE:notes=" + PathOf("nothing.txt"), PathOf("nofile.xbe")));
+
+    // An XBE without the file: the read says so.
+    Check("an XBE built without the file has no such section",
+          title::ReadXbeSection(PathOf("plain.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::NO_SUCH_SECTION && read.empty());
+    // The file replaced by another build, whose section lies elsewhere and holds other bytes: the read is of the file
+    // as it is now.
+    std::vector<uint8_t> newer = MakeBytes(150'001, 99);
+    bool replaced = WriteFile(PathOf("roots.pem"), newer)
+                    && RunCxbe("-INSERTFILE:notes=" + PathOf("notes.txt") + " -INSERTFILE:ca_bundle=" + PathOf("roots.pem"), PathOf("files.xbe"));
+    std::vector<XbeSection> newSections = ListSections(ReadFile(PathOf("files.xbe")));
+    bool moved = newSections.size() == 4 && newSections[3].name == "ca_bundle" && newSections[3].fileAddress != sections[3].fileAddress;
+    Check("the XBE replaced by one whose section lies elsewhere", replaced && moved);
+    Check("reads back as the new file's bytes", title::ReadXbeSection(PathOf("files.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::SUCCESS
+                                                    && read == newer);
+    // Replaced by a build without the file.
+    bool withoutIt = RunCxbe("", PathOf("files.xbe"));
+    Check("replaced by a build without it, the section is not there",
+          withoutIt && title::ReadXbeSection(PathOf("files.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::NO_SUCH_SECTION);
+    // Cut short: in the section, and in the headers.
+    std::vector<uint8_t> whole = xbe;
+    std::vector<uint8_t> cut(whole.begin(), whole.begin() + sections[3].fileAddress + 1000);
+    Check("a file that ends inside the section is truncated, and nothing of it given",
+          WriteFile(PathOf("cut.xbe"), cut) && title::ReadXbeSection(PathOf("cut.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::TRUNCATED
+              && read.empty());
+    cut.resize(0x100);
+    Check("a file that ends inside its headers is no XBE",
+          WriteFile(PathOf("cut.xbe"), cut) && title::ReadXbeSection(PathOf("cut.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::NOT_AN_XBE);
+    Check("a file that is no XBE",
+          title::ReadXbeSection(PathOf("roots.pem").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::NOT_AN_XBE && read.empty());
+    Check("an empty file is no XBE", WriteFile(PathOf("empty.xbe"), {})
+                                         && title::ReadXbeSection(PathOf("empty.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::NOT_AN_XBE);
+    Check("a file that is not there cannot be opened",
+          title::ReadXbeSection(PathOf("nothing.xbe").c_str(), "ca_bundle", 1 << 20, &read) == SectionResult::CANNOT_OPEN);
+    // A file that changes while it is read (its headers differ after the section was read): nothing is given.
+    int reads = 0;
+    title::XbeReader changing = [&whole, &reads](uint64_t offset, void *buffer, size_t size) {
+        if (offset + size > whole.size())
+            return false;
+        std::memcpy(buffer, whole.data() + offset, size);
+        // The third read is the headers again: another file's by then.
+        if (++reads == 3)
+            static_cast<uint8_t *>(buffer)[0x114] ^= 0xFF;
+        return true;
+    };
+    SectionResult changed = title::ReadSectionThrough(changing, whole.size(), "ca_bundle", 1 << 20, &read);
+    Check("a file replaced while it is read gives nothing", changed == SectionResult::CHANGED && read.empty() && reads == 3);
+    Check("every result has words", std::string(title::DescribeSectionResult(SectionResult::NO_SUCH_SECTION)) == "the XBE has no such section"
+                                        && std::string(title::DescribeSectionResult(SectionResult::CHANGED)) == "the file changed while it was read");
 }
 
 // Image files that are not what the readers take, and DXT1 blocks whose texels are known exactly.
@@ -529,6 +650,7 @@ int main(int argc, char **argv)
     TestDefaultPicture(std::filesystem::path(argv[3]).string());
     TestXbeSections();
     TestReadBack();
+    TestInsertedFiles();
     TestImageFiles();
     std::filesystem::remove_all(folder, error);
     std::printf("title_image_host: done, %d failed\n", failures);

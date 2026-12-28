@@ -11,6 +11,7 @@
 // thirds when the first is the larger number, else their average and a transparent texel.
 
 #include "title/image_file_format.h"
+#include "title/xbe_sections.h"
 
 #include <algorithm>
 #include <bit>
@@ -97,48 +98,93 @@ void MakeBlockColors(const uint8_t *block, uint32_t (&colors)[4])
 
 }  // namespace
 
-bool ReadXbeSection(const char *xbePath, const char *name, size_t maxBytes, std::vector<uint8_t> *bytes)
+const char *DescribeSectionResult(SectionResult result)
+{
+    switch (result) {
+    case SectionResult::SUCCESS:
+        return "success";
+    case SectionResult::CANNOT_OPEN:
+        return "the file cannot be opened";
+    case SectionResult::NOT_AN_XBE:
+        return "the file is not an XBE";
+    case SectionResult::NO_SUCH_SECTION:
+        return "the XBE has no such section";
+    case SectionResult::TOO_LARGE:
+        return "the section is larger than allowed";
+    case SectionResult::TRUNCATED:
+        return "the file ends before the section does";
+    case SectionResult::CHANGED:
+        return "the file changed while it was read";
+    }
+    return "unknown result";
+}
+
+SectionResult ReadSectionThrough(const XbeReader &read, uint64_t fileBytes, const char *name, size_t maxBytes, std::vector<uint8_t> *bytes)
+{
+    bytes->clear();
+    std::vector<uint8_t> headers(static_cast<size_t>(std::min<uint64_t>(XBE_FIRST_READ_BYTES, fileBytes)));
+    bool begins = headers.size() >= XBE_SECTION_HEADERS_OFFSET + sizeof(uint32_t) && read(0, headers.data(), headers.size());
+    if (!begins || ReadWord(headers, 0) != XBE_MAGIC)
+        return SectionResult::NOT_AN_XBE;
+    uint32_t base = ReadWord(headers, XBE_BASE_OFFSET);
+    size_t headersSize = std::min<size_t>(ReadWord(headers, XBE_HEADERS_SIZE_OFFSET), XBE_HEADER_READ_BYTES);
+    headersSize = static_cast<size_t>(std::min<uint64_t>(headersSize, fileBytes));
+    if (headersSize > headers.size()) {
+        size_t had = headers.size();
+        headers.resize(headersSize);
+        if (!read(had, headers.data() + had, headersSize - had))
+            return SectionResult::TRUNCATED;
+    }
+    // Addresses in the headers are where the kernel maps them: the file's offset plus the base.
+    size_t sectionHeaders = static_cast<size_t>(ReadWord(headers, XBE_SECTION_HEADERS_OFFSET)) - base;
+    size_t sectionCount = ReadWord(headers, XBE_SECTION_COUNT_OFFSET);
+    for (size_t index = 0; index < sectionCount; index++) {
+        size_t header = sectionHeaders + index * SECTION_HEADER_BYTES;
+        if (header + SECTION_HEADER_BYTES > headers.size())
+            break;
+        if (!IsNameAt(headers, static_cast<size_t>(ReadWord(headers, header + SECTION_NAME_OFFSET)) - base, name))
+            continue;
+        uint64_t fileAddress = ReadWord(headers, header + SECTION_FILE_ADDRESS_OFFSET);
+        size_t fileSize = ReadWord(headers, header + SECTION_FILE_SIZE_OFFSET);
+        if (fileSize == 0)
+            return SectionResult::NO_SUCH_SECTION;
+        if (fileSize > maxBytes)
+            return SectionResult::TOO_LARGE;
+        if (fileAddress < headersSize || fileAddress + fileSize > fileBytes)
+            return SectionResult::TRUNCATED;
+        bytes->resize(fileSize);
+        // The headers once more after the section: a file replaced meanwhile shows there.
+        std::vector<uint8_t> after(headers.size());
+        bool sectionRead = read(fileAddress, bytes->data(), fileSize);
+        bool same = sectionRead && read(0, after.data(), after.size()) && after == headers;
+        if (!same)
+            bytes->clear();
+        return same ? SectionResult::SUCCESS : sectionRead ? SectionResult::CHANGED : SectionResult::TRUNCATED;
+    }
+    return SectionResult::NO_SUCH_SECTION;
+}
+
+SectionResult ReadXbeSection(const char *xbePath, const char *name, size_t maxBytes, std::vector<uint8_t> *bytes)
 {
     bytes->clear();
     std::FILE *file = std::fopen(xbePath, "rb");
     if (file == nullptr)
-        return false;
-    std::vector<uint8_t> headers(XBE_FIRST_READ_BYTES);
-    headers.resize(std::fread(headers.data(), 1, headers.size(), file));
-    uint32_t base = ReadWord(headers, XBE_BASE_OFFSET);
-    size_t headersSize = std::min<size_t>(ReadWord(headers, XBE_HEADERS_SIZE_OFFSET), XBE_HEADER_READ_BYTES);
-    bool found = false;
-    if (ReadWord(headers, 0) == XBE_MAGIC && headers.size() >= XBE_SECTION_HEADERS_OFFSET + sizeof(uint32_t)) {
-        if (headersSize > headers.size() && headers.size() == XBE_FIRST_READ_BYTES) {
-            headers.resize(headersSize);
-            headers.resize(XBE_FIRST_READ_BYTES + std::fread(headers.data() + XBE_FIRST_READ_BYTES, 1, headersSize - XBE_FIRST_READ_BYTES, file));
-        }
-        // Addresses in the headers are where the kernel maps them: the file's offset plus the base.
-        size_t sectionHeaders = static_cast<size_t>(ReadWord(headers, XBE_SECTION_HEADERS_OFFSET)) - base;
-        size_t sectionCount = ReadWord(headers, XBE_SECTION_COUNT_OFFSET);
-        for (size_t index = 0; index < sectionCount && !found; index++) {
-            size_t header = sectionHeaders + index * SECTION_HEADER_BYTES;
-            if (header + SECTION_HEADER_BYTES > headers.size())
-                break;
-            if (!IsNameAt(headers, static_cast<size_t>(ReadWord(headers, header + SECTION_NAME_OFFSET)) - base, name))
-                continue;
-            size_t fileSize = ReadWord(headers, header + SECTION_FILE_SIZE_OFFSET);
-            if (fileSize == 0 || fileSize > maxBytes)
-                break;
-            bytes->resize(fileSize);
-            found = std::fseek(file, static_cast<long>(ReadWord(headers, header + SECTION_FILE_ADDRESS_OFFSET)), SEEK_SET) == 0
-                    && std::fread(bytes->data(), 1, fileSize, file) == fileSize;
-        }
-    }
+        return SectionResult::CANNOT_OPEN;
+    uint64_t fileBytes = 0;
+    if (std::fseek(file, 0, SEEK_END) == 0 && std::ftell(file) > 0)
+        fileBytes = static_cast<uint64_t>(std::ftell(file));
+    SectionResult result = ReadSectionThrough(
+        [file](uint64_t offset, void *buffer, size_t size) {
+            return std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 && std::fread(buffer, 1, size, file) == size;
+        },
+        fileBytes, name, maxBytes, bytes);
     std::fclose(file);
-    if (!found)
-        bytes->clear();
-    return found;
+    return result;
 }
 
 bool ReadXbeImageFile(const char *xbePath, TitleImageKind kind, std::vector<uint8_t> *file)
 {
-    return ReadXbeSection(xbePath, SectionNameOf(kind), MAX_IMAGE_FILE_BYTES, file);
+    return ReadXbeSection(xbePath, SectionNameOf(kind), MAX_IMAGE_FILE_BYTES, file) == SectionResult::SUCCESS;
 }
 
 bool ParseImageFile(std::span<const uint8_t> file, image::CompressedImage *image)

@@ -7,6 +7,7 @@
 // was loaded from (the kernel's XeImageFileName), its section headers, and the launch data page the title before it left.
 
 #include "title/title_private.h"
+#include "title/xbe_sections.h"
 
 #include <cstring>
 #include "runtime/kernel/kernel.h"
@@ -40,23 +41,43 @@ bool GetImagePath(char *path, size_t size)
     return true;
 }
 
-// The title's XBE is the file the kernel loaded it from, in the title's folder, which is D: (the kernel keeps the file
-// open and shares it for reading).
+// The running title's own XBE is opened by the kernel path it was started from, with the kernel's own calls: a path
+// that begins with "\\Device\\" is not one the C library's files open, and a drive letter may be mapped elsewhere. The
+// file is opened for reading with other readers allowed (the kernel holds it open) and writers not: a program that
+// writes it now makes the open fail, and none can start writing while the section is read.
+SectionResult ReadOwnSection(const char *name, size_t maxBytes, std::vector<uint8_t> *bytes)
+{
+    bytes->clear();
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, XeImageFileName, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
+    HANDLE file = nullptr;
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = NtCreateFile(&file, GENERIC_READ | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &ioStatus, nullptr, FILE_ATTRIBUTE_NORMAL,
+                                   FILE_SHARE_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    if (!NT_SUCCESS(status))
+        return SectionResult::CANNOT_OPEN;
+    FILE_NETWORK_OPEN_INFORMATION information;
+    status = NtQueryInformationFile(file, &ioStatus, &information, sizeof(information), FileNetworkOpenInformation);
+    SectionResult result = SectionResult::TRUNCATED;
+    if (NT_SUCCESS(status)) {
+        result = ReadSectionThrough(
+            [file](uint64_t offset, void *buffer, size_t size) {
+                LARGE_INTEGER position;
+                position.QuadPart = static_cast<LONGLONG>(offset);
+                IO_STATUS_BLOCK readStatus;
+                NTSTATUS read = NtReadFile(file, nullptr, nullptr, nullptr, &readStatus, buffer, static_cast<ULONG>(size), &position);
+                return NT_SUCCESS(read) && readStatus.Information == size;
+            },
+            static_cast<uint64_t>(information.EndOfFile.QuadPart), name, maxBytes, bytes);
+    }
+    NtClose(file);
+    return result;
+}
+
 bool ReadOwnImageFile(TitleImageKind kind, std::vector<uint8_t> *file)
 {
-    constexpr char TITLE_DRIVE[] = "D:\\";
-    char path[MAX_PATH];
-    file->clear();
-    if (!GetImagePath(path, sizeof(path)))
-        return false;
-    const char *separator = strrchr(path, '\\');
-    const char *fileName = separator != nullptr ? separator + 1 : path;
-    char drivePath[MAX_PATH];
-    if (strlen(fileName) + sizeof(TITLE_DRIVE) > sizeof(drivePath))
-        return false;
-    strcpy(drivePath, TITLE_DRIVE);
-    strcat(drivePath, fileName);
-    return ReadXbeImageFile(drivePath, kind, file);
+    const char *section = kind == TitleImageKind::TITLE ? TITLE_IMAGE_SECTION : SAVE_IMAGE_SECTION;
+    return ReadOwnSection(section, MAX_IMAGE_FILE_BYTES, file) == SectionResult::SUCCESS;
 }
 
 std::optional<Section> FindSection(const char *name)

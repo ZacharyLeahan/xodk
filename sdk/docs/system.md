@@ -184,6 +184,24 @@ A dashboard reads another title's picture with `xodk/title/title.hpp`:
 Each reads the XBE's headers and the section: once when a list is built, never each frame. Only DXT1 textures are
 decoded; an XBE whose picture is in another format reads as having none.
 
+## Files inside the XBE
+
+A title that must be one file carries its data inside its XBE:
+
+```make
+XODK_XBE_FILES := ca_bundle=assets/roots.pem   # NAME=file pairs; NAME is the section's name, 1 to 15 characters
+```
+
+- Each file is a section of its own at the end of the XBE's section table, flagged as an inserted file and not
+  preloaded: the kernel never loads it, so it costs the running title no memory.
+- `title::ReadOwnSection("ca_bundle", maxBytes, &bytes)` (`xodk/title/title.hpp`) reads it when it is needed, into a
+  vector the call allocates and the caller frees. It returns a `SectionResult` (`DescribeSectionResult` names it).
+- The read is of the XBE file as it is on the disk at the call, opened by the path the kernel started the title from
+  (not through `D:`): after an update replaced a running title's XBE, it is the new file's section, and
+  `NO_SUCH_SECTION` when the new file has none. A file that changes during the read gives `CHANGED`, never mixed bytes.
+- Safe from any thread. One read of the XBE's headers and one of the section; not a call for each frame.
+- `title::ReadXbeSection(path, name, maxBytes, &bytes)` does the same for any XBE file.
+
 ## Memory units
 
 Memory units have no drive letter: `<xodk/console/memory_units.hpp>` (C: `<xodk/console/memory_units.h>`) finds them on

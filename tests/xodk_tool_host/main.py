@@ -1999,17 +1999,21 @@ if True:
             except RuntimeError as error:
                 held = str(error)
             check("stayed taken" in held, f"xemu start: --lock's file is taken while the xemu runs ({held})")
-            stand_in_pid = int((started_folder / "started").read_text().split()[0])
+
+            def stand_in_ends():
+                """Waits up to 10 s for the stand-in started last to end; False when it still runs."""
+                stand_in_pid = int((started_folder / "started").read_text().split()[0])
+                deadline = time.monotonic() + 10
+                while xodk.process_runs(stand_in_pid) and time.monotonic() < deadline:
+                    if hasattr(os, "waitpid") and sys.platform != "win32":
+                        try:
+                            os.waitpid(stand_in_pid, os.WNOHANG)  # started from this process here, so it is this one's to reap
+                        except ChildProcessError:
+                            pass
+                    time.sleep(0.1)
+                return not xodk.process_runs(stand_in_pid)
             xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
-            deadline = time.monotonic() + 10
-            while xodk.process_runs(stand_in_pid) and time.monotonic() < deadline:
-                if hasattr(os, "waitpid") and sys.platform != "win32":
-                    try:
-                        os.waitpid(stand_in_pid, os.WNOHANG)  # started from this process here, so it is this one's to reap
-                    except ChildProcessError:
-                        pass
-                time.sleep(0.1)
-            check(not xodk.process_runs(stand_in_pid) and xodk.running_pid(run / "xemu.pid") is None
+            check(stand_in_ends() and xodk.running_pid(run / "xemu.pid") is None
                   and not (run / "status.json").exists() and not (run / "xemu.pid").exists() and not (run / "qmp.port").exists(),
                   f"xemu stop: the stand-in is gone, with the folder's PID, status and QMP port files ({said[-1:]})")
             if sys.platform == "win32":
@@ -2032,8 +2036,17 @@ if True:
                 outcome = "no error"
             except Exception as error:
                 outcome = f"{type(error).__name__}: {error}"
-            check(outcome.startswith("RuntimeError: xemu has no network: another program holds a port") and f"FTP {start.ftp_port}," in outcome
-                  and f"HTTP {start.http_port}," in outcome and not (run / "xemu.pid").exists() and not (run / "status.json").exists(),
+            # Windows deletes the log, and so this test's folder, only once the stand-in and its launcher have ended.
+            ended = stand_in_ends()
+            deadline = time.monotonic() + 10
+            while (run / "xemu.log").exists() and time.monotonic() < deadline:
+                try:
+                    (run / "xemu.log").unlink()
+                except PermissionError:
+                    time.sleep(0.1)
+            check(ended and outcome.startswith("RuntimeError: xemu has no network: another program holds a port")
+                  and f"FTP {start.ftp_port}," in outcome and f"HTTP {start.http_port}," in outcome
+                  and not (run / "xemu.pid").exists() and not (run / "status.json").exists(),
                   f"xemu start: an xemu without a network is reported with the ports it forwards, and no instance is left ({outcome})")
             xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
             check(said[-1] == "no xemu of this folder runs", f"xemu stop: a folder whose xemu does not run says so ({said[-1]!r})")

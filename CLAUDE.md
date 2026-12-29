@@ -64,9 +64,11 @@ want it their way, that is fine: do it their way.
   `sdk/AGENTS.md` and check every per-frame call against them, including how XODK implements it (a GL call may take a CPU path). Measure
   the frame rate before showing anything that moves. A transitions helper that called `glCopyTexSubImage2D` each frame (a CPU read-back
   the guide forbids) ran at 4 fps.
-- **Title IDs:** XODK's own titles (samples, tests, XODK Dash) and OXOS's use `XK-`; developers' titles, `hello_world` and the examples in
-  the guides use `XO-`. A new sample or test takes a free `XK-` number below 1000 (`git grep -h XODK_TITLE_ID`),
-  never XK-010, a retail kiosk disc's ID.
+- **Title IDs:** XODK's own titles (samples, tests, XODK Dash) and OXOS's use `XK-`; `hello_world` and titles
+  without an ID have `XO-`. Developers choose a prefix of their own, none of those listed at
+  https://xboxdevwiki.net/Xbe#Title_ID and neither `XK` nor `XO`; the guides' examples use `AB-`.
+  A new sample or test takes a free `XK-` number below 1000 (`git grep -h XODK_TITLE_ID`), never XK-010, a retail kiosk
+  disc's ID.
 - **C++23 for everything XODK owns**, imported code and samples included; only unchanged upstream code in `third_party/` stays C. Code that
   comes into `src/` or `sdk/samples/` is converted to C++23 and to the style guide right away, never left as it was "for now". Per the style
   guide:

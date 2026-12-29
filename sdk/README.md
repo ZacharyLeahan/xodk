@@ -35,7 +35,7 @@ my_title/
 
 ```make
 XODK_TITLE := My Title
-XODK_TITLE_ID := XO-001
+XODK_TITLE_ID := AB-001    # choose your own prefix: see below
 XODK_SOURCES := main.cpp
 include /path/to/xodk/xodk.mk
 ```
@@ -67,8 +67,9 @@ int main()
 - Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`. A title that must be one file
   lists them in `XODK_XBE_FILES` and reads them from its own XBE ([system](docs/system.md#files-inside-the-xbe)).
 - Textures: list pictures in `XODK_TEXTURES` and the build compresses them into DDS files ([OpenGL](docs/opengl.md#dds-files)).
-- `XODK_TITLE_ID` is the title's own ID, for its saves and online services: `XO-` and a number you choose, another one
-  for each title ([system](docs/system.md#saves)).
+- `XODK_TITLE_ID` is the title's own ID, for its saves and online services: two letters and a number, another one for
+  each title. Choose letters that are not on the [list of prefixes in use](https://xboxdevwiki.net/Xbe#Title_ID), and not
+  `XK` or `XO`, which XODK uses ([system](docs/system.md#saves)).
 - Icon: `XODK_TITLE_IMAGE := assets/icon.png` is the title's icon in dashboards (PNG, JPEG, BMP or TGA; any size,
   best square and 256 x 256 or larger), and `XODK_SAVE_IMAGE` the picture beside its saved data. A title that names
   none carries XODK's mark; `none` leaves the picture out. What the picture should be, and where it ends up:

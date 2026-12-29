@@ -15,8 +15,9 @@
 # build/. The SDK is used as it ships: its libraries are prebuilt
 # (lib/), its headers complete (include/), and nothing of it is built here. Optional settings, before the include:
 #
-#     XODK_TITLE_ID := XO-001                 the title ID: XO- and a number of the title's own (or two other letters, or
-#                                             eight hex digits), which names its saves folder E:\UDATA\<ID>
+#     XODK_TITLE_ID := AB-001                 the title ID: two letters and a number of the title's own (or eight hex
+#                                             digits), which names its saves folder E:\UDATA\<ID>. Take no prefix listed at
+#                                             https://xboxdevwiki.net/Xbe#Title_ID, nor XK or XO
 #                                             (<xodk/console/saves.hpp>); XO-000, shared by every such title, if unset
 #     XODK_TITLE_VERSION := 3                 the title's version in its certificate, a 32-bit number (decimal, or
 #                                             hexadecimal as 0x00010002), which an online service is told with the title
@@ -296,7 +297,7 @@ $(XBOX_DIR)/default.xbe: $(BUILD)/main.exe $(CXBE) $(XBE_SETTINGS) $(XODK_SDK_ID
 	@mkdir -p $(@D)
 	@echo "[ XBE  ] default.xbe"
 	$(if $(XODK_TITLE_ID),,@echo "warning: XODK_TITLE_ID is not set, so" $(XODK_TITLE_WORD) "has the ID XO-000 and shares its saves with every title without one;" \
-	    "set XODK_TITLE_ID := XO-NNN, with a number of its own, before including xodk.mk" >&2)
+	    "set XODK_TITLE_ID to a prefix and number of its own (docs/system.md, Saves) before including xodk.mk" >&2)
 	$(QUIET)$(OBJCOPY) --strip-debug $< $(BUILD)/main_stripped.exe
 	$(QUIET)$(CXBE) -OUT:$@ -TITLE:$(XODK_TITLE_WORD) -TITLEID:'$(TITLE_ID)' \
 	    $(if $(XODK_TITLE_VERSION),-TITLEVERSION:'$(XODK_TITLE_VERSION)') \

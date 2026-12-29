@@ -47,8 +47,8 @@ own gateway from there on.
   `XODK_TITLE_VERSION` in the Makefile. Which IDs and versions a service takes is the service's matter. A dashboard
   whose services know it by different IDs sets another title with `SetServiceTitle` before a sign-in or a request.
 - The ID is a 32-bit number. Written as two letters and a number, the letters become its upper two bytes as they are
-  typed and the number its lower two: `XO-001` is 0x584F0001, and `xo-001` another title. Write the letters as
-  capitals.
+  typed and the number its lower two: `AB-001` is 0x41420001, and `ab-001` another title. Write the letters as
+  capitals, and choose a prefix of your own ([system](system.md#saves)).
 - **The console remembers the service.** A sign-in keeps its tickets on the hard disk, and the ticket for the
   services is filed under the users, the title's ID, the title's version and the services asked for; it holds the
   gateway's address. A sign-in that finds that ticket in the first half of its life uses it with that gateway and
@@ -68,7 +68,7 @@ own gateway from there on.
   another service refuses it (`USER_REFUSED`): see "Stored users" in [Signing in](#signing-in).
 
 ```make
-XODK_TITLE_ID := XO-001
+XODK_TITLE_ID := AB-001
 XODK_TITLE_VERSION := 3     # a 32-bit number, decimal or 0x00010002; 0 when unset
 ```
 

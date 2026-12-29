@@ -112,10 +112,12 @@ E:\UDATA\<title ID>\           eight hexadecimal digits: XODK_TITLE_ID in the Ma
 (`E:\UDATA`, else `E:\TDATA`), and `title::ReadXbeTitle(path, &title)` an XBE's title ID and name: how a dashboard
 names the title a friend is in (`live::Friend::titleId`).
 
-- `XODK_TITLE_ID := XO-001`: `XO-` and a number from 1 to 65535. Give each title its own: two titles with one ID share
-  their saves, and online services take them for one title.
-- `XK-` is for the titles that come with XODK and OXOS: don't use it.
-- Two other letters, or eight hexadecimal digits, work too, for a title that already has an ID.
+- `XODK_TITLE_ID := AB-001`: a prefix of two capital letters and a number from 1 to 65535. Give each title its own: two
+  titles with one ID share their saves, and online services take them for one title.
+- **Choose a prefix of your own** (`AB` is only an example). Check the [list of prefixes in use](https://xboxdevwiki.net/Xbe#Title_ID)
+  first and take none of those: they belong to the publishers of retail titles. Don't use `XK` (XODK's and OXOS's own
+  titles) or `XO` (`hello_world` and titles without an ID) either.
+- Eight hexadecimal digits work too, for a title that already has an ID.
 - Titles without one share XO-000; the build warns.
 - `xodk::console::saves::OpenSave("Profile", &folder)` makes or opens a save and gives its folder; `DeleteSave` deletes one.
 

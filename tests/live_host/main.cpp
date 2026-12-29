@@ -744,6 +744,7 @@ void TestSignIn()
     const simulated::SeenRequest &ticketRequest = world.servers.seen.back();
     Check("the sign-in names the title and its version", ticketRequest.versionValid && ticketRequest.services.titleId == TITLE_ID &&
                                                              ticketRequest.services.titleVersion == 3);
+    Check("and the regions of its certificate", ticketRequest.services.gameRegion == world.console.title.gameRegion);
     Check("the presence service was told about the user", rig.service.seen.size() == 1 && rig.service.seen[0].userId == rig.first.userId &&
                                                               rig.service.seen[0].titleId == TITLE_ID);
     Check("with one alive request, before any pulse carried a state", rig.service.requestCount == 1 && ListStates(world.gateway, 0).empty());
@@ -2334,6 +2335,45 @@ void TestPlayers()
     rig.world.RunService();
     Check("none of them starts anything", live::GetSignInState() == SignInState::SIGNED_OUT && rig.world.network.history.empty() && TakeEvents().empty() &&
                                               openCount == opened);
+}
+
+// A dashboard names another title to the service than its own: the sign-in and the console account request carry its
+// numbers, and the running title's come back with none.
+void TestServiceTitle()
+{
+    Rig rig;
+    World &world = rig.world;
+    const live::ServiceTitle other{0x58550007, 0x00010002, 0x7FFFFFFF};
+    live::SetServiceTitle(other);
+    world.servers.titleId = other.id;
+    world.servers.titleVersion = other.version;
+    CheckState("a sign-in under another title", rig.SignInFirst(), SignInState::SIGNED_IN);
+    const simulated::SeenRequest request = world.servers.seen.back();
+    Check("the service is told its ID, version and regions",
+          request.versionValid && request.services.titleId == other.id && request.services.titleVersion == other.version &&
+              request.services.gameRegion == other.regions);
+    Check("and so is the presence service", rig.service.seen.back().titleId == other.id);
+    live::SignOut();
+    rig.Run(Milliseconds(300));
+    CheckResult("a console account request under it", live::StartConsoleAccountRequest(), live::Result::SUCCESS);
+    for (int step = 0; step < 100 && live::GetConsoleAccountRequestResult() == live::Result::RUNNING; step++)
+        rig.Run(Milliseconds(100));
+    CheckResult("ends well", live::GetConsoleAccountRequestResult(), live::Result::SUCCESS);
+    Check("and names it too", world.servers.seen.back().versionValid);
+
+    const xodk_live_service_title fromC{0x58550008, 9, 1};
+    xodk_live_set_service_title(&fromC);
+    world.servers.titleId = fromC.id;
+    world.servers.titleVersion = fromC.version;
+    CheckState("a sign-in under a title set through the C API", rig.SignInFirst(), SignInState::SIGNED_IN);
+    Check("names that one", world.servers.seen.back().services.titleId == fromC.id && world.servers.seen.back().services.gameRegion == 1);
+    live::SignOut();
+    rig.Run(Milliseconds(300));
+    xodk_live_set_service_title(nullptr);
+    world.servers.titleId = TITLE_ID;
+    world.servers.titleVersion = world.console.title.titleVersion;
+    CheckState("a sign-in with none set", rig.SignInFirst(), SignInState::SIGNED_IN);
+    Check("names the running title", world.servers.seen.back().services.titleId == TITLE_ID && world.servers.seen.back().versionValid);
 }
 
 // Guests sign in by the port of their user: each is that user's account with a guest number, without voice or
@@ -5642,6 +5682,7 @@ void WriteLogLine(const char *line)
 int main()
 {
     TestPlayers();
+    TestServiceTitle();
     TestDescriptions();
     TestFailedSignIns();
     TestLostConnection();

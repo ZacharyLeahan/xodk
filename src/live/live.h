@@ -198,6 +198,17 @@ typedef struct xodk_live_sign_in_options {
 // The C++ defaults: no player, matchmaking asked for, statistics not.
 void xodk_live_sign_in_options_default(xodk_live_sign_in_options *options);
 
+// The title a service is told the console runs.
+typedef struct xodk_live_service_title {
+    uint32_t id;
+    uint32_t version;
+    uint32_t regions;  // bits: 1 North America, 2 Japan, 4 the rest of the world, 0x80000000 manufacturing
+} xodk_live_service_title;
+
+// Sets the title that sign-ins, profile requests and console account requests started from now on name to the service;
+// NULL, as at the start: the running title, from its XBE's certificate.
+void xodk_live_set_service_title(const xodk_live_service_title *title);
+
 typedef enum xodk_live_sign_in_state {
     XODK_LIVE_SIGNED_OUT,
     XODK_LIVE_SIGNING_IN,

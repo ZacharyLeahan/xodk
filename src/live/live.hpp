@@ -243,6 +243,22 @@ struct SignInOptions {
     bool statistics = false;                   // ask for the statistics service
 };
 
+// The title a service is told the console runs.
+struct ServiceTitle {
+    static constexpr uint32_t EVERY_REGION = 0x80000007;
+
+    uint32_t id = 0;                  // as XODK_TITLE_ID makes it: XO-100 is 0x584F0064
+    uint32_t version = 0;
+    uint32_t regions = EVERY_REGION;  // bits: 1 North America, 2 Japan, 4 the rest of the world, 0x80000000 manufacturing
+
+    bool operator==(const ServiceTitle &other) const = default;
+};
+
+// Sets the title that sign-ins, profile requests and console account requests started from now on name to the service;
+// none, as at the start: the running title, from its XBE's certificate. For a dashboard whose services each know it by
+// another ID. What runs already keeps the title it started with.
+void SetServiceTitle(const std::optional<ServiceTitle> &title);
+
 enum class SignInState : uint8_t {
     SIGNED_OUT,  // no sign-in, or SignOut was called
     SIGNING_IN,

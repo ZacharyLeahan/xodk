@@ -281,6 +281,11 @@ Result Logon::Start(const Request &request, Milliseconds now)
     }
     identity = interfaces.console->ReadIdentity();
     title = interfaces.console->ReadTitleIdentity();
+    if (request.title.has_value()) {
+        title.titleId = request.title->titleId;
+        title.titleVersion = request.title->titleVersion;
+        title.gameRegion = request.title->gameRegion;
+    }
     Result refusal = Result::INVALID_REQUEST;
     if (!PrepareUsers(request, &refusal) || !PrepareServices(request)) {
         Fail(refusal, 0);

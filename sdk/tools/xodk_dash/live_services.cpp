@@ -6,7 +6,10 @@
 
 #include "live_services.hpp"
 
+#include <array>
 #include <charconv>
+#include <cstdint>
+#include <optional>
 
 namespace dash::live_services {
 
@@ -19,11 +22,12 @@ struct BuiltInService {
     const char *primaryDns;
     const char *secondaryDns;
     const char *domain;
+    std::optional<xodk::live::ServiceTitle> title;
 };
 constexpr BuiltInService BUILT_IN_SERVICES[] = {
-    {"XB LIVE", "152.42.145.249", "1.1.1.1", "xb.live"},
-    {"Insignia", "46.101.64.175", "1.1.1.1", "insignia.live"},
-    {"XODK Live", "3.150.193.238", "1.1.1.1", "team-assembly.com"},
+    {"XB LIVE", "152.42.145.249", "1.1.1.1", "xb.live", std::nullopt},
+    {"Insignia", "46.101.64.175", "1.1.1.1", "insignia.live", xodk::live::ServiceTitle{0xFFFE0000, 0x185EAD00, 0x7FFFFFFF}},
+    {"XODK Live", "3.150.193.238", "1.1.1.1", "team-assembly.com", std::nullopt},
 };
 constexpr const char *DEFAULT_LABEL = "Default";
 constexpr std::string_view NO_ADDRESS = "0.0.0.0";
@@ -78,6 +82,40 @@ bool IsDomain(std::string_view text)
     return hasLetter && text.size() <= MOST_DOMAIN_CHARACTERS;
 }
 
+// The number text is, decimal or hexadecimal with 0x; none when it is not one of 32 bits.
+std::optional<uint32_t> ReadNumber(std::string_view text)
+{
+    int base = 10;
+    if (text.starts_with("0x") || text.starts_with("0X")) {
+        base = 16;
+        text.remove_prefix(2);
+    }
+    uint32_t number = 0;
+    std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), number, base);
+    if (parsed.ec != std::errc() || parsed.ptr != text.data() + text.size())
+        return std::nullopt;
+    return number;
+}
+
+// The title ID text is, in the forms XODK_TITLE_ID takes: two letters, which become the upper two bytes as written, a
+// dash and a number of 16 bits, or eight hex digits.
+std::optional<uint32_t> ReadTitleId(std::string_view text)
+{
+    auto isLetter = [](char character) {
+        return LowerCase(character) >= 'a' && LowerCase(character) <= 'z';
+    };
+    if (text.size() > 3 && isLetter(text[0]) && isLetter(text[1]) && text[2] == '-') {
+        uint32_t number = 0;
+        std::from_chars_result parsed = std::from_chars(text.data() + 3, text.data() + text.size(), number);
+        if (parsed.ec != std::errc() || parsed.ptr != text.data() + text.size() || number > 0xFFFF)
+            return std::nullopt;
+        return static_cast<uint32_t>(static_cast<uint8_t>(text[0])) << 24 | static_cast<uint32_t>(static_cast<uint8_t>(text[1])) << 16 | number;
+    }
+    if (text.size() != 8)
+        return std::nullopt;
+    return ReadNumber("0x" + std::string(text));
+}
+
 }  // namespace
 
 bool IsAutomatic(const Service &service)
@@ -87,13 +125,19 @@ bool IsAutomatic(const Service &service)
 
 std::vector<Service> ListServices(const std::vector<Service> &fromSettings, bool listed)
 {
-    std::vector<Service> services{Service{DEFAULT_LABEL, "", "", ""}};
+    std::vector<Service> services{Service{.label = DEFAULT_LABEL, .primaryDns = "", .secondaryDns = "", .domain = ""}};
     if (listed) {
         services.insert(services.end(), fromSettings.begin(), fromSettings.end());
+        for (Service &service : services) {
+            for (const BuiltInService &builtIn : BUILT_IN_SERVICES) {
+                if (!service.title.has_value() && IsSameDomain(service.domain, builtIn.domain))
+                    service.title = builtIn.title;
+            }
+        }
         return services;
     }
     for (const BuiltInService &service : BUILT_IN_SERVICES)
-        services.push_back(Service{service.label, service.primaryDns, service.secondaryDns, service.domain});
+        services.push_back(Service{service.label, service.primaryDns, service.secondaryDns, service.domain, service.title});
     return services;
 }
 
@@ -120,12 +164,15 @@ std::string ParseService(std::string_view value, Service *service)
     }
     if (label.empty())
         return "it has no name";
-    size_t comma = servers.find(',');
-    std::string_view rest = comma == std::string_view::npos ? std::string_view() : servers.substr(comma + 1);
-    size_t domainComma = rest.find(',');
-    std::string_view second = Trim(rest.substr(0, domainComma));
-    std::string_view domain = domainComma == std::string_view::npos ? std::string_view() : Trim(rest.substr(domainComma + 1));
-    std::string primary = NormaliseAddress(Trim(servers.substr(0, comma)));
+    // The fields after the name; one that is left out is empty.
+    std::array<std::string_view, 6> fields;
+    for (std::string_view &field : fields) {
+        size_t comma = servers.find(',');
+        field = Trim(servers.substr(0, comma));
+        servers = comma == std::string_view::npos ? std::string_view() : servers.substr(comma + 1);
+    }
+    const auto [first, second, domain, titleId, titleVersion, titleRegions] = fields;
+    std::string primary = NormaliseAddress(first);
     std::string secondary = second.empty() ? std::string(NO_ADDRESS) : NormaliseAddress(second);
     if (primary.empty() || primary == NO_ADDRESS)
         return "its first DNS server is not an IPv4 address";
@@ -133,7 +180,20 @@ std::string ParseService(std::string_view value, Service *service)
         return "its second DNS server is not an IPv4 address";
     if (!domain.empty() && !IsDomain(domain))
         return "its domain is not a host name of at most " + std::to_string(MOST_DOMAIN_CHARACTERS) + " characters";
-    *service = Service{std::string(label), primary, secondary, std::string(domain)};
+    std::optional<xodk::live::ServiceTitle> title;
+    if (!titleId.empty() || !titleVersion.empty() || !titleRegions.empty()) {
+        std::optional<uint32_t> id = ReadTitleId(titleId);
+        std::optional<uint32_t> version = titleVersion.empty() ? 0 : ReadNumber(titleVersion);
+        std::optional<uint32_t> regions = titleRegions.empty() ? xodk::live::ServiceTitle::EVERY_REGION : ReadNumber(titleRegions);
+        if (!id.has_value())
+            return "its title ID is not two letters and a number (XO-100) or eight hex digits";
+        if (!version.has_value())
+            return "its title version is not a number";
+        if (!regions.has_value() || !servers.empty())
+            return "its title regions are not a number";
+        title = xodk::live::ServiceTitle{*id, *version, *regions};
+    }
+    *service = Service{std::string(label), primary, secondary, std::string(domain), title};
     return "";
 }
 

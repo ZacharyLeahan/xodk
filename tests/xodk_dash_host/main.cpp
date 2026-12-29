@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <map>
 #include <string>
 #include <vector>
@@ -255,10 +256,13 @@ void CheckFtpPassiveSettings()
     Check("three numbers are not an address", Parse("ftp_passive_address = 10.0.2\n").ftpPassiveAddress.empty());
 }
 
-// A service as one text: "NAME|PRIMARY|SECONDARY", and "|DOMAIN" for one with a domain.
+// A service as one text: "NAME|PRIMARY|SECONDARY", "|DOMAIN" for one with a domain, "|ID VERSION REGIONS" for one with a title.
 std::string Summarise(const dash::live_services::Service &service)
 {
-    return service.label + "|" + service.primaryDns + "|" + service.secondaryDns + (service.domain.empty() ? "" : "|" + service.domain);
+    std::string text = service.label + "|" + service.primaryDns + "|" + service.secondaryDns + (service.domain.empty() ? "" : "|" + service.domain);
+    if (service.title.has_value())
+        text += std::format("|{:08X} {:08X} {:08X}", service.title->id, service.title->version, service.title->regions);
+    return text;
 }
 
 std::string Summarise(const std::vector<dash::live_services::Service> &services)
@@ -309,8 +313,25 @@ void CheckLiveServiceLines()
           "error: its second DNS server is not an IPv4 address");
     Check("a domain with a space", ReadService("My Service,192.0.2.10,192.0.2.11,example net"),
           "error: its domain is not a host name of at most 19 characters");
-    Check("a fifth field", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,more"),
-          "error: its domain is not a host name of at most 19 characters");
+    const std::string noTitleId = "error: its title ID is not two letters and a number (XO-100) or eight hex digits";
+    Check("a title after the domain", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,58550007,0x00010002,0x00000001"),
+          "My Service|192.0.2.10|192.0.2.11|example.net|58550007 00010002 00000001");
+    Check("a title ID whose number is past 16 bits, a version after it", ReadService("My Service,192.0.2.10,,, IN-1234567 , 3"), noTitleId);
+    Check("the regions left out, the domain too", ReadService("My Service,192.0.2.10,,, XO-100 , 3"),
+          "My Service|192.0.2.10|0.0.0.0|584F0064 00000003 80000007");
+    Check("the version left out", ReadService("My Service,192.0.2.10,,example.net,IN-65535"),
+          "My Service|192.0.2.10|0.0.0.0|example.net|494EFFFF 00000000 80000007");
+    Check("an empty title is none", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,,,"), "My Service|192.0.2.10|192.0.2.11|example.net");
+    Check("a title ID that is a word", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,more"), noTitleId);
+    Check("a title ID past 16 bits", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,XO-65536"), noTitleId);
+    Check("a title ID of seven digits", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,FFFE000"), noTitleId);
+    Check("a version without a title ID", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,,3"), noTitleId);
+    Check("a version that is no number", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,XO-100,-1"), "error: its title version is not a number");
+    Check("a version past 32 bits", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,XO-100,0x100000000"),
+          "error: its title version is not a number");
+    Check("regions that are no number", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,XO-100,3,all"),
+          "error: its title regions are not a number");
+    Check("an eighth field", ReadService("My Service,192.0.2.10,192.0.2.11,example.net,XO-100,3,7,more"), "error: its title regions are not a number");
     Check("a domain of 19 characters", ReadService("My Service,192.0.2.10,192.0.2.11,abcdefghijklmno.net"),
           "My Service|192.0.2.10|192.0.2.11|abcdefghijklmno.net");
     Check("a domain of 20 characters", ReadService("My Service,192.0.2.10,192.0.2.11,abcdefghijklmnop.net"),
@@ -323,7 +344,11 @@ void CheckLiveServiceLines()
     auto Parse = [](const std::string &text) {
         return dash::settings::Parse(ini::Document::ParseText(text));
     };
-    const std::string defaults = "Default||; XB LIVE|152.42.145.249|1.1.1.1|xb.live; Insignia|46.101.64.175|1.1.1.1|insignia.live; "
+    const std::vector<dash::live_services::Service> builtIn = ListServices({}, false);
+    Check("of the built-in services Insignia alone has a title", builtIn.size() == 4 && !builtIn[0].title.has_value() && !builtIn[1].title.has_value() &&
+                                                                     builtIn[2].title.has_value() && !builtIn[3].title.has_value());
+    const std::string insigniaTitle = std::format("{:08X} {:08X} {:08X}", builtIn[2].title->id, builtIn[2].title->version, builtIn[2].title->regions);
+    const std::string defaults = "Default||; XB LIVE|152.42.145.249|1.1.1.1|xb.live; Insignia|46.101.64.175|1.1.1.1|insignia.live|" + insigniaTitle + "; "
                                  "XODK Live|3.150.193.238|1.1.1.1|team-assembly.com";
     dash::settings::DashSettings none = Parse("title_folder1 = E:\\A\n");
     Check("no live_service line: Default and the built-in services", Summarise(ListServices(none.liveServices, none.liveServicesListed)), defaults);
@@ -331,7 +356,13 @@ void CheckLiveServiceLines()
     dash::settings::DashSettings shipped = Parse("live_service1 = \"XB LIVE\",152.42.145.249,1.1.1.1,xb.live\n"
                                                  "live_service2 = \"Insignia\",46.101.64.175,1.1.1.1,insignia.live\n"
                                                  "live_service3 = \"XODK Live\",3.150.193.238,1.1.1.1,team-assembly.com\n");
-    Check("the default file's lines are the built-in services", Summarise(ListServices(shipped.liveServices, shipped.liveServicesListed)), defaults);
+    dash::settings::DashSettings titled = Parse("live_service1 = Mine,192.0.2.1,,INSIGNIA.live,XK-100\n"
+                                                "live_service2 = Other,192.0.2.2,,example.net\n");
+    Check("a title of the file goes before the built-in one, another service gets none",
+          Summarise(ListServices(titled.liveServices, titled.liveServicesListed)),
+          "Default||; Mine|192.0.2.1|0.0.0.0|INSIGNIA.live|584B0064 00000000 80000007; Other|192.0.2.2|0.0.0.0|example.net");
+    Check("the default file's lines from before the titles are the built-in services",
+          Summarise(ListServices(shipped.liveServices, shipped.liveServicesListed)), defaults);
     dash::settings::DashSettings gaps = Parse("live_service7 = \"Seven\",192.0.2.7\nLIVE_SERVICE2 = Two, 192.0.2.2, 192.0.2.3\n"
                                               "live_service16 = Sixteen,192.0.2.16\n");
     Check("in their numbers' order, gaps allowed, after Default", Summarise(ListServices(gaps.liveServices, gaps.liveServicesListed)),

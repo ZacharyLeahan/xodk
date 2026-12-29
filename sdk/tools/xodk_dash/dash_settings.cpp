@@ -23,6 +23,8 @@ constexpr const char *DEFAULT_FILE =
     "; deploy_folder: the title folder XODK's deploy tool puts development builds in.\r\n"
     "; live_service1, live_service2, ...: the Xbox Live services the XBOX LIVE tab lists, each \"NAME\",PRIMARY_DNS,SECONDARY_DNS\r\n"
     "; and, where known, the domain of the service's profiles after them: \"NAME\",PRIMARY_DNS,SECONDARY_DNS,DOMAIN.\r\n"
+    "; A service that knows XODK Dash by another title ID has it after the domain, with its version and regions:\r\n"
+    "; \"NAME\",PRIMARY_DNS,SECONDARY_DNS,DOMAIN,TITLE_ID,VERSION,REGIONS.\r\n"
     "title_folder1 = E:\\XODK-DEV\r\n"
     "title_folder2 = C:\\\r\n"
     "title_folder3 = E:\\\r\n"

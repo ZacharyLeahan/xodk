@@ -267,6 +267,14 @@ extern "C" void xodk_live_sign_in_options_default(xodk_live_sign_in_options *opt
     options->statistics = defaults.statistics;
 }
 
+extern "C" void xodk_live_set_service_title(const xodk_live_service_title *title)
+{
+    if (title == nullptr)
+        SetServiceTitle(std::nullopt);
+    else
+        SetServiceTitle(ServiceTitle{title->id, title->version, title->regions});
+}
+
 extern "C" xodk_live_result xodk_live_start_sign_in(const xodk_live_sign_in_options *options)
 {
     SignInOptions converted;

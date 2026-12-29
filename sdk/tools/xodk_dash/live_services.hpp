@@ -4,17 +4,19 @@
 // The Xbox Live services the XBOX LIVE tab switches the console between. A sign-in finds its service through the
 // console's DNS servers (sdk/docs/live.md, "Which service"), so a service here is a label and the two DNS servers that
 // answer for it; the first row, Default, is the network's own DNS servers (DHCP's) and is always there. The others are
-// xodk_dash.ini's, listed as its title folders are (live_service1 = "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN, up to
-// live_service16; dash_settings.hpp); a file without any such line gets the built-in ones. The domain, which may be
+// xodk_dash.ini's, listed as its title folders are (live_service1 = "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN,TITLE_ID,
+// VERSION,REGIONS, up to live_service16; dash_settings.hpp); a file without any such line gets the built-in ones. The domain, which may be
 // left out, is the one the service writes into the profiles it makes: it tells which profiles are a service's. The addresses are kept as
 // text ("192.0.2.10"), so the table, the matching of the console's DNS settings to a row and the rule that one row is
 // on are tested on the PC (tests/xodk_dash_host).
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+#include <xodk/live/live.hpp>
 
 namespace dash::live_services {
 
@@ -26,6 +28,7 @@ struct Service {
     std::string primaryDns;    // four numbers; empty for the network's own servers (the Default row)
     std::string secondaryDns;  // four numbers, "0.0.0.0" for a service with one server
     std::string domain;        // the domain of the service's profiles, as written; empty when it is not known
+    std::optional<xodk::live::ServiceTitle> title = std::nullopt;  // what the service is told the dash is; none: XODK Dash's own
 
     bool operator==(const Service &other) const = default;
 };
@@ -43,15 +46,18 @@ struct DnsSetting {
 [[nodiscard]] bool IsAutomatic(const Service &service);
 
 // The tab's rows: Default, then fromSettings (xodk_dash.ini's) when the file lists services (listed), else the
-// built-in ones.
+// built-in ones. A service of the file without a title gets the one of the built-in service with its domain, if that has
+// one: a file from before the titles goes on working.
 [[nodiscard]] std::vector<Service> ListServices(const std::vector<Service> &fromSettings, bool listed);
 
-// A service from the value of a live_service line: "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN. The name is the quoted
+// A service from the value of a live_service line: "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN,TITLE_ID,VERSION,REGIONS. The name is the quoted
 // text as it is written, or without quotes the text before the first comma; spaces around the commas are ignored; the
 // addresses are four numbers each, the first not 0.0.0.0, and the second may be left out (also as an empty field
 // before a domain). The domain may be left out; one that is given is a host name: letters, digits, dots and dashes,
-// at least one letter, at most MOST_DOMAIN_CHARACTERS. Empty when value is a service, else why not (a bad domain makes
-// the whole line no service, as a bad address does); *service is written only then.
+// at least one letter, at most MOST_DOMAIN_CHARACTERS. The title may be left out too: its ID is two letters and a number
+// (XO-100) or eight hex digits, its version (0 when left out) and its regions (every one) are numbers of 32 bits,
+// decimal or with 0x. Empty when value is a service, else why not (any bad field makes the whole line no service);
+// *service is written only then.
 [[nodiscard]] std::string ParseService(std::string_view value, Service *service);
 
 // Whether service can be chosen on a console whose address is fixed (fixedAddress) or DHCP's: every service can, and

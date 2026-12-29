@@ -41,6 +41,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include "online/gateway/gateway.h"
 #include "online/kerberos/kerberos.h"
@@ -261,6 +262,13 @@ inline constexpr uint32_t USER_FLAG_GUEST_MASK = 0x00000003;
 // What a guest's flags are given: no voice and no purchases.
 inline constexpr uint32_t USER_FLAGS_OF_GUEST = 0x00030000;
 
+// What the requests of a sign-in say about the title.
+struct TitleNumbers {
+    uint32_t titleId = 0;
+    uint32_t titleVersion = 0;
+    uint32_t gameRegion = 0;
+};
+
 struct Request {
     // The users by controller port, as stored accounts with their keys in the clear; a userId of 0 is an empty port. A
     // guest is a copy of its sponsor's account with a guest number in userFlags, and the sponsor is in the list too.
@@ -279,6 +287,10 @@ struct Request {
     // machine accounts kept by service are tried and a new one asked for as in any sign-in, and the store and the
     // kept copies are left as a sign-in leaves them.
     bool machineAccountOnly = false;
+
+    // The title the service is told, in place of the running title's own numbers. The servers' names follow the
+    // running title's environment tag either way.
+    std::optional<TitleNumbers> title;
 };
 
 enum class ServiceState : uint8_t {

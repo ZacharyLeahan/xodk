@@ -861,6 +861,15 @@ void LoadConsoleAccount(screen::View &view)
     view.configStatus = live_profiles::JudgeConfig(active >= 0, view.consoleAccount.domain, activeDomain);
 }
 
+// Has Live tell the active service the title its xodk_dash.ini line names, else that the dash is XODK Dash: called
+// before each request to the service, as IP ADDRESS can change the active one too.
+void UseServiceTitle(const screen::View &view)
+{
+    const std::vector<live_services::Service> services = screen::ListLiveServices();
+    int active = screen::FindActiveLiveService(view.address);
+    xodk::live::SetServiceTitle(active >= 0 ? services[static_cast<size_t>(active)].title : std::nullopt);
+}
+
 // Makes the console's stored machine account the active service's, from the copies Live keeps, as a service is
 // enabled and as the dash starts: the title started next presents whatever the console stores. Default and a service
 // listed without a domain have none to go by, so the account is left alone, and so it is when no copy is kept for
@@ -965,6 +974,7 @@ void StartConsoleAccountStep(screen::View &view, console_registration::Step step
 {
     accountSetup.step = step;
     view.accountBusyText = std::string(ui::Translate(live_profiles::SETTING_UP_TEXT));
+    UseServiceTitle(view);
     xodk::live::Result started = xodk::live::StartConsoleAccountRequest();
     if (started != xodk::live::Result::SUCCESS) {
         const xodk::live::Diagnostics diagnostics = xodk::live::GetDiagnostics();
@@ -1463,6 +1473,7 @@ RequestEnd SendRequest(screen::View &view, const live_services::Service &service
 {
     using profile_creation::Request;
     const char *title = profile_creation::GetWaitTitle(request);
+    UseServiceTitle(view);
     if (request == Request::CREATION) {
         xodk::live::NewProfile profile;
         profile.gamertag = gamertag;
@@ -1887,6 +1898,7 @@ void StartFriendsSignIn(screen::ProfileDialog &dialog)
 void OpenFriendsPane(screen::View &view, const std::vector<live_services::Service> &services, const live_profiles::Profile &profile)
 {
     screen::ProfileDialog &dialog = view.profileDialog;
+    UseServiceTitle(view);
     int active = screen::FindActiveLiveService(view.address);
     const live_friends::Availability availability =
         live_friends::GetAvailability(services, view.liveSelected, active, profile.verified, screen::GetLiveAvailability());

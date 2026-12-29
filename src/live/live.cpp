@@ -38,6 +38,7 @@ SignIn *signIn = nullptr;
 // What the title is told about the sign-in.
 SignInState signInState = SignInState::SIGNED_OUT;
 Result signInResult = Result::SUCCESS;
+std::optional<logon::TitleNumbers> serviceTitle;  // SetServiceTitle's
 
 // True once the users were named to the presence service in the sign-in under way.
 bool isAliveStarted = false;
@@ -963,6 +964,18 @@ Result ClearKeptMachineAccounts()
 
 // --- Signing in
 
+void SetServiceTitle(const std::optional<ServiceTitle> &title)
+{
+    serviceTitle.reset();
+    if (title.has_value())
+        serviceTitle = logon::TitleNumbers{title->id, title->version, title->regions};
+}
+
+const std::optional<logon::TitleNumbers> &GetServiceTitle()
+{
+    return serviceTitle;
+}
+
 Result StartSignIn(const SignInOptions &options)
 {
     static_assert(PORT_COUNT == logon::PORT_COUNT);
@@ -985,6 +998,7 @@ Result StartSignIn(const SignInOptions &options)
     if (options.statistics)
         serviceIds[serviceCount++] = logon::SERVICE_STATISTICS;
     request.serviceIds = std::span(serviceIds).first(serviceCount);
+    request.title = serviceTitle;
     // The lists the hard disk holds for the users, whose versions the presence client names to the service.
     std::array<UserId, PORT_COUNT> listUsers{};
     for (size_t port = 0; port < listUsers.size(); port++)

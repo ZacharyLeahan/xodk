@@ -249,9 +249,11 @@ title_folder2 = F:\Games               ; listed on TITLES in their numbers' orde
 deploy_folder = title_folder1          ; the one deploy tools put development builds in (a title folder's name or path)
 ftp_passive_ports = 12200-12231        ; the FTP server's passive data ports (default: any free one)
 ftp_passive_address = 127.0.0.1        ; the address its PASV replies name (default: the console's own)
-live_service1 = "XB LIVE",152.42.145.249,1.1.1.1,xb.live            ; the Xbox Live services XBOX LIVE lists after Default,
-live_service2 = "Insignia",46.101.64.175,1.1.1.1,insignia.live      ; in their numbers' order (up to live_service16):
-live_service3 = "XODK Live",3.150.193.238,1.1.1.1,team-assembly.com ; "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN
+; the Xbox Live services XBOX LIVE lists after Default, in their numbers' order (up to live_service16):
+; "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN,TITLE_ID,VERSION,REGIONS
+live_service1 = "XB LIVE",152.42.145.249,1.1.1.1,xb.live
+live_service2 = "Insignia",46.101.64.175,1.1.1.1,insignia.live
+live_service3 = "XODK Live",3.150.193.238,1.1.1.1,team-assembly.com
 ```
 
 To add a service, add a line with the next number: `live_service4 = "My Service",192.0.2.10,192.0.2.11`. The name is
@@ -259,9 +261,14 @@ the quoted text as written (the quotes may be left out when it holds no comma), 
 and the second DNS server may be left out. The optional fourth field is the domain the service writes into its
 profiles (compared without regard to case), which tells the profiles panel whose a profile is. Numbers may have gaps,
 and two services may have one name. A line that is not a service (no address, an address that is not four numbers, a
-domain that is not a host name) is ignored and named on the ACTIVITY LOG. A file without any `live_service` line (one
+domain that is not a host name, a title ID that is not one) is ignored and named on the ACTIVITY LOG. A file without any `live_service` line (one
 written before them) lists the three above. Default, the network's own DNS servers, is always the first row and is not
 in the file.
+
+The last three fields are the title ID, version and regions the dash gives the service, for a service that knows it by
+another ID: `live_service4 = "My Service",192.0.2.10,192.0.2.11,example.net,XO-100,3,0x80000007`. The ID is two letters
+and a number or eight hex digits. Without them the service is given the dash's own ID (XK-100), and Insignia the one
+built into the dash for it.
 
 An XBE directly in a title folder is a title too, listed after the folder's titles' folders: `title_folder3 = C:\` lists
 the XBEs in C:'s top folder. Such a title has no folder of its own: its size is the file's, and the dash's screen never

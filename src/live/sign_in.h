@@ -63,6 +63,9 @@ struct SignIn {
 // The sign-in; null before the first StartSignIn and after Shutdown.
 [[nodiscard]] SignIn *GetSignIn();
 
+// The title SetServiceTitle set for the requests to the service; none for the running title.
+[[nodiscard]] const std::optional<online::logon::TitleNumbers> &GetServiceTitle();
+
 // True while the title is signed in.
 [[nodiscard]] bool IsSignedIn();
 

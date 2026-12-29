@@ -44,7 +44,8 @@ own gateway from there on.
 - To use a service, set the console's DNS server to that service's in the dashboard's network settings. XODK Dash's
   XBOX LIVE tab does it for the services its `xodk_dash.ini` lists (`tools/xodk_dash/README.md`).
 - The service is told the title's ID and version, from the XBE's certificate: `XODK_TITLE_ID` and
-  `XODK_TITLE_VERSION` in the Makefile. Which IDs and versions a service takes is the service's matter.
+  `XODK_TITLE_VERSION` in the Makefile. Which IDs and versions a service takes is the service's matter. A dashboard
+  whose services know it by different IDs sets another title with `SetServiceTitle` before a sign-in or a request.
 - The ID is a 32-bit number. Written as two letters and a number, the letters become its upper two bytes as they are
   typed and the number its lower two: `XO-001` is 0x584F0001, and `xo-001` another title. Write the letters as
   capitals.

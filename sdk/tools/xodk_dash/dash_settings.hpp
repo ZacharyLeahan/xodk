@@ -11,8 +11,9 @@
 //     ftp_passive_ports = 12200-12231        the FTP server's passive data ports (default: any free one)
 //     ftp_passive_address = 127.0.0.1        the address its PASV replies name (default: the console's own)
 //     live_service1 = "My Service",192.0.2.10,192.0.2.11,example.net    an Xbox Live service of the XBOX LIVE tab:
-//                                            its name, its DNS servers (the second may be left out) and the domain of
-//                                            its profiles (may be left out), listed in their numbers' order (up to
+//                                            its name, its DNS servers (the second may be left out), the domain of its
+//                                            profiles and the title ID, version and regions it is told (may be left
+//                                            out), listed in their numbers' order (up to
 //                                            live_service16; live_services.hpp)
 //
 // The two FTP settings are for a console behind NAT, as xemu's: `xodk xemu setup` writes them, and xemu forwards those

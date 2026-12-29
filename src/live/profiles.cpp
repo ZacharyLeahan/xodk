@@ -257,6 +257,7 @@ Result BeginRequest(Kind kind)
     logon::Request signInRequest;
     const std::array<uint32_t, 1> serviceIds = {logon::SERVICE_ACCOUNTS};
     signInRequest.serviceIds = serviceIds;
+    signInRequest.title = GetServiceTitle();
     // The console's account alone is proved by the machine's own exchange, asked for anew: a kept ticket proves
     // nothing about the service the console's DNS servers lead to now.
     if (kind == Kind::CONSOLE_ACCOUNT) {

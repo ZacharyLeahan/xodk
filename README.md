@@ -22,7 +22,7 @@
 </tr>
 <tr>
 <td valign="top"><sub>Develop, debug and profile original Xbox titles on Windows, macOS or Linux, and target xemu or console hardware, with remote deployment, debugging and profiling, and automated xemu set-up.</sub></td>
-<td valign="top"><sub>Xbox Live for homebrew titles: sign-in, matchmaking, friends, invitations and leaderboards (<a href="sdk/docs/live.md">guide</a>), with a dedicated development server, <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a>, free for developers to test on. XODK Dash switches a console between it, Insignia and <a href="https://xb.live">XB LIVE</a>.</sub></td>
+<td valign="top"><sub>Xbox Live for homebrew titles: sign-in, matchmaking, friends, invitations and leaderboards (<a href="sdk/docs/live.md">guide</a>), with a dedicated development server, <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a>, free for developers to test on. XODK Dash switches a console between it, Insignia and <a href="https://xb.live">XB LIVE</a>, and manages friends on all three.</sub></td>
 </tr>
 </table>
 

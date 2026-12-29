@@ -109,7 +109,7 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
         a pass code is asked for it first (ENTER PASS CODE: four presses of the D-pad, X, Y and the triggers). A row
         has the gamertag, a status and its actions: a friend is OFFLINE, ONLINE or PLAYING NAME with REMOVE (asked
         first), a request that came in is REQUEST RECEIVED with ACCEPT and DECLINE, a request that went out REQUEST
-        SENT with CANCEL.
+        SENT with CANCEL. Works with XB LIVE, Insignia and XODK Live.
         ADD FRIEND under the list asks for a gamertag and sends the request; a refusal is told in words (UNKNOWN
         GAMERTAG, FRIENDS LIST FULL, ALREADY IN FRIENDS LIST, SERVICE NOT REACHABLE). For a profile of another
         service the pane says ENABLE NAME TO MANAGE FRIENDS; a sign-in that fails says why (SIGN-IN FAILED and the

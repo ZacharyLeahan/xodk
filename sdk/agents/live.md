@@ -14,8 +14,8 @@ network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What wor
 
 1. **Set `XODK_TITLE_ID` and `XODK_TITLE_VERSION` in the Makefile.** The service is told both at every sign-in, and
    two consoles meet only when both run the same ID and version. Which IDs a service takes is the service's matter.
-2. **Write the ID as two capital letters and a number (`AB-001`), or eight hex digits.** The letters become the upper
-   two bytes of the 32-bit ID as they are typed, so `ab-001` is another title to the service than `AB-001`.
+2. **Write the ID as two capital letters and a number (`XO-4127`), or eight hex digits.** The letters become the upper
+   two bytes of the 32-bit ID as they are typed, so `xo-4127` is another title to the service than `XO-4127`.
 3. **The version is a 32-bit number, 0 when unset.** Raise it when the title's sessions or leaderboards change
    meaning; it is also part of what a cached sign-in ticket is filed under ([Which service](#which-service-and-test-builds)).
 4. **Start from the closest sample:** `samples/live/live_sign_in` (sign-in, state, events), `samples/live/live_session`
@@ -24,7 +24,7 @@ network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What wor
    choice of the profile ([Signing in](#signing-in)).
 
 ```make
-XODK_TITLE_ID := AB-001
+XODK_TITLE_ID := XO-4127
 XODK_TITLE_VERSION := 3
 ```
 

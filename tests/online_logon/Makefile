@@ -1,5 +1,5 @@
 XODK_TITLE := Online logon test
-XODK_TITLE_ID := XO-975
+XODK_TITLE_ID := XK-975
 XODK_SOURCES := main.cpp
 # The online area's headers are private: the test names them from src, as the SDK's own code does.
 XODK_CXXFLAGS_EXTRA := -I$(CURDIR)/../../src

@@ -1,5 +1,5 @@
 XODK_TITLE := Network test
-XODK_TITLE_ID := XO-950
+XODK_TITLE_ID := XK-950
 XODK_SOURCES := main.cpp posix_checks.cpp winsock_checks.cpp tls_checks.cpp rsa_checks.cpp cryptography_benchmark.cpp
 XODK_CA_BUNDLE := yes
 # The test authority and the RSA server's certificate and key (the console's own TLS server uses them), as D:\certificates\... Throwaway keys, never committed:

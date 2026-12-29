@@ -1,5 +1,5 @@
 XODK_TITLE := Neon Alley
-XODK_TITLE_ID := XO-060
+XODK_TITLE_ID := XK-060
 XODK_SOURCES := main.cpp scene.cpp procedural_textures.cpp texture_cache.cpp shaders.cpp renderer.cpp light_shafts.cpp atmosphere.cpp \
     finale_sign.cpp sound.cpp signs.cpp hud.cpp options.cpp passes.cpp loading.cpp splash.cpp
 # The font is built into the XBE with #embed (C23, which clang takes in C++ as an extension); the music goes on the disc.

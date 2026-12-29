@@ -15,8 +15,9 @@
 # build/. The SDK is used as it ships: its libraries are prebuilt
 # (lib/), its headers complete (include/), and nothing of it is built here. Optional settings, before the include:
 #
-#     XODK_TITLE_ID := XO-001                 the title ID (two letters and a number, or eight hex digits), which names the
-#                                             title's saves folder E:\UDATA\<ID> (<xodk/console/saves.hpp>); FFFF0002 if unset
+#     XODK_TITLE_ID := XO-001                 the title ID: XO- and a number of the title's own (or two other letters, or
+#                                             eight hex digits), which names its saves folder E:\UDATA\<ID>
+#                                             (<xodk/console/saves.hpp>); XO-000, shared by every such title, if unset
 #     XODK_TITLE_VERSION := 3                 the title's version in its certificate, a 32-bit number (decimal, or
 #                                             hexadecimal as 0x00010002), which an online service is told with the title
 #                                             ID when the title signs in (<xodk/live/live.hpp>); 0 if unset
@@ -263,7 +264,8 @@ xodk_missing_file:
 # files it carries), kept in a file rewritten only when one of them changes, so that changing XODK_TITLE_ID alone builds
 # the XBE again.
 XBE_SETTINGS := $(BUILD)/xbe_settings
-$(shell mkdir -p '$(BUILD)' && printf '%s\n' $(XODK_TITLE_WORD) '$(XODK_TITLE_ID)' '$(XODK_MEMORY_128MB)' '$(TITLE_IMAGE_PICTURE)' \
+TITLE_ID := $(or $(strip $(XODK_TITLE_ID)),XO-000)
+$(shell mkdir -p '$(BUILD)' && printf '%s\n' $(XODK_TITLE_WORD) '$(TITLE_ID)' '$(XODK_MEMORY_128MB)' '$(TITLE_IMAGE_PICTURE)' \
     '$(SAVE_IMAGE_PICTURE)' '$(XBE_FILE_PAIRS)' '$(XODK_TITLE_VERSION)' > '$(XBE_SETTINGS).new' \
     && { cmp -s '$(XBE_SETTINGS).new' '$(XBE_SETTINGS)' && rm -f '$(XBE_SETTINGS).new' || mv -f '$(XBE_SETTINGS).new' '$(XBE_SETTINGS)'; })
 
@@ -287,16 +289,16 @@ $(eval $(call XODK_IMAGE_RULE,$(SAVE_IMAGE),$(SAVE_IMAGE_PICTURE),64,$(if $(XODK
 endif
 
 # The XBE carries no debug information: it is built from a copy of the image without it. A title without its own ID
-# shares the saves folder of every other such title (E:\UDATA\FFFF0002), so the build warns. The pictures go in as
+# shares the saves folder of every other such title (XO-000, E:\UDATA\584F0000), so the build warns. The pictures go in as
 # sections of their own that the kernel never loads: they cost a running title no memory.
 $(XBOX_DIR)/default.xbe: $(BUILD)/main.exe $(CXBE) $(XBE_SETTINGS) $(XODK_SDK_IDENTITY) $(TITLE_IMAGE) $(SAVE_IMAGE) \
     $(if $(XBE_FILES_MISSING),xodk_missing_file,$(XBE_FILES))
 	@mkdir -p $(@D)
 	@echo "[ XBE  ] default.xbe"
-	$(if $(XODK_TITLE_ID),,@echo "warning: XODK_TITLE_ID is not set, so" $(XODK_TITLE_WORD) "shares the saves folder FFFF0002 with every title without one;" \
-	    "set XODK_TITLE_ID := XX-NNN (two letters and a number) or eight hex digits before including xodk.mk" >&2)
+	$(if $(XODK_TITLE_ID),,@echo "warning: XODK_TITLE_ID is not set, so" $(XODK_TITLE_WORD) "has the ID XO-000 and shares its saves with every title without one;" \
+	    "set XODK_TITLE_ID := XO-NNN, with a number of its own, before including xodk.mk" >&2)
 	$(QUIET)$(OBJCOPY) --strip-debug $< $(BUILD)/main_stripped.exe
-	$(QUIET)$(CXBE) -OUT:$@ -TITLE:$(XODK_TITLE_WORD) $(if $(XODK_TITLE_ID),-TITLEID:'$(XODK_TITLE_ID)') \
+	$(QUIET)$(CXBE) -OUT:$@ -TITLE:$(XODK_TITLE_WORD) -TITLEID:'$(TITLE_ID)' \
 	    $(if $(XODK_TITLE_VERSION),-TITLEVERSION:'$(XODK_TITLE_VERSION)') \
 	    $(if $(filter yes,$(XODK_MEMORY_128MB)),-LIMIT64MB:no) $(if $(TITLE_IMAGE),-TITLEIMAGE:'$(TITLE_IMAGE)') \
 	    $(if $(SAVE_IMAGE),-SAVEIMAGE:'$(SAVE_IMAGE)') $(foreach pair,$(XBE_FILE_PAIRS),-INSERTFILE:'$(pair)') \

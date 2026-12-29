@@ -12,7 +12,7 @@ REPEAT ?= 1
 # MODE_SET_DELAY, in microseconds, fixes how far into the mode set the mode-set round's leaver reboots; without it the
 # delay differs from run to run (0.2 to 40 ms).
 XODK_TITLE := Inherited hardware test
-XODK_TITLE_ID := XO-982
+XODK_TITLE_ID := XK-982
 XODK_SOURCES := main.cpp
 XODK_CXXFLAGS_EXTRA += -DEARLY_RESET_MODE=$(if $(filter no,$(EARLY_RESET)),0,$(if $(filter both,$(EARLY_RESET)),2,1)) -DROUND_COUNT=$(ROUNDS)
 XODK_CXXFLAGS_EXTRA += -DFIRST_ROUND_NUMBER=$(FIRST_ROUND) -DREPEAT_COUNT=$(REPEAT)

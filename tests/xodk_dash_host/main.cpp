@@ -2793,7 +2793,7 @@ std::string DescribeLayoutFit(float screenWidth)
 // A row's status as the screen makes it for a friend in a title, with the name the dash chose for the title.
 std::string DescribePlaying(uint32_t titleId, std::string_view scanned, std::string_view saved)
 {
-    constexpr uint32_t OWN_TITLE_ID = 0x584F0064;
+    constexpr uint32_t OWN_TITLE_ID = 0x584B0064;
     std::string status;
     dash::live_friends::FillPattern(dash::live_friends::PLAYING_PATTERN,
                                       dash::live_friends::ChooseTitleName(titleId, scanned, saved, OWN_TITLE_ID), status);
@@ -2809,8 +2809,8 @@ void CheckFriendTitles()
     Check("a title that left saved data", DescribePlaying(0x4D530004, "", "Kart Racer"), "PLAYING Kart Racer");
     Check("a title this console cannot name: its ID", DescribePlaying(0x4D530004, "", ""), "PLAYING 4D530004");
     Check("an ID with leading zeros keeps eight digits", DescribePlaying(0x00000ABC, "", ""), "PLAYING 00000ABC");
-    Check("the dash's own ID", DescribePlaying(0x584F0064, "", ""), "PLAYING XODK DASH");
-    Check("the dash found in a title folder has its certificate's name", DescribePlaying(0x584F0064, "XODK Dash", ""), "PLAYING XODK Dash");
+    Check("the dash's own ID", DescribePlaying(0x584B0064, "", ""), "PLAYING XODK DASH");
+    Check("the dash found in a title folder has its certificate's name", DescribePlaying(0x584B0064, "XODK Dash", ""), "PLAYING XODK Dash");
     std::string status = "a text that was here before";
     FillPattern("JOUE A %s MAINTENANT", "KART", status);
     Check("a translated pattern keeps its words around the name", status, "JOUE A KART MAINTENANT");

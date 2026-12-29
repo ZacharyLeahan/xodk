@@ -31,7 +31,7 @@ int main(int argc, char *argv[])
     char szSaveImage[OPTION_LEN + 1] = "";
     char szInsertFile[OPTION_LEN + 1] = "";
     std::vector<std::string> insertFiles;
-    uint32 titleId = 0xFFFF0002;
+    uint32 titleId = 0x584F0000;  // XO-000
     uint32 titleVersion = 0;
     bool bRetail;
     bool bLimit64MB;
@@ -75,7 +75,7 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
-    // a title ID is two letters and a number ("XO-001": 'O' 'X' in the high half, 1 in the low half) or eight hex digits
+    // a title ID is two letters and a number ("XO-001": 'X' 'O' in the high half, 1 in the low half) or eight hex digits
     if(szTitleId[0] != '\0')
     {
         char letters[2];

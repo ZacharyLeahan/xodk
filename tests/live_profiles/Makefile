@@ -7,7 +7,7 @@
 # What it creates and recovers is read from live_profiles.ini beside the XBE, which is not in the repository: copy
 # live_profiles.ini.example to live_profiles.ini and fill it in before building.
 XODK_TITLE := Live profiles test
-XODK_TITLE_ID := XO-987
+XODK_TITLE_ID := XK-961
 XODK_TITLE_VERSION := 3
 XODK_SOURCES := main.cpp
 # The file with a service's public key that live_profiles.ini names goes along too: neither is in the repository.

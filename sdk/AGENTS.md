@@ -134,7 +134,7 @@ Before calling a title done, check:
 
 ```make
 XODK_TITLE := My Title                         # the name the dashboard shows
-XODK_TITLE_ID := AB-001                        # two letters and a number, or eight hex digits (saves folder)
+XODK_TITLE_ID := XO-4127                       # XO- and a number of the title's own: see below
 XODK_TITLE_VERSION := 1                        # the version an online service is told at sign-in (optional)
 XODK_TITLE_IMAGE := assets/icon.png            # the icon dashboards show, any size (unset: XODK's mark; none: no picture)
 XODK_SOURCES := src/main.cpp src/world/world.cpp  # every source, relative to the Makefile
@@ -148,6 +148,11 @@ Lay the folder out as style guide section 3.1 shows: `src/` by functional area w
 `XODK_SAVE_IMAGE`, `XODK_XBE_FILES`, `XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
 `XODK_CFLAGS_EXTRA`, `XODK_LIBRARIES_EXTRA`, `XODK_TEXTURE_OPTIONS`, `XODK_DEBUG`. Start a title by copying
 `hello_world/` or the closest sample; keep its `CLAUDE.md`/`AGENTS.md` import.
+
+**Give every title its own ID.** `XODK_TITLE_ID` is `XO-` and a number from 1 to 65535: pick one at random above 1000
+for a new title, and tell the person which. Replace the ID that comes with `hello_world/` or a sample: titles with one ID
+share their saves and are one title to an online service. `XK-` is for XODK's and OXOS's own titles. Never change the ID
+of a title people already play: its saves stay under the old one.
 
 **Settle the icon at the start.** When you set up or build a title whose Makefile sets no `XODK_TITLE_IMAGE`, ask the
 person once, before the first build, whether they want their own icon in dashboards, and offer to put it in: they give

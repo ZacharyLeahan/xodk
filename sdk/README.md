@@ -35,7 +35,7 @@ my_title/
 
 ```make
 XODK_TITLE := My Title
-XODK_TITLE_ID := AB-001
+XODK_TITLE_ID := XO-001
 XODK_SOURCES := main.cpp
 include /path/to/xodk/xodk.mk
 ```
@@ -67,7 +67,8 @@ int main()
 - Assets: copy or symlink them into `build/xbox/`, or list them in `XODK_DISC_FILES`. A title that must be one file
   lists them in `XODK_XBE_FILES` and reads them from its own XBE ([system](docs/system.md#files-inside-the-xbe)).
 - Textures: list pictures in `XODK_TEXTURES` and the build compresses them into DDS files ([OpenGL](docs/opengl.md#dds-files)).
-- `XODK_TITLE_ID` is the title's own ID, used for its saves ([system](docs/system.md)).
+- `XODK_TITLE_ID` is the title's own ID, for its saves and online services: `XO-` and a number you choose, another one
+  for each title ([system](docs/system.md#saves)).
 - Icon: `XODK_TITLE_IMAGE := assets/icon.png` is the title's icon in dashboards (PNG, JPEG, BMP or TGA; any size,
   best square and 256 x 256 or larger), and `XODK_SAVE_IMAGE` the picture beside its saved data. A title that names
   none carries XODK's mark; `none` leaves the picture out. What the picture should be, and where it ends up:
@@ -163,7 +164,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
   `XODK_DEBUG_KERNEL := yes` allows the debug kernel's, for a debug kit.
 - **C++23 and C17 for the Pentium III:** `xodk.mk` sets every target and ABI flag; add yours with `XODK_CXXFLAGS_EXTRA`.
 - **D: is the title's own folder or disc**, whatever started it ([system](docs/system.md)).
-- **Its own title ID:** titles without `XODK_TITLE_ID` share FFFF0002 and the build warns.
+- **Its own title ID:** titles without `XODK_TITLE_ID` share XO-000 and the build warns.
 - **One copy of each bundled library:** a second zlib, libpng, libjpeg or FreeType is a duplicate symbol at link time
   ([porting](docs/porting.md)).
 

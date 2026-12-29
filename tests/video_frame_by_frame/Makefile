@@ -1,5 +1,5 @@
 XODK_TITLE := Video frame by frame test
-XODK_TITLE_ID := XO-958
+XODK_TITLE_ID := XK-958
 XODK_SOURCES := main.cpp
 include ../console_test.mk
 

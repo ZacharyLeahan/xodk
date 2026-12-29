@@ -112,9 +112,11 @@ E:\UDATA\<title ID>\           eight hexadecimal digits: XODK_TITLE_ID in the Ma
 (`E:\UDATA`, else `E:\TDATA`), and `title::ReadXbeTitle(path, &title)` an XBE's title ID and name: how a dashboard
 names the title a friend is in (`live::Friend::titleId`).
 
-- `XODK_TITLE_ID := XO-001`: two letters and a number, or eight hexadecimal digits.
-- Titles without one share FFFF0002; the build warns.
-- The samples use XO-001 to XO-099, XODK's tests XO-901 and up: pick other IDs.
+- `XODK_TITLE_ID := XO-001`: `XO-` and a number from 1 to 65535. Give each title its own: two titles with one ID share
+  their saves, and online services take them for one title.
+- `XK-` is for the titles that come with XODK and OXOS: don't use it.
+- Two other letters, or eight hexadecimal digits, work too, for a title that already has an ID.
+- Titles without one share XO-000; the build warns.
 - `xodk::console::saves::OpenSave("Profile", &folder)` makes or opens a save and gives its folder; `DeleteSave` deletes one.
 
 SDL does the same:

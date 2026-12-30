@@ -23,6 +23,7 @@ SOURCES := \
     $(XODK)/sdk/tools/xodk_dash/console_registration.cpp \
     $(XODK)/sdk/tools/xodk_dash/extension_settings.cpp \
     $(XODK)/sdk/tools/xodk_dash/debugger_line.cpp \
+    $(XODK)/sdk/tools/xodk_dash/extension_text.cpp \
     $(XODK)/sdk/tools/xodk_dash/dash_settings_text.cpp \
     $(XODK)/sdk/tools/xodk_dash/live_friends.cpp \
     $(XODK)/sdk/tools/xodk_dash/live_profiles.cpp \
@@ -34,6 +35,7 @@ SOURCES := \
     $(XODK)/sdk/tools/xodk_dash/title_tree.cpp \
     $(XODK)/tests/xodk_dash_host/main.cpp
 HEADERS := $(XODK)/sdk/tools/xodk_dash/extension_settings.hpp $(FILES)/ini/ini.hpp $(FILES)/safe_save/safe_save.hpp $(XODK)/sdk/tools/xodk_dash/debugger_line.hpp \
+    $(XODK)/sdk/tools/xodk_dash/extension_text.hpp $(XODK)/sdk/tools/xodk_dash/extensions.hpp \
     $(XODK)/sdk/tools/xodk_dash/dash_settings.hpp $(XODK)/sdk/tools/xodk_dash/live_services.hpp \
     $(XODK)/sdk/tools/xodk_dash/live_friends.hpp $(XODK)/sdk/tools/xodk_dash/live_profiles.hpp \
     $(XODK)/sdk/tools/xodk_dash/titles.hpp $(XODK)/sdk/tools/xodk_dash/title_tree.hpp $(XODK)/sdk/tools/xodk_dash/profile_creation.hpp $(XODK)/src/live/live.hpp \

@@ -24,6 +24,7 @@
 #include "console_status.hpp"
 #include "dash_settings.hpp"
 #include "debugger_line.hpp"
+#include "extension_text.hpp"
 #include "ftp_server.hpp"
 
 namespace dash::screen {
@@ -1550,36 +1551,6 @@ std::string DescribeExtension(const extensions::Extension &extension, bool repor
     return reported ? "ENABLED" : "ENABLED (THIS KERNEL TELLS NO MORE)";
 }
 
-// The extension's own bits in words: oxos_gdb's by name, another's as hex until it documents them.
-std::string DescribeOwnBits(const extensions::Extension &extension)
-{
-    uint32_t own = extension.state & extensions::OWN_BITS;
-    if (own == 0)
-        return "";
-    if (extension.name != extensions::DEBUGGER_NAME) {
-        char text[24];
-        std::snprintf(text, sizeof(text), "BITS %08lX", static_cast<unsigned long>(own));
-        return text;
-    }
-    std::string words;
-    auto add = [&words](const char *word) {
-        words += (words.empty() ? "" : ", ") + std::string(word);
-    };
-    if ((own & extensions::GDB_NETWORK) != 0)
-        add("NETWORK");
-    if ((own & extensions::GDB_SERIAL) != 0)
-        add("SERIAL");
-    if ((own & extensions::GDB_SERIAL_HOST) != 0)
-        add("PC ON SERIAL");
-    if ((own & extensions::GDB_WAIT_FOR_GDB) != 0)
-        add("WAITS FOR GDB");
-    if ((own & extensions::GDB_ATTACHED) != 0)
-        add((own & extensions::GDB_ON_SERIAL) != 0    ? "GDB ATTACHED OVER SERIAL"
-            : (own & extensions::GDB_ON_NETWORK) != 0 ? "GDB ATTACHED OVER LAN"
-                                                      : "GDB ATTACHED");
-    return words;
-}
-
 // A row of the list: the extension's name and its state under it, a unit closer than two separate lines, in the
 // middle of the row's height.
 float GetExtensionRowHeight()
@@ -1623,19 +1594,11 @@ const ExtensionRows &CurrentExtensionRows(const console_status::ConsoleStatus &c
     for (size_t index = 0; index < console.extensions.size(); index++) {
         const extensions::Extension &extension = console.extensions[index];
         ExtensionRows::Row &row = shown.rows[index];
-        row.detail = DescribeExtension(extension, console.extensionsReported, &row.lamp);
+        std::string stateText = DescribeExtension(extension, console.extensionsReported, &row.lamp);
+        row.detail = extension_text::DescribeStatus(stateText, extension);
         // The name is the row's main text: in capitals as the rest of the screen (lower case is small at this size).
         row.name = ui::UpperCase(extension.name);
         row.version = extension.version.empty() ? "" : "V" + ui::UpperCase(extension.version);
-        std::string bits = DescribeOwnBits(extension);
-        if (!bits.empty())
-            row.detail += "  " + bits;
-        if ((extension.state & extensions::LOADED) != 0 && extension.imageSize != 0) {
-            char where[40];
-            std::snprintf(where, sizeof(where), "  AT %08lX, %lu KB", static_cast<unsigned long>(extension.base),
-                          static_cast<unsigned long>((extension.imageSize + 1023) / 1024));
-            row.detail += where;
-        }
     }
     return shown;
 }

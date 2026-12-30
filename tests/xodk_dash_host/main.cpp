@@ -17,6 +17,7 @@
 #include "console_registration.hpp"
 #include "dash_settings.hpp"
 #include "debugger_line.hpp"
+#include "extension_text.hpp"
 #include "extensions.hpp"
 #include "extension_settings.hpp"
 #include "live_friends.hpp"
@@ -212,6 +213,27 @@ std::string Summarise(const dash::settings::DashSettings &settings)
     for (size_t index = 0; index < settings.titleFolders.size(); index++)
         text += (index == 0 ? "" : "|") + settings.titleFolders[index] + (index == settings.deployIndex ? "*" : "");
     return text;
+}
+
+void CheckExtensionStatus()
+{
+    using namespace dash::extensions;
+    using dash::extension_text::DescribeStatus;
+    constexpr uint32_t RUNS = INSTALLED | LISTED | ENABLED | LOADED;
+    Extension debugger{DEBUGGER_NAME, "oxos_gdb.xos", "", RUNS | GDB_NETWORK | GDB_SERIAL, 0, 0, 0xBFC05000, 128 * 1024, ""};
+    Check("extension status: both transports", DescribeStatus("LOADED", debugger), "LOADED (NETWORK + SERIAL), 128 KB");
+    debugger.state = RUNS | GDB_NETWORK;
+    Check("extension status: the network", DescribeStatus("LOADED", debugger), "LOADED (NETWORK), 128 KB");
+    debugger.state = RUNS | GDB_SERIAL | GDB_SERIAL_HOST | GDB_WAIT_FOR_GDB;
+    Check("extension status: serial, waiting", DescribeStatus("LOADED", debugger), "LOADED (SERIAL), PC ON SERIAL, WAITS FOR GDB, 128 KB");
+    debugger.state = RUNS | GDB_NETWORK | GDB_SERIAL | GDB_ATTACHED | GDB_ON_NETWORK;
+    Check("extension status: gdb attached", DescribeStatus("LOADED", debugger), "LOADED (NETWORK + SERIAL), GDB ATTACHED OVER LAN, 128 KB");
+    debugger.state = INSTALLED | LISTED;
+    Check("extension status: disabled", DescribeStatus("DISABLED", debugger), "DISABLED");
+    Extension other{"oxos_igs", "oxos_igs.xos", "", RUNS, 0, 0, 0xBFC00000, 20 * 1024 - 100, ""};
+    Check("extension status: no transports", DescribeStatus("LOADED", other), "LOADED, 20 KB");
+    other.state = RUNS | GDB_NETWORK;
+    Check("extension status: another's own bits", DescribeStatus("LOADED", other), "LOADED, BITS 00040000, 20 KB");
 }
 
 void CheckTitleFolders()
@@ -3034,6 +3056,7 @@ int main()
     CheckDebuggerAddress();
     CheckDebuggerLine();
     CheckDebuggerTransports();
+    CheckExtensionStatus();
     CheckFtpPassiveSettings();
     CheckLiveServiceLines();
     CheckLiveServiceChoice();

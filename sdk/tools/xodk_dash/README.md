@@ -200,8 +200,9 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     offers to start the dash again.
   - **EXTENSIONS:** OXOS's kernel extensions for this launch, one row each: a lamp (green loaded, amber oxos_gdb loaded
     with no gdb, red failed, dark not on), name, version, state (LOADED, DISABLED, NOT LISTED, FAILED: and why, NOT
-    INSTALLED), oxos_gdb's bits in words (NETWORK, SERIAL, WAITS FOR GDB, GDB ATTACHED OVER LAN or SERIAL) and another extension's in hex,
-    and a loaded one's address and size. Up and down scroll. On a kernel without the list it shows what
+    INSTALLED), oxos_gdb's transports in brackets and its other bits in words (PC ON SERIAL, WAITS FOR GDB, GDB ATTACHED
+    OVER LAN or SERIAL), another extension's in hex, and a loaded one's size: LOADED (NETWORK + SERIAL), 128 KB. Up and
+    down scroll. On a kernel without the list it shows what
     `C:\OXOS\oxos_extensions.ini` and the extensions folder say. An installed extension has ON and OFF radio buttons
     (left and right highlight one, A picks it). With changes pending, APPLY and RESET appear under the list: APPLY asks
     (RESTART XODK DASH?), then sets `enabled = yes` or `no` in each changed extension's section of `oxos_extensions.ini`

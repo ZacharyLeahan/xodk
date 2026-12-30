@@ -9,6 +9,7 @@
 #include "engines/opengl/emit/emitter.h"
 #include "engines/opengl/state/display_lists.h"
 #include <algorithm>
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -163,8 +164,11 @@ extern "C" void APIENTRY glFlush()
 
 extern "C" void APIENTRY glFinish()
 {
-    if (ContextForCommand() != nullptr)
-        gpu::WaitForIdle();
+    if (ContextForCommand() == nullptr)
+        return;
+    profile::BeginWait("glFinish");
+    gpu::WaitForIdle();
+    profile::EndWait("glFinish");
 }
 
 }  // namespace xodk::graphics::gl

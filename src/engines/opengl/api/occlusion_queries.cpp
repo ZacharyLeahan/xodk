@@ -11,6 +11,7 @@
 #include "engines/opengl/api/api.h"
 
 #include "engines/opengl/sync/sync.h"
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -512,7 +513,9 @@ extern "C" void APIENTRY glFinishFenceNV(GLuint name)
         RecordError(*context, GL_INVALID_OPERATION);
         return;
     }
+    profile::BeginWait("glFinishFenceNV");
     static_cast<void>(gpu::WaitForFence(fence->fence, FENCE_TIMEOUT_MILLISECONDS));
+    profile::EndWait("glFinishFenceNV");
 }
 
 extern "C" void APIENTRY glGetFenceivNV(GLuint name, GLenum parameter, GLint *value)

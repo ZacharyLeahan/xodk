@@ -3104,7 +3104,7 @@ PROFILE_FINDING_RULES = {
                                capture_more="bin/xodk profile capture --for draws"),
     "gpu_bound": _finding_rule("bottleneck", "medium", "docs/profiler.md#gpu-frame", "samples/perf_profiler/gpu_overdraw",
                                ["Capture a GPU frame (--for gpu) and inspect its passes and most expensive draws."],
-                               {"minSwapWaitShare": 0.25, "minGpuShare": 0.75}, confidence="inferred",
+                               {"minSwapWaitShare": 0.25, "minGpuShare": 0.75, "minWaitShare": 0.05, "minFinishWaitShare": 0.5}, confidence="inferred",
                                capture_more="bin/xodk profile capture --for gpu"),
     "push_buffer_waits": _finding_rule("bottleneck", "medium", "docs/profiler.md#draw-calls", "samples/perf_profiler/draw_calls",
                                        ["Reserve larger push buffer blocks or raise gpu::SetPushBufferSize."],
@@ -3276,7 +3276,7 @@ PROFILE_FINDING_MEANINGS = {
     'hitches': 'The longest frame is a spike well above the budget while most frames stay within it.',
     'headroom': 'The average frame is well under budget and no frame missed it.',
     'cpu_bound': 'Frames miss budget while the CPU is busy and the CPU waits little for the GPU.',
-    'gpu_bound': 'The GPU frame time or the swap wait is close to the frame time while frames miss budget.',
+    'gpu_bound': 'The GPU frame time or the swap wait is close to the frame time while frames miss budget, and the CPU waits for the GPU, or glFinish or glFinishFenceNV takes half the frame.',
     'push_buffer_waits': 'The CPU waits for room in the GPU push buffer during the frame.',
     'staging_waits': 'The CPU waits for room in the array staging ring during the frame.',
     'span_dominates': 'One named span takes a large share of the frame with its own work (self time).',
@@ -6307,19 +6307,38 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
             cpu_dominates = self_frame >= rule("span_dominates")["minSelfMsPerFrame"] and self_frame / average >= rule("span_dominates")["minShare"]
         push_wait_ms = wait_per_frame("push buffer room")[1] + wait_per_frame("staging room")[1]
         gpu_waits = push_wait_ms >= rule("push_buffer_waits")["minMsPerFrame"]
+        # The GPU's time runs from a frame's first command to its last, so it includes the GPU waiting for the CPU to send
+        # more. When the GPU is what is slow, the CPU waits for it somewhere: a CPU that hardly waits is itself the limit.
+        cpu_wait_ms = sum(entry["milliseconds"] for entry in waits.values()) / count if count else 0.0
+        gpu_starved = "swap" in waits and cpu_wait_ms < average * rule("gpu_bound")["minWaitShare"]
+        # A CPU that stands in glFinish or a fence's finish for most of the frame waits for the GPU, whichever span it is in.
+        finish_waits = {name: wait_per_frame(name)[1] for name in ("glFinish", "glFinishFenceNV")}
+        finish_wait_ms = sum(finish_waits.values())
+        gpu_finishes_late = average > 0 and finish_wait_ms >= average * rule("gpu_bound")["minFinishWaitShare"]
         if over_budget > 0 and average > budget * 1.02:
-            if gpu_waits or (not cpu_dominates and ((gpu_available and gpu_average >= average * rule("gpu_bound")["minGpuShare"])
-                                                   or swap_wait >= average * rule("gpu_bound")["minSwapWaitShare"])):
+            gpu_fills_frame = gpu_available and gpu_average >= average * rule("gpu_bound")["minGpuShare"]
+            swap_waits = swap_wait >= average * rule("gpu_bound")["minSwapWaitShare"]
+            if gpu_waits or gpu_finishes_late or (not cpu_dominates and not gpu_starved and (gpu_fills_frame or swap_waits)):
                 extra = {"captureMore": "bin/xodk profile capture --for gpu"} if not (report.get("capturedFrame") or {}).get("draws") else {}
-                add("gpu_bound", f"GPU-bound: {gpu_average:.1f} ms of GPU time a frame against {average:.1f} ms a frame"
-                    + (f", with {push_wait_ms:.1f} ms of GPU waits" if gpu_waits else ""),
-                    evidence=[{"metric": "gpu.averageMilliseconds", "value": round(gpu_average, 2),
-                               "threshold": round(average * rule("gpu_bound")["minGpuShare"], 2)}], **extra)
+                if gpu_finishes_late:
+                    longest_wait = max(finish_waits, key=finish_waits.get)
+                    add("gpu_bound", f"GPU-bound: the CPU waits {min(finish_wait_ms, average):.1f} ms of the {average:.1f} ms frame for the GPU to finish",
+                        evidence=[{"metric": f"waits.{longest_wait}.msPerFrame", "value": round(finish_waits[longest_wait], 2),
+                                   "threshold": round(average * rule("gpu_bound")["minFinishWaitShare"], 2)}], where=[longest_wait], **extra)
+                else:
+                    add("gpu_bound", f"GPU-bound: {gpu_average:.1f} ms of GPU time a frame against {average:.1f} ms a frame"
+                        + (f", with {push_wait_ms:.1f} ms of GPU waits" if gpu_waits else ""),
+                        evidence=[{"metric": "gpu.averageMilliseconds", "value": round(gpu_average, 2),
+                                   "threshold": round(average * rule("gpu_bound")["minGpuShare"], 2)}], **extra)
             else:
                 extra = {}
                 if report["draws"].get("count", 0) == 0 or cpu.get("samples", 0) == 0:
                     extra["captureMore"] = "bin/xodk profile capture --for draws"
-                add("cpu_bound", f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, with the CPU busy",
+                summary = f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, with the CPU busy"
+                if gpu_starved and gpu_fills_frame:
+                    summary = (f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, and the CPU waits {cpu_wait_ms:.2f} ms of it for the GPU; "
+                               f"the GPU's {gpu_average:.1f} ms a frame include its waits for commands")
+                add("cpu_bound", summary,
                     evidence=[{"metric": "waits.swap.msPerFrame", "value": round(swap_wait, 2),
                                "threshold": round(average * rule("cpu_bound")["maxSwapWaitShare"], 2)}], **extra)
         for wait_name, rule_id in (("push buffer room", "push_buffer_waits"), ("staging room", "staging_waits")):

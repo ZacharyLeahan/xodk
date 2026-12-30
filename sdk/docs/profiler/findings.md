@@ -33,7 +33,7 @@ carries the same text.
 | Finding | What it means | What to change | Read | Sample |
 |---|---|---|---|---|
 | `cpu_bound` | Frames miss budget while the CPU is busy and the CPU waits little for the GPU. | Use the CPU, spans and draw tables to find the line that fills the frame. | [How you use it](../profiler.md#how-you-use-it) | [cpu_hot_function](../../samples/perf_profiler/cpu_hot_function/README.md) |
-| `gpu_bound` | The GPU frame time or the swap wait is close to the frame time while frames miss budget. | Capture a GPU frame (--for gpu) and inspect its passes and most expensive draws. | [GPU frame](../profiler.md#gpu-frame) | [gpu_overdraw](../../samples/perf_profiler/gpu_overdraw/README.md) |
+| `gpu_bound` | The GPU frame time or the swap wait is close to the frame time while frames miss budget, and the CPU waits for the GPU, or glFinish or glFinishFenceNV takes half the frame. | Capture a GPU frame (--for gpu) and inspect its passes and most expensive draws. | [GPU frame](../profiler.md#gpu-frame) | [gpu_overdraw](../../samples/perf_profiler/gpu_overdraw/README.md) |
 | `push_buffer_waits` | The CPU waits for room in the GPU push buffer during the frame. | Reserve larger push buffer blocks or raise gpu::SetPushBufferSize. | [Draw calls](../profiler.md#draw-calls) | [draw_calls](../../samples/perf_profiler/draw_calls/README.md) |
 | `staging_waits` | The CPU waits for room in the array staging ring during the frame. | Put static arrays in vertex buffer objects, or enlarge the staging ring. | [Draw calls](../profiler.md#draw-calls) | [draw_calls](../../samples/perf_profiler/draw_calls/README.md) |
 

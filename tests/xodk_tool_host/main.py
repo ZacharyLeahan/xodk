@@ -1337,6 +1337,37 @@ check(xemu_report["verdict"]["status"] == "counts_only"
       and xemu_report["findings"][0]["id"] == "timings_from_xemu"
       and not any(f["id"] in ("over_budget", "hitches", "cpu_bound", "gpu_bound") for f in xemu_report["findings"]),
       f"profile findings: xemu reports counts and trust only ({[f['id'] for f in xemu_report['findings']]})")
+# The GPU's time fills the frame in both: the CPU that waits for it in the swap is held up by the GPU, and the one that
+# hardly waits is the limit itself.
+def bound_capture(swap_milliseconds):
+    events = []
+    for frame in range(8):
+        start = frame * 20
+        events += [[1, start * million, 7, 7, 3, 0, 0], [2, (start + swap_milliseconds) * million, 7, 8, 3, 0, 0],
+                   [3, (start + 20) * million, 7, 6, 0, frame + 1, 0], [4, (start + 20) * million, 7, 9, 0, 19.9 * million, frame + 1]]
+    return {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "outer", "inner", "swap"],
+            "events": [[number] + event[1:] for number, event in enumerate(events, 1)]}
+for waited, expected in ((5, "gpu"), (0.1, "cpu")):
+    bound_report = xodk.profile_report_data(bound_capture(waited), budget_ms=16.7)
+    check(bound_report["verdict"]["bottleneck"] == expected,
+          f"profile verdict: {waited} ms of swap wait in a 20 ms frame is {expected}-bound ({bound_report['verdict']['bottleneck']}, {bound_report['gpu']})")
+# A title that finishes the GPU each frame and records no GPU times: the wait alone decides, also inside a span that holds
+# the whole frame, and a short one leaves the CPU as the limit.
+def finish_capture(finish_milliseconds, wait_name):
+    events = []
+    for frame in range(8):
+        start = frame * 20
+        events += [[1, start * million, 7, 1, 1, 0, 0], [2, (start + 1) * million, 7, 7, 2, 0, 0],
+                   [3, (start + 1 + finish_milliseconds) * million, 7, 8, 2, 0, 0], [4, (start + 20) * million, 7, 2, 1, 0, 0],
+                   [5, (start + 20) * million, 7, 6, 0, frame + 1, 0]]
+    return {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "render", wait_name],
+            "events": [[number] + event[1:] for number, event in enumerate(events, 1)]}
+for waited, wait_name, expected in ((18, "glFinish", "gpu"), (18, "glFinishFenceNV", "gpu"), (2, "glFinish", "cpu")):
+    finish_report = xodk.profile_report_data(finish_capture(waited, wait_name), budget_ms=16.7)
+    finish_waits = finish_report["waits"].get(wait_name, {})
+    check(finish_report["verdict"]["bottleneck"] == expected and finish_waits.get("calls") == 8,
+          f"profile verdict: {waited} ms in {wait_name} of a 20 ms frame without GPU times is {expected}-bound "
+          f"({finish_report['verdict']['bottleneck']}, {finish_waits}, {[f['summary'] for f in finish_report['findings'][:1]]})")
 summary_report = xodk.profile_report_summary(budget_report)
 check(summary_report["reportVersion"] == 1 and summary_report["verdict"]["status"] == "over_budget"
       and "findings" in summary_report and len(summary_report["topSpans"]) <= 5 and len(summary_report["topFunctions"]) <= 5,

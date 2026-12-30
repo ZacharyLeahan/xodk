@@ -172,9 +172,9 @@ Capture with `--for draws`. Sample: [draw_calls](../samples/perf_profiler/draw_c
 
 ### GPU frame
 
-The GPU row shows when the GPU is busy. If it is busy for the whole frame while the CPU sits in `swap`, the title is
-GPU-bound. `--for gpu` then measures one frame draw by draw: GPU time and pixels written for each draw, and overdraw,
-the number of times the average pixel is written. Overdraw above 3 is worth fixing.
+The GPU row includes the time the GPU waits for commands. If the CPU sits in `swap`, the title is GPU-bound; if it
+hardly waits, it is CPU-bound, however full the row. `--for gpu` measures one frame draw by draw: GPU time, pixels and
+overdraw, the number of times the average pixel is written. Overdraw above 3 is worth fixing.
 
 The profiler paces that frame, so the verdict leaves it out and the frames row draws it hatched grey. A draw it
 slowed is given its typical time, with the measured one beside it.

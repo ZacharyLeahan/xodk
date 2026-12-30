@@ -79,7 +79,7 @@ or a slot being written when the capture read it. The main thread is the thread 
 | `mark` | 4 | mark name | the mark's value | 0 |
 | `count` | 5 | counter name | the counter's value | 0 |
 | `frame` | 6 | 0 | the frame number since recording started, from 1 | 0 |
-| `wait_begin` | 7 | wait name (`swap`, `push buffer room`, `staging room`) | 0 | 0 |
+| `wait_begin` | 7 | wait name (`swap`, `push buffer room`, `staging room`, `glFinish`, `glFinishFenceNV`) | 0 | 0 |
 | `wait_end` | 8 | wait name | 0 | 0 |
 | `gpu_frame` | 9 | frame statistics' name | GPU nanoseconds | the frame number, low 16 bits |
 | `gpu_pass` | 10 | pass name | GPU nanoseconds | the frame number, low 16 bits |

@@ -110,12 +110,12 @@ fires on xemu timings. Work through the loop in `optimize.md`.
 
 ### gpu_bound
 
-- **Means:** The GPU frame time or the swap wait is close to the frame time while frames miss budget.
+- **Means:** The GPU frame time or the swap wait is close to the frame time while frames miss budget, and the CPU waits for the GPU, or glFinish or glFinishFenceNV takes half the frame.
 - **Severity, confidence:** medium, inferred.
 - **Confirm:** Read `where` and `evidence` (metric, value, threshold) in the report; check `verdict.trust` first. If the data is missing, capture with `bin/xodk profile capture --for gpu`.
 - **Fixes, cheapest first:** Capture a GPU frame (--for gpu) and inspect its passes and most expensive draws.
 - **Metric that must move:** verdict.bottleneck, waits.swap and gpu.averageMilliseconds.
-- **Thresholds:** `minSwapWaitShare` 0.25, `minGpuShare` 0.75.
+- **Thresholds:** `minSwapWaitShare` 0.25, `minGpuShare` 0.75, `minWaitShare` 0.05, `minFinishWaitShare` 0.5.
 - **Learn and try:** [guide](../docs/profiler.md#gpu-frame), [sample](../samples/perf_profiler/gpu_overdraw/README.md).
 
 ### push_buffer_waits

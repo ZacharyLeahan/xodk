@@ -33,9 +33,10 @@ def check(condition, what):
     print(f"pad_xemu: {'PASS' if condition else 'FAIL'} {what}", flush=True)
 
 
+# Runs the tool: its exit code, its answer (standard output), and the answer with its warnings and errors.
 def tool(*arguments, seconds=60):
     result = subprocess.run([sys.executable, "-I", str(TOOL), *arguments], capture_output=True, text=True, timeout=seconds)
-    return result.returncode, (result.stdout + result.stderr).strip()
+    return result.returncode, result.stdout.strip(), (result.stdout + result.stderr).strip()
 
 
 def main():
@@ -57,21 +58,21 @@ def main():
         status = xemu_console.start(work)
         check("padSocket" in status, "xemu started offscreen makes its virtual pad by default")
         log = DebuggerLog(status["discoveryAddresses"][1])
-        code, output = tool("deploy", xbox_dir, "--name", "pad_input", "--console", status["xodk.consoleAddress"], "--ftp", status["xodk.ftpAddress"],
-                            "--active-address", status["xodk.ftpActiveAddress"], "--no-wait", "--timeout", "150", seconds=200)
+        code, _, output = tool("deploy", xbox_dir, "--name", "pad_input", "--console", status["xodk.consoleAddress"], "--ftp", status["xodk.ftpAddress"],
+                               "--active-address", status["xodk.ftpActiveAddress"], "--no-wait", "--timeout", "150", seconds=200)
         check(code == 0, f"deploy ({output.splitlines()[-1] if output else ''})")
         ready = log.wait_for("pad_input: ready", 90)
         check(ready, "the title opened the pad as a gamepad: " + "; ".join(log.lines("pad_input: ready")))
         if ready:
             for command in (["press", "A"], ["stick", "LEFT", "1", "0"], ["play", str(HERE / "drive.pad")]):
-                code, output = tool("pad", "--xemu", str(work), *command)
+                code, _, output = tool("pad", "--xemu", str(work), *command)
                 check(code == 0, f"xodk pad {' '.join(command)}" + (f": {output}" if output else ""))
-            code, output = tool("pad", "--xemu", str(work), "state")
-            check(code == 0 and json.loads(output) == {"buttons": [], "dpad": [], "axes": {}, "plugged": True}, f"xodk pad state after release: {output}")
+            code, state, output = tool("pad", "--xemu", str(work), "state")
+            check(code == 0 and json.loads(state) == {"buttons": [], "dpad": [], "axes": {}, "plugged": True}, f"xodk pad state after release: {output}")
             done = log.wait_for("pad_input: done", 30)
             check(done, "the title's checks ended" + (f" ({log.dropped} bytes of the log lost)" if log.dropped and not done else ""))
             if not done:
-                print(tool("status", status["xodk.consoleAddress"])[1], flush=True)
+                print(tool("status", status["xodk.consoleAddress"])[2], flush=True)
             print("\n".join("    " + line for line in log.lines("pad_input: ")), flush=True)
             check(done and not log.lines("pad_input: FAIL") and bool(log.lines("pad_input: PASS")), "the title saw every control")
     finally:

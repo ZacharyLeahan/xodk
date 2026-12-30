@@ -23,6 +23,10 @@ namespace {
 
 int failures = 0;
 
+// SDL stops waiting for controllers after 2 s, and a hub walk it has begun ends first (up to 0.55 s a device). A retail
+// console with one pad takes 1.5 s; a debug kit, whose internal hub is set up too, takes 2.0 s.
+constexpr Uint64 LONGEST_STARTUP_MS = 2600;
+
 void Report(const char *result, const char *check, const char *detail)
 {
     if (SDL_strcmp(result, "FAIL") == 0)
@@ -371,8 +375,9 @@ int main(int, char **)
         return 1;
     }
     char detail[64];
-    std::snprintf(detail, sizeof(detail), "%llu ms", static_cast<unsigned long long>(SDL_GetTicks() - start));
-    Report(SDL_GetTicks() - start <= 1600, "start-up", detail);
+    Uint64 startupTime = SDL_GetTicks() - start;
+    std::snprintf(detail, sizeof(detail), "%llu ms", static_cast<unsigned long long>(startupTime));
+    Report(startupTime <= LONGEST_STARTUP_MS, "start-up", detail);
     status::Begin("hotplug");
     TestHotplug(start);
     status::Begin("devices");

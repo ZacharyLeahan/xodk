@@ -1204,7 +1204,7 @@ typedef struct _IRP
                 LIST_ENTRY ListEntry;
                 union
                 {
-                    struct _IO_STATUS_LOCATION *CurrentStackLocation;
+                    struct _IO_STACK_LOCATION *CurrentStackLocation;
                     ULONG PacketType;
                 };
             };
@@ -1230,6 +1230,79 @@ typedef struct _IRP
 #define IRP_SCATTER_GATHER_OPERATION 0x00000400
 #define IRP_UNMAP_SEGMENT_ARRAY 0x00000800
 #define IRP_NO_CANCELIO 0x00001000
+
+/**
+ * A driver's part of an I/O request: what is asked of it, and with what parameters. Members are 4-byte aligned: a
+ * transfer's ByteOffset is at 0x0C.
+ */
+#pragma pack(push, 4)
+typedef struct _IO_STACK_LOCATION
+{
+    UCHAR MajorFunction;
+    UCHAR MinorFunction;
+    UCHAR Flags;
+    UCHAR Control;
+
+    union
+    {
+        struct
+        {
+            ULONG Length;
+            union
+            {
+                ULONG BufferOffset; /**< Bytes from the request's UserBuffer to where this transfer starts */
+                PVOID CacheBuffer;  /**< With SL_CACHE_REQUEST: the buffer itself, instead of UserBuffer */
+            };
+            LARGE_INTEGER ByteOffset;
+        } Read;
+
+        struct
+        {
+            ULONG Length;
+            union
+            {
+                ULONG BufferOffset;
+                PVOID CacheBuffer;
+            };
+            LARGE_INTEGER ByteOffset;
+        } Write;
+
+        struct
+        {
+            ULONG OutputBufferLength;
+            PVOID InputBuffer;
+            ULONG InputBufferLength;
+            ULONG IoControlCode;
+        } DeviceIoControl;
+
+        struct
+        {
+            PVOID Argument1;
+            PVOID Argument2;
+            PVOID Argument3;
+            PVOID Argument4;
+        } Others;
+    } Parameters;
+
+    struct _DEVICE_OBJECT *DeviceObject;
+    PFILE_OBJECT FileObject;
+    PVOID CompletionRoutine;
+    PVOID Context;
+} IO_STACK_LOCATION, *PIO_STACK_LOCATION;
+#pragma pack(pop)
+
+/** IO_STACK_LOCATION Control: the driver returned STATUS_PENDING and completes the request later */
+#define SL_PENDING_RETURNED 0x01
+
+/** IO_STACK_LOCATION Flags of a read or write: it comes from the file system cache, whose pages are write-protected */
+#define SL_CACHE_REQUEST 0x80
+
+/** DEVICE_OBJECT Flags */
+#define DO_DIRECT_IO 0x00000004
+#define DO_DEVICE_INITIALIZING 0x00000010
+
+/** The device type of a memory unit */
+#define FILE_DEVICE_MEMORY_UNIT 0x0000003A
 
 struct _DEVICE_OBJECT;
 
@@ -2974,6 +3047,17 @@ XBAPI NTSTATUS NTAPI NtOpenDirectoryObject
 
 #define FILE_DEVICE_FILE_SYSTEM 0x00000009
 #define FSCTL_DISMOUNT_VOLUME CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 8, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/** Read and write a FATX volume's first 4096 bytes, its name among them. The input is a VOLUME_METADATA_ACCESS. */
+#define FSCTL_READ_VOLUME_METADATA 0x0009411C
+#define FSCTL_WRITE_VOLUME_METADATA 0x00098120
+
+typedef struct _VOLUME_METADATA_ACCESS
+{
+    ULONG ByteOffset;
+    ULONG Length;
+    PVOID Buffer;
+} VOLUME_METADATA_ACCESS, *PVOLUME_METADATA_ACCESS;
 
 XBAPI NTSTATUS NTAPI NtFsControlFile
 (

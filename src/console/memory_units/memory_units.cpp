@@ -1,368 +1,212 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The memory unit driver and its API. A memory unit is a USB mass-storage device (interface class 8) that speaks the
-// bulk-only transport of the USB Mass Storage Class Bulk-Only Transport specification, revision 1.0: a 31-byte command
-// block on the bulk OUT endpoint, the data on bulk IN or OUT, a 13-byte status on bulk IN. As the dashboard's driver
-// does, every class-8 interface is taken whatever its subclass, and only READ CAPACITY(10), READ(10) and WRITE(10) are
-// sent (no INQUIRY or TEST UNIT READY, which memory units need not answer); a failed command is followed by the
-// specification's reset recovery (Bulk-Only Mass Storage Reset, then clearing both endpoints' halts). Transfers run in
-// the USB host's DPC; the calls here wait for them on the title's thread.
+// The memory unit API: the units that are plugged in, their file systems and names, and their sectors. The kernel's
+// FATX driver is mounted on a unit's kernel device (console/memory_units/devices.h) by opening its top folder; from then
+// on a drive letter leads to it.
 
 #include <xodk/console/memory_units.hpp>
 
-#include "console/memory_units/fatx_volume.h"
-#include "input/usb/front_port.h"
-#include "input/usb/usb_host.h"
+#include "console/memory_units/devices.h"
+#include "console/memory_units/usb_storage.h"
 #include "runtime/kernel/kernel.h"
 
-#include <algorithm>
-#include <cstdio>
+#include <array>
+#include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
-#include <vector>
 #include <windows.h>
+#include <xodk/console/storage.hpp>
 
 namespace xodk::console::memory_units {
 
 namespace {
 
-// --- Units
+// --- Mounted units
 
-constexpr uint8_t MASS_STORAGE_CLASS = 0x08;
-constexpr uint8_t BULK_ONLY_PROTOCOL = 0x50;
+// The first unit number's drive letter. F: and G: are hard disk partitions.
+constexpr char FIRST_DRIVE_LETTER = 'H';
 
-// A connected unit: its interface, its bulk endpoints, and what READ CAPACITY gave.
-struct Unit {
-    IFACE_T *interface;      // null for a free record
-    EP_INFO_T *bulkIn;
-    EP_INFO_T *bulkOut;
-    uint32_t id;             // MemoryUnit::id
-    uint32_t sectorCount;    // 0 until READ CAPACITY answered
-    uint32_t nextTag;        // the next command block's tag
-    FATXVolume::Layout layout; // the FATX layout found on it (sectorsPerCluster 0 until a volume opened)
+// Held by every call that mounts, unmounts or changes a file system. Never taken by the hub walk or the worker.
+std::mutex mountLock;
+
+// The letter of each mounted unit, by number; 0 when it is not mounted.
+std::atomic<char> driveLetters[MAX_UNITS] = {};
+
+// A handle that is closed at the end of its scope.
+class KernelHandle {
+public:
+    KernelHandle() = default;
+    KernelHandle(const KernelHandle &) = delete;
+    KernelHandle &operator=(const KernelHandle &) = delete;
+
+    ~KernelHandle()
+    {
+        Close();
+    }
+
+    void Close()
+    {
+        if (handle != nullptr)
+            NtClose(handle);
+        handle = nullptr;
+    }
+
+    HANDLE handle = nullptr;
 };
 
-Unit units[MAX_UNITS];
-uint32_t lastId = 0;     // the id the last unit got
-std::string lastFailure; // LastFailure()
-std::string lastNote;    // LastNote()
-
-Unit *FindUnit(uint32_t id)
+// Opens the top folder of the unit's file system ("\Device\MU_0\"), which mounts it.
+NTSTATUS OpenTopFolder(size_t number, KernelHandle *folder)
 {
-    for (Unit &unit : units) {
-        if (unit.interface != nullptr && unit.id == id)
-            return &unit;
-    }
-    return nullptr;
+    std::string path = GetDevicePath(number) + '\\';
+    ANSI_STRING name;
+    RtlInitAnsiString(&name, path.c_str());
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = NtOpenFile(&folder->handle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attributes, &ioStatus, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(status))
+        folder->handle = nullptr;
+    return status;
 }
 
-// The library's probe: takes class-8 interfaces with a bulk endpoint each way.
-int Probe(IFACE_T *interface)
+AccessResult ResultOf(NTSTATUS status)
 {
-    const DESC_IF_T *descriptor = interface->aif->ifd;
-    if (descriptor->bInterfaceClass != MASS_STORAGE_CLASS)
-        return USBH_ERR_NOT_MATCHED;
-    if (descriptor->bInterfaceProtocol != BULK_ONLY_PROTOCOL && descriptor->bInterfaceProtocol != 0)
-        return USBH_ERR_NOT_MATCHED;
-    EP_INFO_T *bulkIn = usbh_iface_find_ep(interface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_BULK);
-    EP_INFO_T *bulkOut = usbh_iface_find_ep(interface, 0, EP_ADDR_DIR_OUT | EP_ATTR_TT_BULK);
-    if (bulkIn == nullptr || bulkOut == nullptr)
-        return USBH_ERR_NOT_MATCHED;
-    Unit *unit = nullptr;
-    for (Unit &candidate : units) {
-        if (candidate.interface == nullptr) {
-            unit = &candidate;
-            break;
-        }
-    }
-    if (unit == nullptr)
-        return USBH_ERR_MEMORY_OUT;
-    *unit = Unit{interface, bulkIn, bulkOut, ++lastId, 0, 1};
-    interface->context = unit;
-    return USBH_OK;
-}
-
-// The library's disconnection: stops the unit's transfers and frees its record.
-void Disconnect(IFACE_T *interface)
-{
-    auto *unit = static_cast<Unit *>(interface->context);
-    for (int endpoint = 0; endpoint < interface->aif->ifd->bNumEndpoints; endpoint++)
-        interface->udev->hc_driver->quit_xfer(nullptr, &interface->aif->ep[endpoint]);
-    if (unit != nullptr)
-        *unit = Unit{};
-}
-
-UDEV_DRV_T driver = {Probe, Disconnect, nullptr, nullptr};
-
-// --- Transfers
-
-// How long one transfer may take before it is given up.
-constexpr DWORD TRANSFER_TIMEOUT_MS = 5000;
-// The most data one command moves: 32 sectors fit the USB host's transfer memory comfortably.
-constexpr uint32_t MAX_COMMAND_SECTORS = 32;
-// usbh_ctrl_xfer counts in 10 ms ticks.
-constexpr uint32_t CONTROL_TIMEOUT_TICKS = 100;
-
-// A transfer's completion: the library has set bIsTransferDone, which the waiting thread watches.
-void TransferDone(UTR_T *)
-{
-    // Nothing more: the caller polls the flag.
-}
-
-// Runs one bulk transfer of length bytes through the DMA memory buffer on endpoint and waits for it. A stalled
-// endpoint's halt is cleared before returning.
-AccessResult BulkTransfer(Unit &unit, EP_INFO_T *endpoint, uint8_t *buffer, uint32_t length, uint32_t *transferred)
-{
-    *transferred = 0;
-    UTR_T *transfer = alloc_utr(unit.interface->udev);
-    if (transfer == nullptr)
+    if (NT_SUCCESS(status))
+        return AccessResult::SUCCESS;
+    switch (static_cast<DWORD>(status)) {
+    case STATUS_DEVICE_NOT_CONNECTED:
+        return AccessResult::NOT_CONNECTED;
+    case STATUS_IO_TIMEOUT:
+        return AccessResult::TIMED_OUT;
+    case STATUS_UNRECOGNIZED_VOLUME:
+        return AccessResult::NOT_FORMATTED;
+    case STATUS_INSUFFICIENT_RESOURCES:
+    case STATUS_NO_MEMORY:
         return AccessResult::OUT_OF_MEMORY;
-    transfer->ep = endpoint;
-    transfer->buff = buffer;
-    transfer->data_len = length;
-    transfer->xfer_len = 0;
-    transfer->func = TransferDone;
-    if (usbh_bulk_xfer(transfer) != USBH_OK) {
-        free_utr(transfer);
+    default:
         return AccessResult::DEVICE_ERROR;
     }
-    DWORD start = GetTickCount();
-    while (transfer->bIsTransferDone == 0) {
-        if (GetTickCount() - start > TRANSFER_TIMEOUT_MS) {
-            usbh_quit_utr(transfer);
-            free_utr(transfer);
-            return AccessResult::TIMED_OUT;
-        }
-        Sleep(1);
-    }
-    int status = transfer->status;
-    *transferred = transfer->xfer_len;
-    free_utr(transfer);
-    if (status == USBH_ERR_STALL) {
-        usbh_clear_halt(unit.interface->udev, endpoint->bEndpointAddress);
-        return AccessResult::DEVICE_ERROR;
-    }
-    return status < 0 ? AccessResult::DEVICE_ERROR : AccessResult::SUCCESS;
 }
 
-// --- Bulk-only commands
-
-constexpr uint32_t COMMAND_SIGNATURE = 0x43425355; // "USBC"
-constexpr uint32_t STATUS_SIGNATURE = 0x53425355;  // "USBS"
-constexpr uint8_t DIRECTION_IN = 0x80;
-constexpr uint8_t RESET_REQUEST_TYPE = 0x21;       // class request to the interface
-constexpr uint8_t BULK_ONLY_RESET = 0xFF;
-// The SCSI commands' operation codes: READ CAPACITY(10), READ(10), WRITE(10).
-constexpr uint8_t SCSI_READ_CAPACITY = 0x25;
-constexpr uint8_t SCSI_READ = 0x28;
-constexpr uint8_t SCSI_WRITE = 0x2A;
-
-struct [[gnu::packed]] CommandBlockWrapper {
-    uint32_t signature;
-    uint32_t tag;
-    uint32_t dataLength;
-    uint8_t flags;
-    uint8_t lun;
-    uint8_t commandLength;
-    uint8_t command[16];
-};
-
-struct [[gnu::packed]] CommandStatusWrapper {
-    uint32_t signature;
-    uint32_t tag;
-    uint32_t residue;
-    uint8_t status;
-};
-
-static_assert(sizeof(CommandBlockWrapper) == 31);
-static_assert(sizeof(CommandStatusWrapper) == 13);
-
-// The specification's reset recovery: the class reset, then both endpoints' halts cleared.
-void ResetRecovery(Unit &unit)
+// Whether the unit with id is still there with number: what a failure on it means.
+AccessResult CheckConnected(size_t number, uint32_t id, AccessResult failure)
 {
-    uint32_t transferred;
-    usbh_ctrl_xfer(unit.interface->udev, RESET_REQUEST_TYPE, BULK_ONLY_RESET, 0, unit.interface->if_num, 0, nullptr, &transferred,
-                   CONTROL_TIMEOUT_TICKS);
-    usbh_clear_halt(unit.interface->udev, unit.bulkIn->bEndpointAddress);
-    usbh_clear_halt(unit.interface->udev, unit.bulkOut->bEndpointAddress);
+    MemoryUnit unit;
+    return GetUnit(number, &unit) && unit.id == id ? failure : AccessResult::NOT_CONNECTED;
 }
 
-// The first sector a READ(10) or WRITE(10) names.
-uint32_t SectorOf(const uint8_t *command)
+// Has the kernel mount the unit's file system, and leaves its top folder open. The caller holds mountLock.
+AccessResult MountVolume(size_t number, uint32_t id, KernelHandle *folder)
 {
-    return (uint32_t{command[2]} << 24) | (uint32_t{command[3]} << 16) | (uint32_t{command[4]} << 8) | command[5];
+    NTSTATUS status = OpenTopFolder(number, folder);
+    if (NT_SUCCESS(status))
+        return AccessResult::SUCCESS;
+    AccessResult result = ResultOf(status);
+    // The kernel calls a unit whose first sectors it could not read unrecognized as well: a title that offers to format
+    // it must not take the one for the other.
+    if (result == AccessResult::NOT_FORMATTED) {
+        std::array<uint8_t, SECTOR_BYTES> sector;
+        AccessResult read = RequestRead(number, id, 0, 1, sector.data());
+        if (read != AccessResult::SUCCESS)
+            result = read;
+    }
+    return CheckConnected(number, id, result);
 }
 
-// Sends the command block command (commandLength bytes), moves length bytes of data in or out of data, and reads the
-// status. Data goes through DMA memory the library allocates.
-AccessResult RunCommand(Unit &unit, const uint8_t *command, uint8_t commandLength, bool dataIn, void *data, uint32_t length)
+void ForgetDriveLetter(size_t number)
 {
-    auto *block = static_cast<uint8_t *>(usbh_alloc_mem(64));
-    auto *dataBuffer = length > 0 ? static_cast<uint8_t *>(usbh_alloc_mem(static_cast<int>(length))) : nullptr;
-    if (block == nullptr || (length > 0 && dataBuffer == nullptr)) {
-        if (block != nullptr)
-            usbh_free_mem(block, 64);
-        return AccessResult::OUT_OF_MEMORY;
-    }
-    CommandBlockWrapper wrapper{};
-    wrapper.signature = COMMAND_SIGNATURE;
-    wrapper.tag = unit.nextTag++;
-    wrapper.dataLength = length;
-    wrapper.flags = dataIn ? DIRECTION_IN : 0;
-    wrapper.commandLength = commandLength;
-    memcpy(wrapper.command, command, commandLength);
-    memcpy(block, &wrapper, sizeof(wrapper));
-    uint32_t transferred;
-    AccessResult result = BulkTransfer(unit, unit.bulkOut, block, sizeof(wrapper), &transferred);
-    // The data counts only when all of it moved: a failed or short data stage still ends with a status, which is read,
-    // but the command fails, so a caller never takes a buffer the unit did not fill for data.
-    bool dataComplete = length == 0;
-    uint32_t transferredData = 0;
-    if (result == AccessResult::SUCCESS && length > 0) {
-        if (!dataIn)
-            memcpy(dataBuffer, data, length);
-        result = BulkTransfer(unit, dataIn ? unit.bulkIn : unit.bulkOut, dataBuffer, length, &transferred);
-        transferredData = transferred;
-        dataComplete = result == AccessResult::SUCCESS && transferred == length;
-        if (result == AccessResult::DEVICE_ERROR)
-            result = AccessResult::SUCCESS;
-    }
-    if (result == AccessResult::SUCCESS) {
-        result = BulkTransfer(unit, unit.bulkIn, block, sizeof(CommandStatusWrapper), &transferred);
-        // A status endpoint that stalled once is read again (the specification's error handling).
-        if (result == AccessResult::DEVICE_ERROR)
-            result = BulkTransfer(unit, unit.bulkIn, block, sizeof(CommandStatusWrapper), &transferred);
-    }
-    if (result == AccessResult::SUCCESS) {
-        CommandStatusWrapper status;
-        memcpy(&status, block, sizeof(status));
-        bool valid = transferred == sizeof(status) && status.signature == STATUS_SIGNATURE && status.tag == wrapper.tag;
-        if (!valid || status.status != 0 || status.residue != 0 || !dataComplete) {
-            result = AccessResult::DEVICE_ERROR;
-            char text[160];
-            std::snprintf(text, sizeof(text), "command %02x at sector %lu: data %lu of %lu bytes, status %s %u residue %lu", command[0],
-                          static_cast<unsigned long>(SectorOf(command)), static_cast<unsigned long>(dataComplete ? length : transferredData),
-                          static_cast<unsigned long>(length), valid ? "valid" : "not valid", status.status, static_cast<unsigned long>(status.residue));
-            lastFailure = text;
-        } else if (dataIn && length > 0) {
-            memcpy(data, dataBuffer, length);
-        }
-        if (!valid || status.status == 2) // a phase error or a status that makes no sense needs the reset
-            ResetRecovery(unit);
-    } else if (result != AccessResult::OUT_OF_MEMORY) {
-        char text[96];
-        std::snprintf(text, sizeof(text), "command %02x at sector %lu: no status (%s)", command[0], static_cast<unsigned long>(SectorOf(command)),
-                      DescribeAccessResult(result));
-        lastFailure = text;
-        ResetRecovery(unit);
-    }
-    usbh_free_mem(block, 64);
-    if (dataBuffer != nullptr)
-        usbh_free_mem(dataBuffer, static_cast<int>(length));
-    return result;
+    if (driveLetters[number] == 0)
+        return;
+    static_cast<void>(storage::UnmountDrive(driveLetters[number]));
+    driveLetters[number] = 0;
 }
 
-// READ CAPACITY(10): the unit's sector count, kept when it has 512-byte sectors.
-AccessResult SendReadCapacity(Unit &unit)
+// Dismounts the volume on a device by the device's name, which works without the unit and with files open.
+NTSTATUS DismountVolume(size_t number)
 {
-    uint8_t command[10] = {SCSI_READ_CAPACITY};
-    uint8_t answer[8] = {};
-    AccessResult result = RunCommand(unit, command, sizeof(command), true, answer, sizeof(answer));
+    std::string path = GetDevicePath(number);
+    ANSI_STRING name;
+    RtlInitAnsiString(&name, path.c_str());
+    return IoDismountVolumeByName(&name);
+}
+
+// The hub walk's word that a unit was pulled out: its file system is dismounted later, by the next call, because a
+// thread in a file call may hold the file system's lock until the walk is over.
+void UnitWasRemoved(size_t number)
+{
+    CloseDevice(number);
+}
+
+// Dismounts what units that were pulled out left behind. Files still open on them fail from then on. The caller holds
+// mountLock.
+void ReleaseRemovedUnits()
+{
+    for (size_t number = 0; number < MAX_UNITS; number++) {
+        if (!IsDeviceClosed(number))
+            continue;
+        ForgetDriveLetter(number);
+        if (!HasMountedVolume(number) || NT_SUCCESS(DismountVolume(number)))
+            OpenDevice(number);
+    }
+}
+
+// The number of the unit with id, ready for a file system call. The caller holds mountLock.
+bool FindReadyUnit(uint32_t id, size_t *number)
+{
+    ReleaseRemovedUnits();
+    return FindUnitNumber(id, number) && !IsDeviceClosed(*number);
+}
+
+// Closes the unit's file system, mounted or raw, and takes its letter away. Files still open on it fail from then on.
+AccessResult Dismount(size_t number)
+{
+    if (HasMountedVolume(number)) {
+        NTSTATUS status = DismountVolume(number);
+        if (!NT_SUCCESS(status))
+            return ResultOf(status);
+    }
+    ForgetDriveLetter(number);
+    return AccessResult::SUCCESS;
+}
+
+// --- Names
+
+// Where the volume's first sectors hold its name: UTF-16, ended by a zero.
+constexpr uint32_t NAME_OFFSET = 0x10;
+constexpr size_t NAME_FIELD_CHARACTERS = UNIT_NAME_CHARACTERS + 1;
+using NameField = std::array<char16_t, NAME_FIELD_CHARACTERS>;
+
+static_assert(sizeof(NameField) == 0x40);
+static_assert(NAME_OFFSET + sizeof(NameField) <= SECTOR_BYTES);
+
+// Reads or writes the name field through the kernel: control is FSCTL_READ_VOLUME_METADATA or
+// FSCTL_WRITE_VOLUME_METADATA. The caller holds mountLock.
+AccessResult AccessNameField(size_t number, uint32_t id, ULONG control, NameField *field)
+{
+    KernelHandle folder;
+    AccessResult opened = MountVolume(number, id, &folder);
+    if (opened != AccessResult::SUCCESS)
+        return opened;
+    VOLUME_METADATA_ACCESS access = {NAME_OFFSET, sizeof(NameField), field->data()};
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = NtFsControlFile(folder.handle, nullptr, nullptr, nullptr, &ioStatus, control, &access, sizeof(access), nullptr, 0);
+    if (static_cast<DWORD>(status) != STATUS_INVALID_DEVICE_REQUEST)
+        return NT_SUCCESS(status) ? AccessResult::SUCCESS : CheckConnected(number, id, ResultOf(status));
+    // A kernel without the control: the field is in the unit's first sector, which the file system itself only reads
+    // when it is mounted.
+    std::array<uint8_t, SECTOR_BYTES> sector;
+    AccessResult result = RequestRead(number, id, 0, 1, sector.data());
     if (result != AccessResult::SUCCESS)
         return result;
-    uint32_t lastSector = (uint32_t{answer[0]} << 24) | (uint32_t{answer[1]} << 16) | (uint32_t{answer[2]} << 8) | answer[3];
-    uint32_t sectorBytes = (uint32_t{answer[4]} << 24) | (uint32_t{answer[5]} << 16) | (uint32_t{answer[6]} << 8) | answer[7];
-    if (sectorBytes != SECTOR_BYTES || lastSector == UINT32_MAX)
-        return AccessResult::DEVICE_ERROR;
-    unit.sectorCount = lastSector + 1;
-    return AccessResult::SUCCESS;
-}
-
-// READ(10) or WRITE(10) of count sectors (at most MAX_COMMAND_SECTORS) from first.
-AccessResult TransferSectors(Unit &unit, bool read, uint32_t first, uint32_t count, void *data)
-{
-    uint8_t operation = read ? SCSI_READ : SCSI_WRITE;
-    uint8_t command[10] = {operation, 0,
-                           static_cast<uint8_t>(first >> 24), static_cast<uint8_t>(first >> 16), static_cast<uint8_t>(first >> 8), static_cast<uint8_t>(first),
-                           0, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count), 0};
-    return RunCommand(unit, command, sizeof(command), read, data, count * SECTOR_BYTES);
-}
-
-// A unit whose size is known: while it is not, READ CAPACITY is sent (a unit may need a moment after it is configured),
-// a few times in each call. Null when the unit is gone or did not answer; *result says which.
-Unit *ReadyUnit(uint32_t id, AccessResult *result = nullptr)
-{
-    constexpr int MAX_CAPACITY_TRIES = 5;
-    AccessResult last = AccessResult::NOT_CONNECTED;
-    Unit *unit = FindUnit(id);
-    if (unit != nullptr) {
-        last = AccessResult::SUCCESS;
-        for (int tries = 0; unit->sectorCount == 0 && tries < MAX_CAPACITY_TRIES; tries++) {
-            last = SendReadCapacity(*unit);
-            if (last != AccessResult::SUCCESS)
-                Sleep(100);
-        }
+    if (control == FSCTL_READ_VOLUME_METADATA) {
+        std::memcpy(field->data(), sector.data() + NAME_OFFSET, sizeof(NameField));
+        return AccessResult::SUCCESS;
     }
-    if (result != nullptr)
-        *result = last;
-    return unit != nullptr && unit->sectorCount != 0 ? unit : nullptr;
-}
-
-// Reads or writes sectors in commands of at most MAX_COMMAND_SECTORS. A command that fails is sent again, a few times.
-AccessResult AccessSectors(uint32_t unitId, bool read, uint32_t firstSector, uint32_t sectorCount, uint8_t *buffer)
-{
-    AccessResult ready;
-    Unit *unit = ReadyUnit(unitId, &ready);
-    if (unit == nullptr)
-        return ready;
-    if (firstSector > unit->sectorCount || sectorCount > unit->sectorCount - firstSector)
-        return AccessResult::OUT_OF_RANGE;
-    while (sectorCount > 0) {
-        uint32_t count = std::min(sectorCount, MAX_COMMAND_SECTORS);
-        constexpr int MAX_COMMAND_TRIES = 3;
-        AccessResult result = AccessResult::DEVICE_ERROR;
-        for (int tries = 0; tries < MAX_COMMAND_TRIES && result == AccessResult::DEVICE_ERROR; tries++)
-            result = TransferSectors(*unit, read, firstSector, count, buffer);
-        if (result != AccessResult::SUCCESS)
-            return result;
-        firstSector += count;
-        sectorCount -= count;
-        buffer += count * SECTOR_BYTES;
-    }
-    return AccessResult::SUCCESS;
-}
-
-// --- FATX
-
-// FATXVolume's sector reader over a unit; context holds the unit's id.
-bool ReadUnitSectors(void *context, uint32_t firstSector, uint32_t sectorCount, void *buffer)
-{
-    uint32_t unitId = *static_cast<uint32_t *>(context);
-    return AccessSectors(unitId, true, firstSector, sectorCount, static_cast<uint8_t *>(buffer)) == AccessResult::SUCCESS;
-}
-
-// Opens the unit's FATX volume with the layout found the last time, when there was one, and keeps the layout found;
-// LastNote() says when it was not the usual one. unitId must outlive the volume's use (its reader reads through it).
-bool OpenVolume(Unit &unit, uint32_t &unitId, FATXVolume *volume)
-{
-    lastNote.clear();
-    if (!volume->Open(ReadUnitSectors, &unitId, unit.sectorCount, unit.layout.sectorsPerCluster != 0 ? &unit.layout : nullptr))
-        return false;
-    unit.layout = volume->GetLayout();
-    lastNote = unit.layout.note;
-    return true;
-}
-
-// Adds to LastNote() the folder slots the volume's last call skipped.
-void NoteSkippedEntries(const FATXVolume &volume)
-{
-    if (volume.SkippedEntries() == 0)
-        return;
-    char text[120];
-    std::snprintf(text, sizeof(text), "%lu folder slots hold no FATX entry (left by an earlier use) and are not shown",
-                  static_cast<unsigned long>(volume.SkippedEntries()));
-    lastNote += lastNote.empty() ? text : std::string("; ") + text;
+    std::memcpy(sector.data() + NAME_OFFSET, field->data(), sizeof(NameField));
+    return RequestWrite(number, id, 0, 1, sector.data());
 }
 
 }  // namespace
@@ -383,159 +227,153 @@ const char *DescribeAccessResult(AccessResult result)
     case AccessResult::TIMED_OUT:
         return "the memory unit did not answer";
     case AccessResult::OUT_OF_MEMORY:
-        return "out of USB memory";
-    }
-    return "unknown result";
-}
-
-const char *DescribeReadFileResult(ReadFileResult result)
-{
-    switch (result) {
-    case ReadFileResult::SUCCESS:
-        return "done";
-    case ReadFileResult::NOT_FOUND:
-        return "no such file";
-    case ReadFileResult::IS_A_FOLDER:
-        return "that is a folder";
-    case ReadFileResult::TOO_LARGE:
-        return "the file is too large";
-    case ReadFileResult::NOT_FATX:
+        return "out of memory";
+    case AccessResult::NOT_FORMATTED:
         return "the memory unit is not formatted";
-    case ReadFileResult::FAILED:
-        return "the memory unit could not be read";
+    case AccessResult::IN_USE:
+        return "the memory unit is in use";
+    case AccessResult::NO_DRIVE_LETTER:
+        return "the memory unit's drive letter is taken";
+    case AccessResult::INVALID_NAME:
+        return "the name is too long or not UTF-8";
     }
     return "unknown result";
 }
 
-void Start()
+bool Start()
 {
-    usbh_register_driver(&driver);
+    std::lock_guard lock(mountLock);
+    if (!CreateDevices())
+        return false;
+    RegisterStorageDriver(UnitWasRemoved);
+    return true;
 }
 
 std::vector<MemoryUnit> ListMemoryUnits()
 {
-    std::vector<MemoryUnit> list;
-    for (Unit &unit : units) {
-        if (unit.interface == nullptr)
-            continue;
-        UDEV_T *device = unit.interface->udev;
-        MemoryUnit entry{};
-        entry.id = unit.id;
-        entry.port = input::usb::GetFrontPort(device);
-        // A unit one hub below the device in the front port is in a controller's slot: the controller's hub has the
-        // slots on its ports 2 and 3.
-        UDEV_T *frontDevice = input::usb::GetFrontPortDevice(device);
-        if (frontDevice != nullptr && frontDevice != device && input::usb::GetParentDevice(device) == frontDevice)
-            entry.slot = device->port_num == 2 ? 'A' : device->port_num == 3 ? 'B' : 0;
-        entry.sectorCount = unit.sectorCount;
-        entry.vendorId = device->descriptor.idVendor;
-        entry.productId = device->descriptor.idProduct;
-        list.push_back(entry);
+    {
+        // Another thread that mounts or formats a unit is not waited for.
+        std::unique_lock lock(mountLock, std::try_to_lock);
+        if (lock.owns_lock())
+            ReleaseRemovedUnits();
     }
-    std::sort(list.begin(), list.end(), [](const MemoryUnit &a, const MemoryUnit &b) {
-        return a.id < b.id;
-    });
+    std::vector<MemoryUnit> list;
+    for (size_t number = 0; number < MAX_UNITS; number++) {
+        MemoryUnit unit;
+        if (!GetUnit(number, &unit))
+            continue;
+        // A letter of a closed device is the last unit's.
+        unit.driveLetter = IsDeviceClosed(number) ? '\0' : driveLetters[number].load();
+        list.push_back(unit);
+    }
     return list;
+}
+
+AccessResult MountMemoryUnit(uint32_t unitId, char *driveLetter)
+{
+    *driveLetter = 0;
+    std::lock_guard lock(mountLock);
+    size_t number;
+    if (!FindReadyUnit(unitId, &number))
+        return AccessResult::NOT_CONNECTED;
+    if (driveLetters[number] == 0) {
+        KernelHandle folder;
+        AccessResult result = MountVolume(number, unitId, &folder);
+        if (result != AccessResult::SUCCESS)
+            return result;
+        char letter = static_cast<char>(FIRST_DRIVE_LETTER + number);
+        if (storage::IsDriveMounted(letter) || !storage::MountDrive(letter, (GetDevicePath(number) + '\\').c_str()))
+            return AccessResult::NO_DRIVE_LETTER;
+        driveLetters[number] = letter;
+    }
+    *driveLetter = driveLetters[number];
+    return AccessResult::SUCCESS;
+}
+
+AccessResult UnmountMemoryUnit(uint32_t unitId)
+{
+    std::lock_guard lock(mountLock);
+    size_t number;
+    if (!FindReadyUnit(unitId, &number))
+        return AccessResult::NOT_CONNECTED;
+    AccessResult result = Dismount(number);
+    if (result == AccessResult::SUCCESS)
+        result = RequestFlush(number, unitId);
+    return result == AccessResult::SUCCESS ? result : CheckConnected(number, unitId, result);
+}
+
+AccessResult FormatMemoryUnit(uint32_t unitId)
+{
+    std::lock_guard lock(mountLock);
+    size_t number;
+    if (!FindReadyUnit(unitId, &number))
+        return AccessResult::NOT_CONNECTED;
+    AccessResult result = Dismount(number);
+    if (result == AccessResult::SUCCESS && !storage::FormatFATXVolume(GetDevicePath(number).c_str(), storage::DEFAULT_CLUSTER_BYTES))
+        result = AccessResult::DEVICE_ERROR;
+    if (result == AccessResult::SUCCESS)
+        result = RequestFlush(number, unitId);
+    return result == AccessResult::SUCCESS ? result : CheckConnected(number, unitId, result);
+}
+
+AccessResult ReadUnitName(uint32_t unitId, std::string *name)
+{
+    name->clear();
+    std::lock_guard lock(mountLock);
+    size_t number;
+    if (!FindReadyUnit(unitId, &number))
+        return AccessResult::NOT_CONNECTED;
+    NameField field{};
+    AccessResult result = AccessNameField(number, unitId, FSCTL_READ_VOLUME_METADATA, &field);
+    // Some formatters fill the field with 0xFF; the dashboard's starts it with a zero.
+    if (result != AccessResult::SUCCESS || field[0] == 0xFFFF)
+        return result;
+    int characters = 0;
+    while (characters < static_cast<int>(UNIT_NAME_CHARACTERS) && field[characters] != 0)
+        characters++;
+    char text[UNIT_NAME_CHARACTERS * 3];
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t *>(field.data()), characters, text, sizeof(text), nullptr, nullptr);
+    name->assign(text, static_cast<size_t>(bytes));
+    return result;
+}
+
+AccessResult WriteUnitName(uint32_t unitId, std::string_view name)
+{
+    NameField field{};
+    if (!name.empty() && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()),
+                                             reinterpret_cast<wchar_t *>(field.data()), static_cast<int>(UNIT_NAME_CHARACTERS)) == 0)
+        return AccessResult::INVALID_NAME;
+    std::lock_guard lock(mountLock);
+    size_t number;
+    if (!FindReadyUnit(unitId, &number))
+        return AccessResult::NOT_CONNECTED;
+    return AccessNameField(number, unitId, FSCTL_WRITE_VOLUME_METADATA, &field);
 }
 
 AccessResult ReadCapacity(uint32_t unitId, uint32_t *sectorCount)
 {
-    AccessResult result;
-    Unit *unit = ReadyUnit(unitId, &result);
-    *sectorCount = unit != nullptr ? unit->sectorCount : 0;
-    return result;
+    *sectorCount = 0;
+    size_t number;
+    return FindUnitNumber(unitId, &number) ? RequestCapacity(number, unitId, sectorCount) : AccessResult::NOT_CONNECTED;
 }
 
 AccessResult ReadSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, void *buffer)
 {
-    return AccessSectors(unitId, true, firstSector, sectorCount, static_cast<uint8_t *>(buffer));
+    size_t number;
+    return FindUnitNumber(unitId, &number) ? RequestRead(number, unitId, firstSector, sectorCount, buffer) : AccessResult::NOT_CONNECTED;
 }
 
 AccessResult WriteSectors(uint32_t unitId, uint32_t firstSector, uint32_t sectorCount, const void *buffer)
 {
-    // Memory units are flash: a write erases every erase block it touches, and the sectors of a block that the command does
-    // not carry read back erased (0xFF); Microsoft's 8 MB unit erases 8 KiB blocks (measured on a 1.6). So every command
-    // writes a whole group of MAX_COMMAND_SECTORS aligned to its size (16 KiB, a memory unit's FATX cluster), with the
-    // group's sectors the caller does not write read from the unit first.
-    AccessResult ready;
-    Unit *unit = ReadyUnit(unitId, &ready);
-    if (unit == nullptr)
-        return ready;
-    if (firstSector > unit->sectorCount || sectorCount > unit->sectorCount - firstSector)
-        return AccessResult::OUT_OF_RANGE;
-    uint32_t unitSectors = unit->sectorCount;
-    // The data is only read: it is copied into DMA memory before it is sent.
-    uint8_t *source = static_cast<uint8_t *>(const_cast<void *>(buffer));
-    std::vector<uint8_t> group;
-    while (sectorCount > 0) {
-        uint32_t groupFirst = firstSector - firstSector % MAX_COMMAND_SECTORS;
-        uint32_t groupCount = std::min(MAX_COMMAND_SECTORS, unitSectors - groupFirst);
-        uint32_t offset = firstSector - groupFirst;
-        uint32_t count = std::min(sectorCount, groupCount - offset);
-        AccessResult result = AccessResult::SUCCESS;
-        if (offset == 0 && count == groupCount) {
-            result = AccessSectors(unitId, false, groupFirst, groupCount, source);
-        } else {
-            group.resize(groupCount * SECTOR_BYTES);
-            result = AccessSectors(unitId, true, groupFirst, groupCount, group.data());
-            if (result == AccessResult::SUCCESS) {
-                std::memcpy(group.data() + offset * SECTOR_BYTES, source, count * SECTOR_BYTES);
-                result = AccessSectors(unitId, false, groupFirst, groupCount, group.data());
-            }
-        }
-        if (result != AccessResult::SUCCESS)
-            return result;
-        firstSector += count;
-        sectorCount -= count;
-        source += count * SECTOR_BYTES;
-    }
-    return AccessResult::SUCCESS;
-}
-
-storage::ListResult ListDirectory(uint32_t unitId, const char *path, std::vector<storage::DirectoryEntry> *entries)
-{
-    entries->clear();
-    Unit *unit = ReadyUnit(unitId);
-    if (unit == nullptr)
-        return storage::ListResult::NOT_FOUND;
-    lastFailure.clear();
-    FATXVolume volume;
-    storage::ListResult result = OpenVolume(*unit, unitId, &volume) ? volume.ListDirectory(path, entries) : storage::ListResult::FAILED;
-    NoteSkippedEntries(volume);
-    if (result != storage::ListResult::SUCCESS && lastFailure.empty())
-        lastFailure = volume.Problem();
-    return result;
-}
-
-ReadFileResult ReadFile(uint32_t unitId, const char *path, size_t maxBytes, std::vector<uint8_t> *contents, size_t *fileSize)
-{
-    contents->clear();
-    Unit *unit = ReadyUnit(unitId);
-    if (unit == nullptr)
-        return ReadFileResult::NOT_FOUND;
-    lastFailure.clear();
-    FATXVolume volume;
-    ReadFileResult result = OpenVolume(*unit, unitId, &volume) ? volume.ReadFile(path, maxBytes, contents, fileSize) : ReadFileResult::NOT_FATX;
-    NoteSkippedEntries(volume);
-    if (result != ReadFileResult::SUCCESS && lastFailure.empty())
-        lastFailure = volume.Problem();
-    return result;
-}
-
-const char *LastFailure()
-{
-    return lastFailure.c_str();
-}
-
-const char *LastNote()
-{
-    return lastNote.c_str();
-}
-
-bool IsLayoutFoundBySearch(uint32_t unitId)
-{
-    Unit *unit = FindUnit(unitId);
-    return unit != nullptr && unit->layout.foundBySearch;
+    std::lock_guard lock(mountLock);
+    size_t number;
+    if (!FindReadyUnit(unitId, &number))
+        return AccessResult::NOT_CONNECTED;
+    if (driveLetters[number] != 0)
+        return AccessResult::IN_USE;
+    // The kernel may still have the file system from ReadUnitName, with parts of it cached.
+    AccessResult result = Dismount(number);
+    return result == AccessResult::SUCCESS ? RequestWrite(number, unitId, firstSector, sectorCount, buffer) : CheckConnected(number, unitId, result);
 }
 
 }  // namespace xodk::console::memory_units

@@ -42,8 +42,8 @@ static_assert(XODK_CONSOLE_DEFAULT_CLUSTER_BYTES == storage::DEFAULT_CLUSTER_BYT
 static_assert(XODK_CONSOLE_LED_COLOR_OFF == static_cast<uint8_t>(front_panel::LedColor::OFF));
 static_assert(XODK_MEMORY_UNIT_SECTOR_BYTES == memory_units::SECTOR_BYTES);
 static_assert(XODK_MEMORY_UNIT_MAX_UNITS == memory_units::MAX_UNITS);
-static_assert(XODK_MEMORY_UNIT_ACCESS_OUT_OF_MEMORY == static_cast<uint32_t>(memory_units::AccessResult::OUT_OF_MEMORY));
-static_assert(XODK_MEMORY_UNIT_READ_FILE_FAILED == static_cast<uint32_t>(memory_units::ReadFileResult::FAILED));
+static_assert(XODK_MEMORY_UNIT_ACCESS_INVALID_NAME == static_cast<uint32_t>(memory_units::AccessResult::INVALID_NAME));
+static_assert(XODK_MEMORY_UNIT_NAME_CHARACTERS == memory_units::UNIT_NAME_CHARACTERS);
 static_assert(XODK_CONSOLE_LED_COLOR_GREEN == static_cast<uint8_t>(front_panel::LedColor::GREEN));
 static_assert(XODK_CONSOLE_LED_COLOR_RED == static_cast<uint8_t>(front_panel::LedColor::RED));
 static_assert(XODK_CONSOLE_LED_COLOR_ORANGE == static_cast<uint8_t>(front_panel::LedColor::ORANGE));
@@ -146,9 +146,9 @@ extern "C" xodk_console_list_result xodk_console_list_directory(const char *path
 
 // Memory units.
 
-extern "C" void xodk_memory_units_start(void)
+extern "C" bool xodk_memory_units_start(void)
 {
-    memory_units::Start();
+    return memory_units::Start();
 }
 
 extern "C" size_t xodk_memory_units_list(xodk_memory_unit *units, size_t capacity)
@@ -156,7 +156,7 @@ extern "C" size_t xodk_memory_units_list(xodk_memory_unit *units, size_t capacit
     std::vector<memory_units::MemoryUnit> list = memory_units::ListMemoryUnits();
     for (size_t index = 0; index < list.size() && index < capacity; index++) {
         const memory_units::MemoryUnit &unit = list[index];
-        units[index] = xodk_memory_unit{unit.id, unit.port, unit.slot, unit.sectorCount, unit.vendorId, unit.productId};
+        units[index] = xodk_memory_unit{unit.id, unit.port, unit.slot, unit.driveLetter, unit.sectorCount, unit.vendorId, unit.productId};
     }
     return list.size();
 }
@@ -166,9 +166,33 @@ extern "C" const char *xodk_memory_unit_describe_access_result(xodk_memory_unit_
     return memory_units::DescribeAccessResult(static_cast<memory_units::AccessResult>(result));
 }
 
-extern "C" const char *xodk_memory_unit_describe_read_file_result(xodk_memory_unit_read_file_result result)
+extern "C" xodk_memory_unit_access_result xodk_memory_unit_mount(uint32_t unit_id, char *drive_letter)
 {
-    return memory_units::DescribeReadFileResult(static_cast<memory_units::ReadFileResult>(result));
+    return static_cast<xodk_memory_unit_access_result>(memory_units::MountMemoryUnit(unit_id, drive_letter));
+}
+
+extern "C" xodk_memory_unit_access_result xodk_memory_unit_unmount(uint32_t unit_id)
+{
+    return static_cast<xodk_memory_unit_access_result>(memory_units::UnmountMemoryUnit(unit_id));
+}
+
+extern "C" xodk_memory_unit_access_result xodk_memory_unit_format(uint32_t unit_id)
+{
+    return static_cast<xodk_memory_unit_access_result>(memory_units::FormatMemoryUnit(unit_id));
+}
+
+extern "C" xodk_memory_unit_access_result xodk_memory_unit_read_name(uint32_t unit_id, char *name, size_t size)
+{
+    std::string found;
+    memory_units::AccessResult result = memory_units::ReadUnitName(unit_id, &found);
+    if (size > 0)
+        std::snprintf(name, size, "%s", found.c_str());
+    return static_cast<xodk_memory_unit_access_result>(result);
+}
+
+extern "C" xodk_memory_unit_access_result xodk_memory_unit_write_name(uint32_t unit_id, const char *name)
+{
+    return static_cast<xodk_memory_unit_access_result>(memory_units::WriteUnitName(unit_id, name));
 }
 
 extern "C" xodk_memory_unit_access_result xodk_memory_unit_read_capacity(uint32_t unit_id, uint32_t *sector_count)
@@ -185,47 +209,6 @@ extern "C" xodk_memory_unit_access_result xodk_memory_unit_write_sectors(uint32_
                                                                          const void *buffer)
 {
     return static_cast<xodk_memory_unit_access_result>(memory_units::WriteSectors(unit_id, first_sector, sector_count, buffer));
-}
-
-extern "C" xodk_console_list_result xodk_memory_unit_list_directory(uint32_t unit_id, const char *path, xodk_console_directory_visitor visit,
-                                                                    void *context)
-{
-    std::vector<storage::DirectoryEntry> entries;
-    storage::ListResult result = memory_units::ListDirectory(unit_id, path, &entries);
-    for (const storage::DirectoryEntry &entry : entries) {
-        xodk_console_directory_entry visited = {entry.name.c_str(), entry.size, entry.isDirectory, entry.isReadOnly, entry.isHidden,
-                                                entry.lastWriteTime};
-        if (!visit(&visited, context))
-            break;
-    }
-    return static_cast<xodk_console_list_result>(result);
-}
-
-extern "C" xodk_memory_unit_read_file_result xodk_memory_unit_read_file(uint32_t unit_id, const char *path, void *buffer, size_t capacity,
-                                                                        size_t *size)
-{
-    std::vector<uint8_t> contents;
-    size_t fileSize = 0;
-    memory_units::ReadFileResult result = memory_units::ReadFile(unit_id, path, capacity, &contents, &fileSize);
-    // The file's size on TOO_LARGE too, so the caller can size its buffer; 0 when no file was found.
-    *size = result == memory_units::ReadFileResult::SUCCESS || result == memory_units::ReadFileResult::TOO_LARGE ? fileSize : 0;
-    std::copy(contents.begin(), contents.end(), static_cast<uint8_t *>(buffer));
-    return static_cast<xodk_memory_unit_read_file_result>(result);
-}
-
-extern "C" const char *xodk_memory_unit_last_failure(void)
-{
-    return memory_units::LastFailure();
-}
-
-extern "C" const char *xodk_memory_unit_last_note(void)
-{
-    return memory_units::LastNote();
-}
-
-extern "C" bool xodk_memory_unit_is_layout_found_by_search(uint32_t unit_id)
-{
-    return memory_units::IsLayoutFoundBySearch(unit_id);
 }
 
 // Console settings.
@@ -328,22 +311,42 @@ static xodk_console_save_result CopySavePath(saves::SaveResult result, const std
 
 extern "C" xodk_console_save_result xodk_console_prepare_title_folder(char *path, size_t size)
 {
-    std::string folder;
-    saves::SaveResult result = saves::PrepareTitleFolder(&folder);
-    return CopySavePath(result, folder, path, size);
+    return xodk_console_prepare_title_folder_on_drive(saves::USER_DRIVE, path, size);
 }
 
 extern "C" xodk_console_save_result xodk_console_open_save(const char *name, char *path, size_t size)
 {
-    std::string folder;
-    saves::SaveResult result = saves::OpenSave(name, &folder);
-    return CopySavePath(result, folder, path, size);
+    return xodk_console_open_save_on_drive(saves::USER_DRIVE, name, path, size);
 }
 
 extern "C" xodk_console_save_result xodk_console_list_saves(xodk_console_save_visitor visit, void *context)
 {
+    return xodk_console_list_saves_on_drive(saves::USER_DRIVE, visit, context);
+}
+
+extern "C" xodk_console_save_result xodk_console_delete_save(const char *name)
+{
+    return xodk_console_delete_save_on_drive(saves::USER_DRIVE, name);
+}
+
+extern "C" xodk_console_save_result xodk_console_prepare_title_folder_on_drive(char drive, char *path, size_t size)
+{
+    std::string folder;
+    saves::SaveResult result = saves::PrepareTitleFolder(&folder, drive);
+    return CopySavePath(result, folder, path, size);
+}
+
+extern "C" xodk_console_save_result xodk_console_open_save_on_drive(char drive, const char *name, char *path, size_t size)
+{
+    std::string folder;
+    saves::SaveResult result = saves::OpenSave(name, &folder, drive);
+    return CopySavePath(result, folder, path, size);
+}
+
+extern "C" xodk_console_save_result xodk_console_list_saves_on_drive(char drive, xodk_console_save_visitor visit, void *context)
+{
     std::vector<saves::Save> found;
-    saves::SaveResult result = saves::ListSaves(&found);
+    saves::SaveResult result = saves::ListSaves(&found, drive);
     for (const saves::Save &save : found) {
         xodk_console_save entry{save.name.c_str(), save.path.c_str()};
         if (!visit(&entry, context))
@@ -352,9 +355,9 @@ extern "C" xodk_console_save_result xodk_console_list_saves(xodk_console_save_vi
     return static_cast<xodk_console_save_result>(result);
 }
 
-extern "C" xodk_console_save_result xodk_console_delete_save(const char *name)
+extern "C" xodk_console_save_result xodk_console_delete_save_on_drive(char drive, const char *name)
 {
-    return static_cast<xodk_console_save_result>(saves::DeleteSave(name));
+    return static_cast<xodk_console_save_result>(saves::DeleteSave(name, drive));
 }
 
 extern "C" bool xodk_console_read_title_name(uint32_t title_id, char *name, size_t size)

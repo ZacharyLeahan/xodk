@@ -814,3 +814,26 @@ What the GPU holds at 1280 x 720, and what each choice saves (OpenGL; SDL's rend
 16-bit colour buffers, a 16-bit scene target with Z24S8 depth (the window has none), DXT1 and DXT5 textures at half size,
 DXT5 normal maps made at load (about 1 MB a map) and a 512 KB staging ring. The third colour buffer fitted only after
 the engine's heap gave up 1 MB.
+
+## 12. Files on memory units
+
+A unit is flash behind full-speed USB: about 1 MB a second at best, and each write costs far more than its bytes. Measured
+on a 1.6 with an inexpensive 2 GB USB stick (units differ, the order of the results does not):
+
+| 1 MB to a new file | Time |
+|---|---|
+| one `fwrite` | 2.0 s |
+| pieces of 256 KB | 4.6 s |
+| pieces of 64 KB | 14.4 s |
+| pieces of 16 KB | 45 s (256 KB took 11.2 s) |
+| one `fwrite` from a buffer that is not aligned to 4 bytes | 58 s |
+| reading it back | 1.1 s |
+
+- **Build the save in memory and write it with one `fwrite`.** Each write that makes the file longer also writes the cluster
+  table and the folder: 0.6 to 0.9 s a call on that stick, whether it carried 4 KB or 64 KB.
+- **Align the buffer to 4 bytes.** The kernel moves data straight from the caller's buffer only then; from any other address
+  it goes through the file cache, 4 KB at a time. `malloc` and `std::vector` are aligned; a `static uint8_t` array may not be:
+  declare it `alignas(4)`.
+- **Mounting took 0.7 s** on that stick (the kernel reads the whole cluster table, 0.5 MB for 2 GB), formatting 1.5 s.
+- **Do it on a thread, or behind a "saving" screen.** The kernel may serve one file call at a time: while a unit is written, file
+  calls on the hard disk can wait too, and so can starting another title.

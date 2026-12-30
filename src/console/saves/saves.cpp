@@ -19,7 +19,6 @@ namespace xodk::console::saves {
 
 namespace {
 
-constexpr char USER_DRIVE = 'E';
 constexpr const char *USER_DRIVE_DEVICE = "\\Device\\Harddisk0\\Partition1\\";
 constexpr const char *TITLE_META_FILE = "TitleMeta.xbx";
 constexpr const char *SAVE_META_FILE = "SaveMeta.xbx";
@@ -181,7 +180,7 @@ bool WriteUTF16File(const std::string &path, const std::u16string &contents)
 
 // --- The pictures
 
-// Whether this run has put the title's pictures into its folder (or found them there): they are compared once a run.
+// Whether this run has put the title's pictures into its folder on the hard disk (or found them there): they are compared once a run.
 bool imageFilesWritten = false;
 
 // Whether the file at path holds exactly bytes.
@@ -259,7 +258,7 @@ const char *DescribeSaveResult(SaveResult result)
     case SaveResult::SUCCESS:
         return "success";
     case SaveResult::NO_USER_DRIVE:
-        return "E: could not be mapped";
+        return "the drive is not mounted";
     case SaveResult::INVALID_NAME:
         return "the save has no name";
     case SaveResult::WRITE_FAILED:
@@ -272,41 +271,45 @@ const char *DescribeSaveResult(SaveResult result)
     return "unknown result";
 }
 
-SaveResult PrepareTitleFolder(std::string *path)
+SaveResult PrepareTitleFolder(std::string *path, char drive)
 {
     path->clear();
-    if (!storage::IsDriveMounted(USER_DRIVE) && !storage::MountDrive(USER_DRIVE, USER_DRIVE_DEVICE))
+    bool onHardDisk = drive == USER_DRIVE;
+    if (!storage::IsDriveMounted(drive) && !(onHardDisk && storage::MountDrive(USER_DRIVE, USER_DRIVE_DEVICE)))
         return SaveResult::NO_USER_DRIVE;
-    std::string userData(USER_DATA_FOLDER);
+    // A memory unit holds the titles' folders at its top.
+    std::string parent = onHardDisk ? std::string(USER_DATA_FOLDER) : std::string{drive, ':', '\\'};
     char titleId[9];
     std::snprintf(titleId, sizeof(titleId), "%08lx", static_cast<unsigned long>(title::GetTitleId()));
-    std::string folder = userData + titleId;
-    if (!MakeFolder(userData.substr(0, userData.size() - 1)) || !MakeFolder(folder))
+    std::string folder = parent + titleId;
+    if ((onHardDisk && !MakeFolder(parent.substr(0, parent.size() - 1))) || !MakeFolder(folder))
         return SaveResult::WRITE_FAILED;
     folder.push_back('\\');
     std::string metaPath = folder + TITLE_META_FILE;
     std::u16string contents = MetaFileContents(TITLE_NAME_KEY, title::GetTitleName());
-    if (ReadUTF16File(metaPath) != contents && !WriteUTF16File(metaPath, contents))
+    bool metaCurrent = ReadUTF16File(metaPath) == contents;
+    if (!metaCurrent && !WriteUTF16File(metaPath, contents))
         return SaveResult::WRITE_FAILED;
     // The pictures the dashboard's memory screen shows beside the title and its saves: the save image in the title's
     // folder stands for every save without one of its own. A picture that cannot be written does not fail the save
-    // (the dashboard then shows its own); the next call tries again.
-    if (!imageFilesWritten) {
+    // (the dashboard then shows its own); on the hard disk the next call tries again.
+    if (onHardDisk ? !imageFilesWritten : !metaCurrent) {
         bool titleImageWritten = WriteImageFile(folder, TITLE_IMAGE_FILE, title::TitleImageKind::TITLE);
         bool saveImageWritten = WriteImageFile(folder, SAVE_IMAGE_FILE, title::TitleImageKind::SAVE);
-        imageFilesWritten = titleImageWritten && saveImageWritten;
+        if (onHardDisk)
+            imageFilesWritten = titleImageWritten && saveImageWritten;
     }
     *path = folder;
     return SaveResult::SUCCESS;
 }
 
-SaveResult OpenSave(std::string_view name, std::string *path)
+SaveResult OpenSave(std::string_view name, std::string *path, char drive)
 {
     path->clear();
     if (name.empty())
         return SaveResult::INVALID_NAME;
     std::string titleFolder;
-    SaveResult prepared = PrepareTitleFolder(&titleFolder);
+    SaveResult prepared = PrepareTitleFolder(&titleFolder, drive);
     if (prepared != SaveResult::SUCCESS)
         return prepared;
     std::u16string wideName = ToUTF16(name);
@@ -335,11 +338,11 @@ SaveResult OpenSave(std::string_view name, std::string *path)
     return SaveResult::WRITE_FAILED;
 }
 
-SaveResult ListSaves(std::vector<Save> *saves)
+SaveResult ListSaves(std::vector<Save> *saves, char drive)
 {
     saves->clear();
     std::string titleFolder;
-    SaveResult prepared = PrepareTitleFolder(&titleFolder);
+    SaveResult prepared = PrepareTitleFolder(&titleFolder, drive);
     if (prepared != SaveResult::SUCCESS)
         return prepared;
     std::vector<storage::DirectoryEntry> entries;
@@ -357,12 +360,12 @@ SaveResult ListSaves(std::vector<Save> *saves)
     return SaveResult::SUCCESS;
 }
 
-SaveResult DeleteSave(std::string_view name)
+SaveResult DeleteSave(std::string_view name, char drive)
 {
     if (name.empty())
         return SaveResult::INVALID_NAME;
     std::vector<Save> found;
-    SaveResult listed = ListSaves(&found);
+    SaveResult listed = ListSaves(&found, drive);
     if (listed != SaveResult::SUCCESS)
         return listed;
     for (const Save &save : found) {

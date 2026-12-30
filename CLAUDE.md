@@ -150,8 +150,8 @@ seconds after it settles.
 - **USB:** a hub walk (`usb::PollHubs`) runs on the calling thread and blocks 350 to 500 ms for each device it sets up
   (on a 1.6: the console's hub 485 ms, a pad 344 ms, the ports reporting 0.5 s after the host starts). Start-up waits
   at least 0.7 s for them (`sdl_joystick.cpp`, `gamepad.cpp`); a pad found later stalls the frame that polls. Walking
-  the hubs on a thread of its own would end that, but the USB library and the XID driver's device list have no locks
-  yet.
+  the hubs on a thread of its own would end that: the USB host has a lock (`src/input/usb/host_lock.h`), the XID
+  driver's device list does not.
 
 ## The profiler
 The profiler has three parts, and a change to one is checked against the others:

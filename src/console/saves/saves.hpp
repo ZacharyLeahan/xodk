@@ -11,6 +11,9 @@
 //             SaveMeta.xbx                "Name=<the save's name>", what the dashboard shows for the save
 //             ...                         the title's own files
 //
+// On a memory unit (console/memory_units.hpp) the title's folder is at the top of its drive, "H:\<title ID>\", with the
+// same files: the calls take the drive the save is on, E: when none is given.
+//
 // The .xbx files are UTF-16 text with a byte order mark, one "key=value" line each. Any title's name is read from its
 // TitleMeta.xbx by its ID (ReadTitleName), for a dashboard that names the titles other consoles' users are in. SDL's SDL_GetPrefPath and
 // SDL_OpenUserStorage give the save named by their application argument. The C API is <xodk/console/saves.h>.
@@ -34,12 +37,15 @@ namespace xodk::console::saves {
 inline constexpr const char *USER_DATA_FOLDER = "E:\\UDATA\\";
 inline constexpr const char *TITLE_DATA_FOLDER = "E:\\TDATA\\";
 
+// The drive saves are on unless a call names another.
+inline constexpr char USER_DRIVE = 'E';
+
 // The longest name a save folder can have on FATX; longer save names are shortened for the folder (not in SaveMeta.xbx).
 inline constexpr size_t SAVE_FOLDER_CHARACTERS = 42;
 
 enum class SaveResult : uint8_t {
     SUCCESS,
-    NO_USER_DRIVE,  // E: is not mapped and could not be mapped to the hard disk's data partition
+    NO_USER_DRIVE,  // the drive is not mapped (a memory unit that is not mounted), and for E: could not be mapped either
     INVALID_NAME,   // the save's name is empty
     WRITE_FAILED,   // a folder or a .xbx file could not be written (the disk is full or failing)
     READ_FAILED,    // the title's folder could not be listed
@@ -48,16 +54,16 @@ enum class SaveResult : uint8_t {
 
 [[nodiscard]] const char *DescribeSaveResult(SaveResult result);
 
-// Makes the running title's folder (E:\UDATA\<title ID>\) and its TitleMeta.xbx, rewriting that when the title's name
+// Makes the running title's folder on drive (E:\UDATA\<title ID>\) and its TitleMeta.xbx, rewriting that when the title's name
 // changed, and puts the folder's path, with its closing backslash, in path. Maps E: first if a title unmapped it. The
 // first call of a run also puts the title's pictures there as TitleImage.xbx and SaveImage.xbx, read from the title's
 // XBE (two file reads, and two writes when the folder is new or the pictures changed); a save that needs a picture of
-// its own writes a SaveImage.xbx into its folder.
-[[nodiscard]] SaveResult PrepareTitleFolder(std::string *path);
+// its own writes a SaveImage.xbx into its folder. On a memory unit the pictures are written with a new title folder.
+[[nodiscard]] SaveResult PrepareTitleFolder(std::string *path, char drive = USER_DRIVE);
 
 // Opens the save called name (UTF-8): its folder in the title's folder, made with its SaveMeta.xbx when it is new. path
 // gets the folder's path with its closing backslash, where the title reads and writes the save's files.
-[[nodiscard]] SaveResult OpenSave(std::string_view name, std::string *path);
+[[nodiscard]] SaveResult OpenSave(std::string_view name, std::string *path, char drive = USER_DRIVE);
 
 // One of the title's saves.
 struct Save {
@@ -67,12 +73,12 @@ struct Save {
 
 // The running title's saves, in the order the file system keeps them; folders without a readable SaveMeta.xbx are left
 // out. saves is replaced; on failure it is left empty.
-[[nodiscard]] SaveResult ListSaves(std::vector<Save> *saves);
+[[nodiscard]] SaveResult ListSaves(std::vector<Save> *saves, char drive = USER_DRIVE);
 
 // Deletes the save called name (UTF-8): its folder and everything in it, as the dashboard's memory screen does.
 // NOT_FOUND when the title has no such save, WRITE_FAILED when something in it could not be removed (what was removed
 // stays removed).
-[[nodiscard]] SaveResult DeleteSave(std::string_view name);
+[[nodiscard]] SaveResult DeleteSave(std::string_view name, char drive = USER_DRIVE);
 
 // --- Any title's name
 

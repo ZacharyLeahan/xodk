@@ -214,44 +214,59 @@ XODK_XBE_FILES = ca_bundle=$(XODK)/share/certificates/mozilla_ca_bundle.pem
 
 ## Memory units
 
-Memory units have no drive letter: `<xodk/console/memory_units.hpp>` (C: `<xodk/console/memory_units.h>`) finds them on
-the USB host, lists and reads their FATX volumes, and reads and writes their raw sectors. It does not write files.
-While OXOS's `oxos_usb` extension runs it holds the USB host, and a title finds no unit: turn it off on a console used to
-test memory units (`bin/xodk console extension oxos_usb off --reboot`).
+`<xodk/console/memory_units.hpp>` (C: `<xodk/console/memory_units.h>`) finds memory units on the USB host and mounts them.
+The kernel's own FATX driver then serves the unit under a drive letter, and every file call works on it: `fopen`,
+`std::fstream`, `storage::ListDirectory`, `storage::GetDriveSpace`, `saves::OpenSave`.
 
 ```cpp
+namespace memory_units = xodk::console::memory_units;
+namespace saves = xodk::console::saves;
+
 xodk::input::usb::Start();
-xodk::console::memory_units::Start();   // before the first hub walk, or units already plugged in are missed
+bool ready = memory_units::Start();     // before the first hub walk, or units already plugged in are missed
 xodk::input::gamepad::Start();          // walks the hubs
-// each frame: safe, it sends the units nothing
-std::vector<xodk::console::memory_units::MemoryUnit> units = xodk::console::memory_units::ListMemoryUnits();
-// when the player picks a unit: these wait for its answers
-std::vector<xodk::console::storage::DirectoryEntry> entries;
-xodk::console::memory_units::ListDirectory(units[0].id, "\\", &entries);
-std::vector<uint8_t> contents;
-size_t fileSize = 0;
-xodk::console::memory_units::ReadFile(units[0].id, "\\Profile\\save.bin", 64 * 1024, &contents, &fileSize);
+
+// each frame: sends the units nothing
+std::vector<memory_units::MemoryUnit> units = memory_units::ListMemoryUnits();
+
+// when the player picks a unit
+char drive = 0;
+std::string folder;
+if (memory_units::MountMemoryUnit(units[0].id, &drive) == memory_units::AccessResult::SUCCESS
+    && saves::OpenSave("Profile", &folder, drive) == saves::SaveResult::SUCCESS)
+    WriteProfile(folder + "profile.bin");           // fopen, fwrite, fclose
+memory_units::AccessResult unmounted = memory_units::UnmountMemoryUnit(units[0].id);
 ```
 
-| Call | Does | Waits |
+| Call | Does | Waits for the unit |
 |---|---|---|
-| `ListMemoryUnits` | the units plugged in, with their port, controller slot (A or B) and USB IDs; `sectorCount` is 0 until the size is read | never |
-| `ReadCapacity` | the unit's size in 512-byte sectors (READ CAPACITY, five tries: about 25 seconds for a unit that does not answer, and asked again on every call until it does) | yes |
-| `ListDirectory`, `ReadFile` | a folder's entries, a whole file; `ReadFile` gives TOO_LARGE above its limit, with the file's size in `fileSize` | yes |
-| `ReadSectors`, `WriteSectors` | raw sectors, in commands of 32 | yes |
-| `LastFailure`, `LastNote` | the unit's answer to the command that failed; anything unusual found on the volume | never |
-| `IsLayoutFoundBySearch` | whether the volume's layout was found by looking for its top folder (another formatter's) | never |
+| `ListMemoryUnits` | the units plugged in: port, controller slot (A or B), USB IDs, drive letter while mounted; `sectorCount` is 0 until the size is read | no |
+| `MountMemoryUnit`, `UnmountMemoryUnit` | gives a unit its drive letter, takes it away | yes |
+| `FormatMemoryUnit` | a new, empty FATX volume with 16 KiB clusters | yes |
+| `ReadUnitName`, `WriteUnitName` | the name the dashboard shows, up to 31 characters | yes |
+| `ReadCapacity` | the size in 512-byte sectors | yes |
+| `ReadSectors`, `WriteSectors` | raw sectors; writes only while the unit is not mounted (IN_USE) | yes |
 
-- Every call but `ListMemoryUnits`, `LastFailure`, `LastNote` and `IsLayoutFoundBySearch` sends commands and waits for
-  the answers; a transfer that gets none is given up after 5 seconds. Call them when the title can wait (a menu, a
-  loading screen), from the title's thread, never from a callback of the USB host.
-- Memory units are flash and erase whole blocks (8 KiB on Microsoft's unit): `WriteSectors` writes whole 16 KiB groups (32
-  sectors aligned to 32), reading the sectors of a group the caller does not write first, so align large writes to 32.
-- Writes are raw: nothing checks them against the FATX volume, so keeping it whole is the caller's job. A volume another
-  formatter laid out (`IsLayoutFoundBySearch`) has an inferred cluster table and cluster size: do not write to it by them.
-- A unit pulled out and plugged in again gets a new `id`; a call with the old one gives NOT_CONNECTED (NOT_FOUND for
-  folders and files).
-- Folders are read whole and checked: a damaged one (a cluster chain that loops, a cluster table that cannot be read)
-  fails with FAILED and `LastFailure` says why, instead of a wrong listing.
+- **Drive letters** follow the slot: H: and I: are port 1's slots A and B, J: and K: port 2's, up to O:. F: and G: are hard
+  disk partitions.
+- **Saves** on a unit are in `H:\<title ID>\`, without the hard disk's `UDATA` folder. `saves::OpenSave`, `ListSaves` and
+  `DeleteSave` take the drive as their last argument; the C calls end in `_on_drive`.
+- **Waiting:** the calls marked yes, and file calls on a unit, block until the unit answers: up to 5 seconds for one that
+  stopped answering. Make them from a menu or a loading screen, or on another thread, never from a callback of the USB host.
+- **A unit pulled out:** calls with its `id` give NOT_CONNECTED, and file calls on its drive fail. Keep walking the hubs
+  (`gamepad::NextButtonEvent`, `SDL_PollEvent` or `input::usb::PollHubs`) and calling `ListMemoryUnits`: it takes the drive
+  letter away. A unit plugged in again has a new `id` and is mounted again. Check the result of every write and of `fclose`.
+- **Close files before unmounting or formatting:** neither is refused while one is open; the open file then fails.
+- **Unmount a unit after a save, before the player pulls it out:** some USB sticks keep the last writes in a cache of their
+  own and lose them with the power. `UnmountMemoryUnit` and `FormatMemoryUnit` have the unit write that cache out
+  (SYNCHRONIZE CACHE); a unit that does not know the command is unmounted all the same.
+- **Offer to format only on NOT_FORMATTED.** Any other result is about the unit or its connection, and its files may be whole.
+- **Sizes:** FATX counts a memory unit in 4096-byte sectors. A unit another tool formatted in 512-byte sectors is misread by
+  every kernel: format it on the console. Microsoft's own titles take units of up to 4 GB.
+- **Writes:** memory units are flash and erase whole blocks, 8 KiB on Microsoft's unit. Every write that makes
+  a file longer also writes the cluster table and the folder: write a save with one `fwrite`, from a buffer aligned to 4 bytes
+  ([`PERFORMANCE.md`](../PERFORMANCE.md), section 12, has the times).
+- **OXOS's `oxos_usb` extension** holds the USB host, and a title finds no unit while it runs: turn it off on a console used
+  to test memory units (`bin/xodk console extension oxos_usb off --reboot`).
 
 Sample: `samples/system/memory_units`.

@@ -19,6 +19,12 @@
 //     gl_depth_culling: RESULT <target> culled front <us> back <us> unculled front <us> (method <us>) culled again <us>
 //     gl_depth_culling: RESULT window after jagged depth: depth clear <us>, depth and stencil clear <us>, glClear <us>
 //
+// Then what a hidden pixel costs under the states a draw may have (blending, the alpha test, no depth writes, texture
+// shaders, a depth range, long combiner set-ups, alone and together), behind flat and jagged geometry and at small
+// distances behind it, in clocks of the GPU's 233 MHz; the same pixels visible, and hidden with the culling off, for
+// comparison. Layers that cross the depth range's ends too: one that crosses the near end is not culled anywhere.
+//     gl_depth_culling: RESULT hidden pixels, <states>: <clocks> clocks a pixel
+//
 // Correctness, on each target: the pixels a scene leaves (read back with glReadPixels) against what GL requires, in
 // scenes that would go wrong if the culling kept stale depth or skipped stencil work: another target drawn in between,
 // GL_ALWAYS and GL_GEQUAL pushing depth back, the culling turned off, the depth function turning round, writes masked off, polygon offset, a
@@ -32,6 +38,7 @@
 
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -178,6 +185,27 @@ void DrawRectangle(float left, float bottom, float right, float top, float depth
             glMultiTexCoord2f(GL_TEXTURE0 + unit, corner[0] * scale + depth, corner[1] * scale);
         }
         glVertex3f(corner[0], corner[1], -depth);
+    }
+    glEnd();
+}
+
+// The whole target in one colour, its depth going from bottom to top, as quads one above the other.
+void DrawSlope(float bottom, float top, int quads, const Color &color)
+{
+    constexpr float CORNERS[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    glColor4ub(color[0], color[1], color[2], 255);
+    glBegin(GL_QUADS);
+    for (int quad = 0; quad < quads; quad++) {
+        for (const auto &corner : CORNERS) {
+            float height = (static_cast<float>(quad) + corner[1]) / static_cast<float>(quads);
+            float x = corner[0] * WIDTH;
+            float y = height * HEIGHT;
+            for (int unit = 0; unit < 4; unit++) {
+                float scale = (2.0f + static_cast<float>(unit)) / WIDTH;
+                glMultiTexCoord2f(GL_TEXTURE0 + unit, x * scale, y * scale);
+            }
+            glVertex3f(x, y, -(bottom + (top - bottom) * height));
+        }
     }
     glEnd();
 }
@@ -378,6 +406,175 @@ void TimeTarget(const Target &target)
     }
     status::Report(status::Verdict::DEVIATION, "gl_depth_culling: DEVIATION %s: front to back is not culled (%s; xemu does not cull)\n", target.name,
                    detail);
+}
+
+// --- Hidden pixels under a draw's states
+
+// The states a layer is drawn with, besides the depth test (GL_LEQUAL) and textures.
+enum LayerState : uint32_t {
+    NO_DEPTH_WRITES = 1u << 0,
+    BLENDING = 1u << 1,
+    ALPHA_TEST = 1u << 2,
+    TEXTURE_SHADER = 1u << 3,
+    EIGHT_COMBINERS = 1u << 4,
+    DEPTH_RANGE = 1u << 5,
+    CULLING_OFF = 1u << 6,
+    JAGGED_FRONT = 1u << 7,
+    // The layer is drawn as STRIPS quads, one above the other.
+    IN_STRIPS = 1u << 8,
+};
+constexpr int STRIPS = 16;
+
+constexpr uint32_t BLENDED_WATER = NO_DEPTH_WRITES | BLENDING | ALPHA_TEST | TEXTURE_SHADER | EIGHT_COMBINERS | DEPTH_RANGE;
+
+struct HiddenCase {
+    const char *name;
+    uint32_t states;
+    // The depths of the geometry in front (jagged: from 0.2 to 0.9 whatever this says) and of the layers, at their
+    // bottom and top edges. The depth range clips what lies outside 0 to 1.
+    float front;
+    float bottom;
+    float top;
+};
+
+constexpr HiddenCase HIDDEN_CASES[] = {
+    {"depth test alone", 0, 0.1f, 0.5f, 0.5f},
+    {"no depth writes", NO_DEPTH_WRITES, 0.1f, 0.5f, 0.5f},
+    {"blending", NO_DEPTH_WRITES | BLENDING, 0.1f, 0.5f, 0.5f},
+    {"alpha test", ALPHA_TEST, 0.1f, 0.5f, 0.5f},
+    {"alpha test, no depth writes", NO_DEPTH_WRITES | ALPHA_TEST, 0.1f, 0.5f, 0.5f},
+    {"blending and alpha test", NO_DEPTH_WRITES | BLENDING | ALPHA_TEST, 0.1f, 0.5f, 0.5f},
+    {"texture shader", TEXTURE_SHADER, 0.1f, 0.5f, 0.5f},
+    {"eight combiners", EIGHT_COMBINERS, 0.1f, 0.5f, 0.5f},
+    {"depth range 0.25 to 1", DEPTH_RANGE, 0.1f, 0.5f, 0.5f},
+    {"all of them", BLENDED_WATER, 0.1f, 0.5f, 0.5f},
+    {"depth test alone, 0.001 behind", 0, 0.99f, 0.991f, 0.991f},
+    {"depth test alone, 0.0001 behind", 0, 0.99f, 0.9901f, 0.9901f},
+    {"depth test alone, 0.00001 behind", 0, 0.99f, 0.99001f, 0.99001f},
+    {"depth test alone, jagged in front", JAGGED_FRONT, 0.0f, 0.95f, 0.95f},
+    {"all of them, jagged in front", BLENDED_WATER | JAGGED_FRONT, 0.0f, 0.95f, 0.95f},
+    {"all of them, culling off", BLENDED_WATER | CULLING_OFF, 0.1f, 0.5f, 0.5f},
+    {"none, all visible", NO_DEPTH_WRITES, 0.5f, 0.1f, 0.1f},
+    {"all of them, all visible", BLENDED_WATER & ~DEPTH_RANGE, 0.5f, 0.1f, 0.1f},
+    {"nearer than the depth range", NO_DEPTH_WRITES, 0.01f, -0.9f, -0.1f},
+    {"farther than the depth range", NO_DEPTH_WRITES, 0.01f, 1.1f, 1.9f},
+    {"half nearer than the depth range, half hidden", NO_DEPTH_WRITES, 0.01f, -0.97f, 0.99f},
+    {"half farther than the depth range, half hidden", NO_DEPTH_WRITES, 0.01f, 0.02f, 1.98f},
+    {"a tenth nearer than the depth range, the rest hidden", NO_DEPTH_WRITES, 0.01f, -0.1f, 0.99f},
+    {"a hundredth nearer than the depth range, the rest hidden", NO_DEPTH_WRITES, 0.01f, -0.01f, 0.99f},
+    {"half nearer than the depth range, half hidden, in 16 strips", NO_DEPTH_WRITES | IN_STRIPS, 0.01f, -0.97f, 0.99f},
+    {"half nearer than the depth range, half visible", NO_DEPTH_WRITES, 0.995f, -0.97f, 0.99f},
+    {"half nearer than the depth range, half visible, in 16 strips", NO_DEPTH_WRITES | IN_STRIPS, 0.995f, -0.97f, 0.99f},
+    {"all of them, half nearer than the depth range, half hidden", BLENDED_WATER, 0.01f, -0.97f, 0.99f},
+    {"all of them, half farther than the depth range, half hidden", BLENDED_WATER, 0.01f, 0.02f, 1.98f},
+};
+
+// Eight general combiners: the primary colour times texture 0, passed on by the other seven; the final combiner puts it out.
+void SetEightCombiners()
+{
+    glCombinerParameteriNV(GL_NUM_GENERAL_COMBINERS_NV, 8);
+    for (GLenum stage = GL_COMBINER0_NV; stage <= GL_COMBINER7_NV; stage++) {
+        bool first = stage == GL_COMBINER0_NV;
+        for (GLenum portion : {GL_RGB, GL_ALPHA}) {
+            glCombinerInputNV(stage, portion, GL_VARIABLE_A_NV, first ? GL_TEXTURE0_ARB : GL_SPARE0_NV, GL_UNSIGNED_IDENTITY_NV, portion);
+            glCombinerInputNV(stage, portion, GL_VARIABLE_B_NV, first ? GL_PRIMARY_COLOR_NV : GL_ZERO,
+                              first ? GL_UNSIGNED_IDENTITY_NV : GL_UNSIGNED_INVERT_NV, portion);
+            glCombinerInputNV(stage, portion, GL_VARIABLE_C_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV, portion);
+            glCombinerInputNV(stage, portion, GL_VARIABLE_D_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV, portion);
+            glCombinerOutputNV(stage, portion, GL_SPARE0_NV, GL_DISCARD_NV, GL_DISCARD_NV, GL_NONE, GL_NONE, GL_FALSE, GL_FALSE, GL_FALSE);
+        }
+    }
+    for (GLenum variable : {GL_VARIABLE_A_NV, GL_VARIABLE_B_NV, GL_VARIABLE_C_NV})
+        glFinalCombinerInputNV(variable, GL_ZERO, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glFinalCombinerInputNV(GL_VARIABLE_D_NV, GL_SPARE0_NV, GL_UNSIGNED_IDENTITY_NV, GL_RGB);
+    glFinalCombinerInputNV(GL_VARIABLE_G_NV, GL_SPARE0_NV, GL_UNSIGNED_IDENTITY_NV, GL_ALPHA);
+}
+
+void SetCapability(GLenum capability, bool on)
+{
+    if (on)
+        glEnable(capability);
+    else
+        glDisable(capability);
+}
+
+// The states a layer is drawn with, or (0) the plain ones of the geometry in front.
+void SetLayerStates(uint32_t states)
+{
+    glDepthMask((states & NO_DEPTH_WRITES) != 0 ? GL_FALSE : GL_TRUE);
+    SetCapability(GL_BLEND, (states & BLENDING) != 0);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    SetCapability(GL_ALPHA_TEST, (states & ALPHA_TEST) != 0);
+    glAlphaFunc(GL_GREATER, 0.0f);
+    SetCapability(GL_TEXTURE_SHADER_NV, (states & TEXTURE_SHADER) != 0);
+    SetCapability(GL_REGISTER_COMBINERS_NV, (states & EIGHT_COMBINERS) != 0);
+    glDepthRange((states & DEPTH_RANGE) != 0 ? 0.25 : 0.0, 1.0);
+}
+
+// Three textures and the fourth unit's coordinates passed through, as a water shader has them.
+void SetShaderOperations()
+{
+    for (int unit = 3; unit >= 0; unit--) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glTexEnvi(GL_TEXTURE_SHADER_NV, GL_SHADER_OPERATION_NV, unit == 3 ? GL_PASS_THROUGH_NV : GL_TEXTURE_2D);
+    }
+}
+
+// The fastest frame's layers behind (or in front of) what hidden says, in the GPU's clocks a pixel.
+double MeasureHiddenCase(const HiddenCase &hidden)
+{
+    constexpr double GPU_CLOCKS_PER_MICROSECOND = 233.33;
+    double fastest = 1e30;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        SetLayerStates(0);
+        SetTexturing(false);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        if ((hidden.states & JAGGED_FRONT) != 0)
+            DrawJaggedDepth();
+        else
+            DrawFull(hidden.front, BLUE);
+        SetTexturing(true);
+        SetLayerStates(hidden.states);
+        glFinish();
+        uint64_t start = __builtin_ia32_rdtsc();
+        for (int layer = 0; layer < LAYERS; layer++)
+            DrawSlope(hidden.bottom, hidden.top, (hidden.states & IN_STRIPS) != 0 ? STRIPS : 1, WHITE);
+        glFinish();
+        double microseconds = static_cast<double>(__builtin_ia32_rdtsc() - start) / cyclesPerMicrosecond;
+        if (frame > 0)
+            fastest = std::min(fastest, microseconds);
+        gl::SwapBuffers();
+    }
+    return fastest * GPU_CLOCKS_PER_MICROSECOND / (static_cast<double>(WIDTH) * HEIGHT * LAYERS);
+}
+
+void TimeHiddenPixels()
+{
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    glDepthFunc(GL_LEQUAL);
+    SetEightCombiners();
+    SetShaderOperations();
+    double plain = 0.0;
+    for (const HiddenCase &hidden : HIDDEN_CASES) {
+        status::SetDetail("%s", hidden.name);
+        SetDepthCulling((hidden.states & CULLING_OFF) == 0);
+        double clocks = MeasureHiddenCase(hidden);
+        SetDepthCulling(true);
+        std::printf("gl_depth_culling: RESULT hidden pixels, %s: %.3f clocks a pixel\n", hidden.name, clocks);
+        if (hidden.states == 0 && plain == 0.0)
+            plain = clocks;
+        if (hidden.states != BLENDED_WATER || hidden.bottom != hidden.top || !gpuCulls)
+            continue;
+        char detail[96];
+        std::snprintf(detail, sizeof(detail), "%.3f clocks a pixel, %.3f with the depth test alone", clocks, plain);
+        Report(clocks < plain * 1.5, "window", "a blended, alpha tested texture shader draw is culled", detail);
+    }
+    SetLayerStates(0);
+    SetTexturing(false);
+    GLenum error = glGetError();
+    char detail[32];
+    std::snprintf(detail, sizeof(detail), "error 0x%04X", error);
+    Report(error == GL_NO_ERROR, "window", "the hidden pixels draw without an error", detail);
 }
 
 // --- Correctness
@@ -724,7 +921,7 @@ int main()
     if (!gl::SetSwapInterval(0))
         std::printf("gl_depth_culling: the swap interval stays as it was\n");
     std::printf("gl_depth_culling: start\n");
-    status::Start("gl_depth_culling", 3, status::Display::OVER_GPU);
+    status::Start("gl_depth_culling", 4, status::Display::OVER_GPU);
     uint64_t stamp = __builtin_ia32_rdtsc();
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     cyclesPerMicrosecond = static_cast<double>(__builtin_ia32_rdtsc() - stamp) / 250000.0;
@@ -746,6 +943,8 @@ int main()
     for (const Target &target : targets)
         TimeTarget(target);
     TimeDepthClears();
+    status::Begin("hidden pixels");
+    TimeHiddenPixels();
     status::Begin("scenes");
     for (size_t index = 0; index < std::size(targets); index++)
         CheckScenes(targets[index], targets[(index + 1) % std::size(targets)]);

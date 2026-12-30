@@ -77,7 +77,10 @@ choice is made with numbers. It is not a default, and the choice is the person's
   everything else lands. In `tests/gl_draw_cost` on a 1.4, the draws that copy 43 KB of vertices took between 84 and
   101 microseconds across builds whose changes never ran in those draws, while each build repeated its own figure within
   0.4. Judge an A/B by what the change runs, from interleaved runs of both builds (A, B, A, B: the console's own drift
-  stays under 0.3%), several of each, and treat a shift in an untouched path as layout, not as the change.
+  stays under 0.3%), several of each, and treat a shift in an untouched path as layout, not as the change. Small draws
+  move as well: the same source linked with its functions in three random orders (lld-link's `-order:@FILE`) took 6.4 to
+  7.7 microseconds for a repeated draw and 11.1 to 12.5 for one after a texture bind. To tell a small cost from layout,
+  link both versions in several random orders and compare the two groups; when they overlap, the difference is not proven.
 - **A wait inside a draw call is not always the push buffer's:** a staging ring too small for a frame's client arrays
   (section 11) makes the CPU wait for the GPU inside `glDrawRangeElements`. The frame statistics' line shows it as
   "staging waits" (`gl::GetStagingStatistics`), beside the push buffer's.
@@ -245,6 +248,17 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
   hidden (a BSP with visibility sets) gains little: the Quake3 port's world pass did not change measurably.
   `gl::SetDepthCullingEnabled(false)` turns the culling off, for measuring what it saves (`gl_fill_rate_lab`); leave
   it on.
+- **Keep big triangles from crossing the near end of the depth range.** One that does, by 1% of its area or by half, is
+  not culled at all: the GPU shades every pixel of it, those it then discards included. Behind nearer geometry a pixel
+  of such a quad cost 3.4 clocks, 0.52 with the quad cut into 16 strips (only the strip that crosses pays), 0.07 when
+  nothing crossed (debug kit, 640 x 480, four textures, `tests/gl_depth_culling`). Crossing the far end costs nothing,
+  and a triangle wholly outside the range next to nothing. It matters most to a sea or ground of big triangles under the
+  camera, and to a scene drawn in two depth ranges, where the farther range's near end lies in the middle of the view.
+  Measure before changing a mesh for it: one title clipped its sea at that end on the CPU, which saved 0.3 ms of GPU
+  time on a 1.4 and cost 0.37 ms of CPU time, because most of that sea was visible.
+- **Blending, the alpha test, texture shaders, long combiner set-ups, `glDepthRange` and depth writes turned off do not
+  stop the culling:** a hidden pixel costs 0.07 clocks with any or all of them (0.16 behind jagged geometry), a visible
+  one 2.9 with all of them.
 - **Z-cull needs a tiled depth buffer:** the window's depth buffer is tiled, and so are depth renderbuffers and
   multisampled depth buffers (`gpu::AllocateDepthBuffer`), up to five at a time, each with its own share of the 76,800
   depth compression tags the window's buffer leaves (19,200 at 1280 x 720 with 32-bit depth). A framebuffer object's
@@ -610,6 +624,7 @@ must too. Each was found on a console; xemu checks none.
     and window depth is z / w in single precision: equal bounds (glDepthRange(n, n), a far-plane sky) discard nearly
     every fragment (0 of 307,200 pixels on a 1.4 for n = 1, 0.99999 and 0.5). XODK widens a depth range narrower than
     1/32768 of the buffer's range to a margin either side (`WindowDepthRange` in the OpenGL engine; `tests/gl_depth_culling`).
+    A triangle that crosses CLIP_MIN is not culled early in any of its pixels; one that crosses CLIP_MAX is.
 19. The tiles outlive a quick reboot, and the GPU reads and writes every address inside a valid tile in the tile's
     layout, whatever the memory holds now. A title that left without its exit steps handed its colour tile over valid
     (0x034AC000 to 0x03BB3FFF, pitch 0x1400); the next title's push buffer was allocated inside it and the pusher read

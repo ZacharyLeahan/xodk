@@ -185,6 +185,7 @@ struct Theme {
     float statusLineGap;        // DrawStatus: the space under the name and under each line; 0: 6 under the name, 4 under a line
     float statusBlockGap;       // DrawStatus: the space under its last line, before what follows; 0: 6
     float treeRowHeight;        // DrawTree: its rows this tall (the tallest label where that is more); 0: TREE_ROW_HEIGHT, or that label + 4
+    Colour buttonAFill;         // GamepadGlyph's A button, the widgets' own hints included; alpha 0: the controller's green
 };
 
 // A plain theme: grey-blue glass with a blue accent. The default until SetTheme is called.
@@ -598,8 +599,8 @@ struct ButtonGlyph {
 // same shapes on a round button.
 [[nodiscard]] ButtonGlyph MediaGlyph(ButtonShape media);
 
-// The glyph of a controller's button: A, B, X, Y, BLACK and WHITE round in their colours on the controller, the rest
-// pills with their names (START, BACK, LT, RT).
+// The glyph of a controller's button: A, B, X, Y, BLACK and WHITE round in their colours on the controller (A in the
+// theme's buttonAFill where that is set, read when the glyph is made), the rest pills with their names (START, BACK, LT, RT).
 [[nodiscard]] ButtonGlyph GamepadGlyph(input::gamepad::Button button);
 
 // Draws glyph with its top left at x, y, size units tall (18 is the legend's size). Returns its width.

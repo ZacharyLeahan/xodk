@@ -119,7 +119,8 @@ State state;
 // --- The dash's theme
 
 // One green in four shades, off-white and grey text, and the flat surfaces' fills and edge.
-const Colour GREEN = ui::MakeColour(0x4CC538);
+const Colour GREEN = ui::MakeColour(0x459936);
+const Colour QUIET_GREEN = ui::FadeColour(GREEN, 0.8f);  // the activity log's times
 const Colour LIGHT_GREEN = ui::MakeColour(0x8BD97E);
 const Colour PALE_GREEN = ui::MakeColour(0xD2F0CD);
 const Colour DARK_GREEN = ui::MakeColour(0x2E6A22);
@@ -211,6 +212,7 @@ ui::Theme DashTheme()
     theme.flatShading = true;
     theme.litLampRing = ui::MakeColour(0xC2CCC4);
     theme.onLampFill = GREEN;
+    theme.buttonAFill = GREEN;
     theme.drawSurface = DrawFlatSurface;
     theme.stillSelection = true;
     theme.hideSelectionChevron = true;
@@ -2208,7 +2210,7 @@ void DrawLogTab(const View &view, const Rect &panel)
     float y = top;
     static std::string shortened;
     for (const LogLine &line : lines) {
-        ui::DrawText(panel.x + 12, y, line.time, ui::FadeColour(GREEN, 0.6f));
+        ui::DrawText(panel.x + 12, y, line.time, QUIET_GREEN);
         ui::DrawText(panel.x + 12 + timeWidth, y, ui::ShortenToWidth(line.text, panel.w - 24 - timeWidth, 1, shortened), ColourOf(line.kind));
         y += lineHeight;
     }

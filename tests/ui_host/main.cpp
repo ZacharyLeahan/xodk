@@ -1380,6 +1380,21 @@ void TestFlatShading()
         Check("a status block's lamp follows onLampFill (" + look + ")", fake_platform::GetDrawnChecksum() != statusOwn);
     }
     Check("the plain theme leaves onLampFill unset", ui::PlainTheme().onLampFill.a == 0);
+    // buttonAFill colours the A button's glyph and no other; unset, it is the controller's green.
+    ui::SetTheme(flat);
+    auto isColour = [](ui::Colour colour, uint32_t expected) {
+        ui::Colour wanted = ui::MakeColour(expected);
+        return colour.r == wanted.r && colour.g == wanted.g && colour.b == wanted.b && colour.a == wanted.a;
+    };
+    ui::Colour plainB = ui::GamepadGlyph(Button::B).colour;
+    Check("an unset buttonAFill is the controller's green", isColour(ui::GamepadGlyph(Button::A).colour, 0x47C83E));
+    ui::Theme ownButton = flat;
+    ownButton.buttonAFill = ui::MakeColour(0x459936);
+    ui::SetTheme(ownButton);
+    Check("buttonAFill colours the A button", isColour(ui::GamepadGlyph(Button::A).colour, 0x459936));
+    ui::Colour ownB = ui::GamepadGlyph(Button::B).colour;
+    Check("buttonAFill leaves the B button alone", ownB.r == plainB.r && ownB.g == plainB.g && ownB.b == plainB.b);
+    Check("the plain theme leaves buttonAFill unset", ui::PlainTheme().buttonAFill.a == 0);
     ui::SetTheme(flat);
     // A dark face (BLACK's, or a title's own) gets a ring as large as the face, one more draw; a light face none.
     auto readGlyph = [](const ui::ButtonGlyph &glyph, float size) {

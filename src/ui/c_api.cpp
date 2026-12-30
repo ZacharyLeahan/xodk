@@ -46,6 +46,7 @@ static_assert(offsetof(xodk_ui_theme, on_lamp_fill) == offsetof(ui::Theme, onLam
 static_assert(offsetof(xodk_ui_theme, tree_label_font) == offsetof(ui::Theme, treeLabelFont));
 static_assert(offsetof(xodk_ui_theme, status_block_gap) == offsetof(ui::Theme, statusBlockGap));
 static_assert(offsetof(xodk_ui_theme, tree_row_height) == offsetof(ui::Theme, treeRowHeight));
+static_assert(offsetof(xodk_ui_theme, button_a_fill) == offsetof(ui::Theme, buttonAFill));
 static_assert(XODK_UI_SURFACE_SELECTOR == static_cast<int>(ui::Surface::SELECTOR));
 static_assert(sizeof(xodk_ui_surface) == sizeof(ui::Surface) && sizeof(xodk_ui_surface_state) == sizeof(ui::SurfaceState));
 static_assert(XODK_UI_SURFACE_KEY == static_cast<int>(ui::Surface::KEY) && XODK_UI_SURFACE_CHOICE == static_cast<int>(ui::Surface::CHOICE));

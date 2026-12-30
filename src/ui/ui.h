@@ -104,6 +104,7 @@ typedef struct xodk_ui_theme {
     float status_line_gap;           // a status block's space under its name and each line; 0: 6 and 4
     float status_block_gap;          // the space under its last line; 0: 6
     float tree_row_height;           // a tree's rows this tall (the tallest label at the least); 0: XODK_UI_TREE_ROW_HEIGHT, or that label + 4
+    xodk_ui_colour button_a_fill;    // the controller's A button in hints; alpha 0: the controller's green
 } xodk_ui_theme;
 
 typedef enum xodk_ui_background {

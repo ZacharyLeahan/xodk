@@ -790,7 +790,8 @@ void SetEnvironment(GLenum target, GLenum name, const GLfloat *values)
         }
         return;
     }
-    MarkTexturesDirty(*context);
+    // The level of detail bias, the texture shader and the point sprite's coordinates are in no kept combiner set-up.
+    MarkTextureStagesDirty(*context);
 }
 
 // An environment value (glGetTexEnv) of the active unit, or false for a name that is not one.

@@ -324,11 +324,13 @@ struct TextureObject {
     GpuUse paletteUse;
     // The code that last uploaded its base image (UploadCallSite's return address), for the profiler's resources.
     uint32_t uploadSite = 0;
-    // IsComplete's last answer and everything it depended on: textureLevelGeneration (bumped by every image definition
-    // and storage change of any texture), the storage, the base and maximum levels, the minification filter and the
-    // target. Draws ask once per bound texture per state change, and the full check walks every mipmap level.
+    // Advanced by TextureImagesChanged at every image definition and storage change. The texture's own: with one number
+    // for all textures, an upload or the back buffer texture's swap had every texture checked again.
+    uint32_t imageSerial = 1;
+    // IsComplete's last answer and everything it depended on: imageSerial, the storage, the base and maximum levels, the
+    // minification filter and the target. Draws ask once per bound texture per state change, and the full check walks every mipmap level.
     struct CompletenessMemo {
-        uint32_t generation = 0;
+        uint32_t images = 0;
         const uint8_t *memory = nullptr;
         uint32_t levelCount = 0;
         GLint baseLevel = 0;
@@ -339,10 +341,10 @@ struct TextureObject {
     };
     mutable CompletenessMemo completeness;
     // WriteStage's arguments for this texture (emit/emit_textures.cpp) and everything they are worked out from:
-    // textureLevelGeneration, the storage, the target sampled and the sampling parameters. A bind sends them again
+    // imageSerial, the storage, the target sampled and the sampling parameters. A bind sends them again
     // without working them out (0.74 ms a frame of the Quake3 port's CPU samples on a 1.6, 200 draws a frame).
     struct StageInputs {
-        uint32_t generation = 0;
+        uint32_t images = 0;
         const uint8_t *memory = nullptr;
         Storage format = Storage::RGBA8;
         bool swizzled = false;
@@ -431,13 +433,11 @@ private:
 // level 0 only and need only that.
 [[nodiscard]] bool IsComplete(const TextureObject &texture);
 
-// Bumped whenever any texture's images or storage change, which makes every texture's completeness memo stale
-// (TextureObject::CompletenessMemo); TextureImagesChanged bumps it.
-extern uint32_t textureLevelGeneration;
-
-inline void TextureImagesChanged()
+// The texture's images or storage changed: what was worked out from them (TextureObject::CompletenessMemo, StageInputs)
+// is stale.
+inline void TextureImagesChanged(TextureObject &texture)
 {
-    textureLevelGeneration++;
+    texture.imageSerial++;
 }
 
 // The base format the environment sees of a complete texture.
@@ -523,6 +523,8 @@ void FreeTexture(Context &context, TextureObject &texture);
 
 // Marks the texture groups dirty: a binding, enable, image or parameter changed.
 void MarkTexturesDirty(Context &context);
+// The same for a change that is in no kept combiner set-up (CombinerSetupCache), which all stay.
+void MarkTextureStagesDirty(Context &context);
 
 // --- The texture stages (texture/stages.cpp)
 

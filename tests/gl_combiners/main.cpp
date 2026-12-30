@@ -557,6 +557,67 @@ void TestKeptWirings()
     CheckError("no error after the wirings in turn", GL_NO_ERROR);
 }
 
+// A kept wiring is taken again after draws whose set-ups are not kept (a texture shader's, a clip plane's) and after a
+// clear drawn as a quad: each draws its own result, and the draws in between theirs.
+void TestWiringsAcrossModes()
+{
+    BeginGroup("a kept wiring after a texture shader, a clip plane and a clear");
+    ResetState();
+    auto drawWiring = [](float x, const char *after) {
+        glEnable(GL_REGISTER_COMBINERS_NV);
+        SumInto(GL_COMBINER0_NV, GL_RGB, GL_CONSTANT_COLOR0_NV, GL_UNSIGNED_IDENTITY_NV, GL_ZERO, GL_UNSIGNED_IDENTITY_NV);
+        OutputSpareZero(GL_RGB);
+        SetConstant(GL_CONSTANT_COLOR0_NV, 0.8f, 0.0f, 0.4f);
+        Quad(x, 300.0f, 32.0f);
+        char name[64];
+        std::snprintf(name, sizeof(name), "the wiring %s", after);
+        CheckPixel(name, static_cast<int>(x) + 16, 316, 204, 0, 102, 2);
+        glDisable(GL_REGISTER_COMBINERS_NV);
+    };
+    drawWiring(20.0f, "at first");
+    glColor3f(0.0f, 0.6f, 0.0f);
+    glEnable(GL_TEXTURE_SHADER_NV);
+    Quad(60.0f, 300.0f, 32.0f);
+    glDisable(GL_TEXTURE_SHADER_NV);
+    CheckPixel("the texture shader's draw", 76, 316, 0, 153, 0, 2);
+    drawWiring(100.0f, "after a texture shader");
+    GLuint bound = NewTexture(GL_TEXTURE_2D);
+    const GLubyte blue[4] = {0, 0, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, blue);
+    drawWiring(340.0f, "before a bind under the texture shader");
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glEnable(GL_TEXTURE_SHADER_NV);
+    glTexEnvi(GL_TEXTURE_SHADER_NV, GL_SHADER_OPERATION_NV, GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, bound);
+    Quad(380.0f, 300.0f, 32.0f);
+    glTexEnvi(GL_TEXTURE_SHADER_NV, GL_SHADER_OPERATION_NV, GL_NONE);
+    glDisable(GL_TEXTURE_SHADER_NV);
+    CheckPixel("the texture bound under the texture shader", 396, 316, 0, 0, 255, 2);
+    drawWiring(420.0f, "after a bind under the texture shader");
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteTextures(1, &bound);
+    // The plane keeps window x below 156: the quad's left half.
+    const GLdouble plane[4] = {-1.0, 0.0, 0.0, 156.0};
+    glClipPlane(GL_CLIP_PLANE0, plane);
+    glEnable(GL_CLIP_PLANE0);
+    glColor3f(0.0f, 0.6f, 0.0f);
+    Quad(140.0f, 300.0f, 32.0f);
+    glDisable(GL_CLIP_PLANE0);
+    CheckPixel("the clipped draw's kept half", 146, 316, 0, 153, 0, 2);
+    drawWiring(180.0f, "after a clip plane");
+    drawWiring(220.0f, "again");
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(260, 300, 32, 32);
+    glClearColor(0.0f, 0.0f, 0.6f, 1.0f);
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_SCISSOR_TEST);
+    drawWiring(300.0f, "after a clear");
+    CheckError("no error after the modes in turn", GL_NO_ERROR);
+}
+
 // More wirings in turn than the GL keeps (CombinerWirings): each still draws its own result at every turn, the ones
 // that lost their slot included.
 void TestManyWiringsInTurn()
@@ -1447,6 +1508,7 @@ int main()
     TestCombinerBasics();
     TestFullChain();
     TestKeptWirings();
+    TestWiringsAcrossModes();
     TestManyWiringsInTurn();
     TestSwitchingCombiners();
     TestDot3BumpMapping();

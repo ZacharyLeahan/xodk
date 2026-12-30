@@ -376,8 +376,10 @@ bool SetPixelPipelineCapability(Context &context, GLenum capability, bool enable
         CombinerWiringChanged(context);
         return true;
     case GL_TEXTURE_SHADER_NV:
+        if (context.state.textureShaders.enabled == enabled)
+            return true;
         context.state.textureShaders.enabled = enabled;
-        MarkTexturesDirty(context);
+        MarkTextureStagesDirty(context);
         return true;
     default:
         return false;

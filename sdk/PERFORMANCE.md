@@ -199,6 +199,24 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
 - **Fewer combiner stages cost less fill:** the same port's world pass went from 7 to 5 general stages and its dynamic
   light pass from 8 to 5 (a specular power of 8 instead of 16; the gloss multiply and the highlight's add moved into the
   final combiner's E x F): about 10-14 to 9-10 ms.
+- **A pixel costs its combiners or its textures, whichever is slower, not both.** GPU clocks a pixel (233 MHz; one clock
+  over a 720p screen is 4 ms) for full-screen layers of DXT1 textures at about one texel a pixel, on a debug kit
+  (`tests/gl_fill_cost`):
+
+  | General stages | 1-2 | 3-4 | 5-6 | 7-8 |
+  |---|---|---|---|---|
+  | without textures | 0.26 | 0.51 | 0.76 | 1.01 |
+
+  | Textures | 1 | 2 | 3 | 4 |
+  |---|---|---|---|---|
+  | all bilinear (`GL_LINEAR_MIPMAP_NEAREST`) | 0.33 | 0.35 | 0.67 | 0.70 |
+  | one trilinear (`GL_LINEAR_MIPMAP_LINEAR`), the rest bilinear | 0.33 | 0.35 | 0.67 | 0.70 |
+  | two trilinear | | 0.66 | 0.97 | 1.00 |
+  | all trilinear | 0.33 | 0.66 | 1.00 | 1.3-1.4 |
+
+  So stages are saved in pairs (8 to 7 saves nothing), and removing them gains nothing while the textures cost more.
+  Four trilinear textures cost more than eight stages: with two of them bilinear the two are even. Keep trilinear on the
+  textures whose change of mipmap level shows.
 - **Dynamic lights drawn only where they reach:** draw a light's pass over only the triangles of the surfaces inside its
   sphere, scissored to the sphere's rectangle on screen (its centre and radius projected; the whole screen when the
   sphere holds the eye), and draw all lights' passes together after the scene rather than between its batches (each
@@ -403,7 +421,10 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   A 3-byte attribute (a `GL_UNSIGNED_BYTE` colour of size 3, say) is converted on the CPU at every draw: about 20 ms
   a frame for one city's secondary colours on a 1.6 (Second Reality Remastered), gone once stored as 4 bytes or floats.
 - **Indices always go into the push buffer** (no index fetch on the NV2A), two bytes each. Use 16-bit indices (copied as
-  they are) with `glDrawRangeElements` or an element array buffer, so the range is not scanned.
+  they are) with `glDrawRangeElements` or an element array buffer, so the range is not scanned. A static mesh's indices
+  are seldom in the processor's caches: XODK prefetches them, which took a draw of 942 such indices from 20.4 to 15.7
+  microseconds on a debug kit (11.1 with them cached; `chunk_indices` in `tests/gl_draw_cost`). Fewer indices cost less
+  still: strips joined by repeated indices take 2 to 2.5 a quad on a grid where a list takes 6.
 - **Fewer, larger draws:** merge static geometry by material. RedBaboon went from 41 to a locked 60 fps on a 1.6 by baking
   static meshes' lighting, an unlit fast path, cheaper vertex programs, culling in chunks of about 1 000 triangles and
   terrain LOD. The Quake3 port's fight went from 34.9 to 40.4 fps (about 230 to 186 draws a frame, the worst frame 248
@@ -415,6 +436,10 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   separate pages took. Its head-up display drew each digit as a texture of its own; one 512 x 128 atlas made a number
   one draw. A batch key that no longer changes the draw (a "lit by a dynamic light" flag once the lights are drawn in
   their own pass) splits batches for nothing.
+- **Kept combiner set-ups outlast a clear, a render target switch and a texture shader.** Each used to make the GL build
+  every set-up again at its next draw: a draw after a texture shader was turned on and off went from 42.7 to 25.9
+  microseconds on a debug kit (`wirings_texture_shader` in `tests/gl_draw_cost`). A texture's parameters
+  (`glTexParameter`), its images and clip planes still do, so set parameters once, at load.
 - **State set again to the value it holds costs nothing:** a matrix call, `glPopMatrix`, `glViewport`, `glDepthRange`,
   an enable or a combiner input that leaves the state as it was marks nothing to send (the Quake3 port's draws that sent
   the transform went from 61% to 37% once such calls stopped counting).

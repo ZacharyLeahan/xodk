@@ -22,8 +22,8 @@
 #                    stdlib/ holds the C and C++ standard libraries' headers (XODK's additions, the socket headers
 #                    <sys/socket.h>, <netdb.h>, <winsock2.h>, ...; c/ picolibc, c++/v1 libc++)
 #         lib/       libxodk.a: XODK with SDL3, GLES and the third-party code XODK uses inside; the standard libraries
-#         bin/       cxbe, extract-xiso, vertex_program_assembler, texture_compressor, title_image, the kernel import check,
-#                    compiler wrappers,
+#         bin/       cxbe, extract-xiso, vertex_program_assembler, texture_compressor, title_image, adpcm_encoder,
+#                    the kernel import check, compiler wrappers,
 #                    xodk (deploying to a console, xemu for debugging, the VS Code files)
 #         share/     read-only data titles put on their discs: certificates/mozilla_ca_bundle.pem (MPL-2.0, from
 #                    third_party/ca_certificates; xodk.mk's XODK_CA_BUNDLE = yes copies it) and fonts/vegur_regular.otf,

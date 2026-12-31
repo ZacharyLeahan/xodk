@@ -48,6 +48,40 @@ frame (0.67 ms) and the APU's interrupt marks it `STOPPED`: 0.4 to 0.5 ms on ave
 most by default, else `TIMED_OUT`); `RestartVoice(voice)` plays a static voice again from its start. A release
 (`ReleaseVoice`) stays `STOPPING` for its envelope's release time.
 
+## Compressed sounds (Xbox ADPCM)
+
+The voices decode Xbox ADPCM in hardware: 36 bytes for every 64 samples of a channel, 28% of 16-bit PCM, at no CPU cost.
+`bin/adpcm_encoder` makes the files on the PC:
+
+```
+adpcm_encoder [--loop] INPUT.wav OUTPUT.wav
+```
+
+- **Input:** 16-bit PCM WAV, mono or stereo. **Output:** a WAV file with format tag 0x0069 at the same sample rate. It
+  prints the signal to noise; pure tones reach about 40 dB, noisy effects 16 to 28 dB. Listen to quiet, clean sounds and
+  keep them in PCM if the noise is audible.
+- **Length:** a block is 64 samples. Without `--loop`, silence fills the last block and the `fact` chunk holds the number
+  of samples before it. With `--loop`, the whole sound is resampled to the nearest whole number of blocks, so nothing is
+  added at the loop point; `fact` then counts all samples. This changes the pitch by at most 32 samples in the
+  sound's length (2.5 cents for a second at 22 050 Hz, more for shorter loops); the tool prints the change.
+- **Errors:** exit code 1 for a file it cannot read, encode or write, 2 for a wrong command line; no output file is left. The
+  same input gives the same output, so it fits a make rule:
+
+```make
+build/xbox/sounds/%.wav: sounds/%.wav
+	@mkdir -p $(@D)
+	$(XODK)/bin/adpcm_encoder $< $@
+```
+
+Play the `data` chunk with `Codec::ADPCM`, from contiguous memory, its size a whole number of blocks (36 bytes a channel):
+
+```cpp
+const apu::Sound explosion{{blocks, bytes}, {22050, 1, 0, apu::Codec::ADPCM, apu::VoiceType::STATIC_2D}};
+```
+
+- SDL's WAV loader does not read format 0x0069; `samples/audio/audio_stream` reads the chunks itself.
+- PC players that treat the format as plain IMA ADPCM (ffmpeg does) play 65 samples a block, 1.5% slow.
+
 ## Gain staging
 
 - **Assets at one peak:** normalise every sound to the same peak (about -1 dBFS) when it is made, so that a gain means the

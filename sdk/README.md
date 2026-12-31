@@ -98,8 +98,8 @@ xodk/
     libc.a  libc++.a  libc++abi.a  libunwind.a  libclang_rt.builtins.a   the standard libraries
     sdl_opengl.o  links SDL's OpenGL support into titles that use OpenGL with SDL (xodk.mk decides)
   bin/            cxbe (EXE to XBE), extract-xiso (disc images), vertex_program_assembler, texture_compressor (DDS files),
-                  title_image (title and save images), check_kernel_imports.py, compact_unwind_tables.py,
-                  xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
+                  title_image (title and save images), adpcm_encoder (Xbox ADPCM WAV files),
+                  check_kernel_imports.py, compact_unwind_tables.py, xodk-cc / xodk-c++ / xodk-link / xodk-ar, xodk
   make/           toolchain.mk and rules.mk (xodk.mk includes them), print_flags.mk (for bin/xodk-cc)
   share/          certificates/mozilla_ca_bundle.pem: the certificate authorities for HTTPS (XODK_CA_BUNDLE = yes puts it on the disc)
                   fonts/vegur_regular.otf, vegur_bold.otf, vegur_light.otf: Vegur (CC0-1.0), a font family for menus and
@@ -179,7 +179,7 @@ and exceptions when the Makefile sets `XODK_EXCEPTIONS := yes` ([porting](docs/p
 | [`docs/opengl.md`](docs/opengl.md) | OpenGL 1.5 and ES 1.1: what is there, context attributes, memory per mode, 16-bit colour, draw costs, measuring GPU time, frame statistics, text on screen, S3TC |
 | [`docs/shaders.md`](docs/shaders.md) | `xodk::graphics::shader` for titles on the push buffer: vertex programs (vs.1.1, `!!ARBvp1.0`, `!!VP1.1`) and pixel setups (ps.1.0 to ps.1.3, or built in code) assembled at run time, their limits and diagnostics |
 | [`docs/effects.md`](docs/effects.md) | the effects cookbook: each look, the NV2A feature that makes it, the sample to copy, its cost; quality tiers at 720p |
-| [`docs/audio.md`](docs/audio.md) | sound effects on a voice pool, stopping and restarting voices, gain staging; the DSP effects: I3DL2 reverb, effect chains, speaker mode, measured costs |
+| [`docs/audio.md`](docs/audio.md) | sound effects on a voice pool, stopping and restarting voices, Xbox ADPCM files (`bin/adpcm_encoder`), gain staging; the DSP effects: I3DL2 reverb, effect chains, speaker mode, measured costs |
 | [`docs/files.md`](docs/files.md) | safe saves, INI and JSON settings files, zip archives |
 | [`docs/networking.md`](docs/networking.md) | POSIX and Winsock sockets, `xodk::network`, limits, TLS and HTTPS |
 | [`docs/live.md`](docs/live.md) | Xbox Live: what works today, which service a console signs in to, signing in, states and results, a user's state, the NAT type, sessions (hosting, searching, joining, what sockets do with a secure address, a lost console), friends, invitations, notifications, leaderboards, a dashboard's part (profiles, the console's account for each service, console registration), what Live costs, diagnostics, testing against a service |

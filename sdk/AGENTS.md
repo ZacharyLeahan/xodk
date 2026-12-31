@@ -45,7 +45,7 @@ what to trade.
 | Files, saves, INI/JSON, archives | `docs/files.md` |
 | A title's icon in dashboards, the picture beside its saves | `docs/system.md`, "Title images" |
 | Network, sockets, TLS, HTTPS | `docs/networking.md` |
-| An Xbox Live title: sign-in, sessions between consoles, sockets over secure addresses, NAT, friends, invitations, leaderboards, test builds, debugging | `agents/live.md` (the rules), `docs/live.md` (the reference) |
+| An Xbox Live title: sign-in, sessions between consoles, sockets over secure addresses, NAT, friends, invitations, messages, leaderboards, test builds, debugging | `agents/live.md` (the rules), `docs/live.md` (the reference) |
 | A dashboard or launcher: Xbox Live profiles, switching services, registering the console; other titles' names and icons, starting them | `docs/live.md`, "For a dashboard"; `docs/system.md` |
 | Video playback | `docs/media.md` |
 | Porting PC/XDK code or bundled libraries | `docs/porting.md` |

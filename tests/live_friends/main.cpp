@@ -2,32 +2,33 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The Live friends test: one of two consoles whose users become friends at an online service, through the public API
-// alone (<xodk/live/friends.hpp>, <xodk/live/statistics.hpp>, <xodk/live/sessions.hpp>). The build picks the role
-// (LIVE_FRIENDS_ROLE); tests/live_friends/run_pair.py runs the two side by side.
+// alone (<xodk/live/friends.hpp>, <xodk/live/messages.hpp>, <xodk/live/statistics.hpp>, <xodk/live/sessions.hpp>). The
+// build picks the role (LIVE_FRIENDS_ROLE); tests/live_friends/run_pair.py runs the two side by side.
 //
 //     first    signs in and watches its friends list. When the list holds a friend, it sees that friend leave it as
 //              the second console removes the friendship. It sees the second user's request and declines it at once,
 //              declines the next one 25 s after it showed, sees a third one and accepts it. It sees the friend's
 //              state, hosts a session, names it in its own state and invites the friend: the first invitation is
 //              declined, taken back and sent again, the second accepted. It writes its leaderboard entry, reads the
-//              friend's values and the board's first page with both users on it, mutes the friend and ends the mute.
-//              At last it removes the friend, waits for the second user's new request and accepts it, which leaves
-//              the two friends
+//              friend's values and the board's first page with both users on it, sends the friend the longest text a
+//              message takes and reads the answer, mutes the friend and ends the mute. At last it removes the
+//              friend, waits for the second user's new request and accepts it, which leaves the two friends
 //     second   signs in and removes the first user (whose id and gamertag the runner hands it in a file beside the
 //              title) from its list when it is there. It asks for a gamertag no user has, then asks the first user
 //              by gamertag twice (the first user declines one at once and one after the second user has fetched the
 //              service's verdict), asks again by id and sees that request accepted, and is refused a request by
 //              gamertag at once. It publishes a state with title data, sees the first user's, is told
 //              of the invitation, declines it, accepts the next one and finds the session it names. It writes its
-//              leaderboard entry and reads the first user's values and the board. At last it sees the friend gone,
+//              leaderboard entry and reads the first user's values and the board, reads the first user's message, marks
+//              and deletes it and answers. At last it sees the friend gone,
 //              asks again and sees the request accepted
 //
 // The two keep in step through the service alone: each waits for what the other's calls make of its own list and of
 // the board. Each check prints PASS or FAIL to the debug output ("live_friends: PASS ...") and the run ends with
 // "live_friends: done, N passed, M failed". A sign-in writes to the console as every title's does: the machine
 // account's configuration sector, the ticket cache and list files (whose sizes the run checks at its end) and, when
-// a server says the clock is off, the clock. At the service the users' friends lists, mute lists and leaderboard
-// entries change.
+// a server says the clock is off, the clock. At the service the users' friends lists, mute lists, inboxes
+// and leaderboard entries change.
 
 #include <algorithm>
 #include <array>
@@ -430,6 +431,118 @@ void ReadLeaderboard(live::UserId firstUser, live::UserId secondUser)
           nextWins.integer);
 }
 
+// --- The messages
+
+// What the first user writes: 255 UTF-16 units with letters of one, two and three bytes, the longest a message takes.
+std::string MakeLongText()
+{
+    std::string text = "First: caf\xC3\xA9, 10 \xE2\x82\xAC ";
+    constexpr size_t UNITS_SO_FAR = 18;
+    text.append(live::MAX_MESSAGE_TEXT_UNITS - UNITS_SO_FAR, '.');
+    return text;
+}
+
+constexpr std::string_view ANSWER_TEXT = "Second: got it";
+// A user id no service gave out.
+constexpr live::UserId UNKNOWN_USER = 0x0009FFFFFFFFFFF0;
+
+std::array<live::Message, live::MAX_MESSAGES> inbox;
+size_t inboxCount = 0;
+
+// Runs a message request that has started to its end; returns its result.
+live::Result FinishMessages(live::Result started)
+{
+    if (started != live::Result::SUCCESS)
+        return started;
+    static_cast<void>(WaitFor(REQUEST_LIMIT, [] {
+        return live::GetMessagesRequestResult(PORT) != live::Result::RUNNING;
+    }));
+    return live::GetMessagesRequestResult(PORT);
+}
+
+// Reads the inbox; the newest text message of a user, or null.
+const live::Message *FindTextFrom(live::UserId user)
+{
+    inboxCount = live::GetMessages(PORT, inbox);
+    for (size_t index = 0; index < inboxCount; index++) {
+        if (inbox[index].sender == user && inbox[index].hasText)
+            return &inbox[index];
+    }
+    return nullptr;
+}
+
+// Watches the user's inbox and deletes what earlier runs left in it.
+void EmptyInbox()
+{
+    status::Begin("the user's inbox");
+    live::Result watching = live::WatchMessages(PORT);
+    static_cast<void>(WaitFor(REQUEST_LIMIT, [] {
+        return live::GetInboxResult(PORT) != live::Result::RUNNING;
+    }));
+    Check(watching == live::Result::SUCCESS && live::GetInboxResult(PORT) == live::Result::SUCCESS, "the user's inbox is watched and fetched",
+          "%s, then \"%s\"", live::DescribeResult(watching), live::DescribeResult(live::GetInboxResult(PORT)));
+    size_t found = live::GetMessages(PORT, inbox);
+    size_t deleted = 0;
+    for (size_t index = 0; index < found; index++)
+        deleted += FinishMessages(live::DeleteMessage(PORT, inbox[index].id)) == live::Result::SUCCESS ? 1 : 0;
+    Check(deleted == found, "every message an earlier run left is deleted", "%u of %u", static_cast<unsigned>(deleted), static_cast<unsigned>(found));
+}
+
+// Waits for the friend's text, fetches it, marks it as read and deletes it.
+void ReceiveText(live::UserId friendId, std::string_view wanted)
+{
+    bool arrived = WaitFor(PAIR_WAIT, [friendId] {
+        return FindTextFrom(friendId) != nullptr;
+    });
+    const live::Message *found = FindTextFrom(friendId);
+    Check(arrived && found != nullptr, "the friend's message arrives without a new sign-in", "%u messages in the inbox", static_cast<unsigned>(inboxCount));
+    if (found == nullptr)
+        return;
+    const live::Message message = *found;
+    const live::Friend *sender = FindFriend(friendId);
+    Check(message.kind == live::MessageKind::TITLE && message.titleId == xodk::title::GetTitleId() && !message.read && !message.hasVoice && sender != nullptr &&
+              message.gamertag == sender->gamertag,
+          "it is a new text of this title with the friend's gamertag", "message %u of \"%s\", title %08X, sent %" PRIu64, static_cast<unsigned>(message.id),
+          message.gamertag.data(), static_cast<unsigned>(message.titleId), message.sentTime);
+    std::array<char, live::MESSAGE_TEXT_BYTES> text{};
+    live::Result read = FinishMessages(live::StartReadMessageText(PORT, message.id));
+    bool hasText = live::GetMessageText(PORT, message.id, text);
+    Check(read == live::Result::SUCCESS && hasText && wanted == text.data(), "its text is what the friend wrote", "%s, %u bytes: \"%.40s\"",
+          live::DescribeResult(read), static_cast<unsigned>(std::strlen(text.data())), text.data());
+    live::Result marked = FinishMessages(live::MarkMessageRead(PORT, message.id));
+    // The mark is the service's: a new list of the inbox has it.
+    events.clear();
+    static_cast<void>(live::WatchMessages(PORT));
+    live::Event changed{};
+    bool isListed = WaitForEvent(live::EventKind::MESSAGES_CHANGED, REQUEST_LIMIT, &changed);
+    found = FindTextFrom(friendId);
+    Check(marked == live::Result::SUCCESS && isListed && found != nullptr && found->read, "it is marked as read at the service", "%s",
+          live::DescribeResult(marked));
+    live::Result deleted = FinishMessages(live::DeleteMessage(PORT, message.id));
+    static_cast<void>(live::WatchMessages(PORT));
+    isListed = WaitForEvent(live::EventKind::MESSAGES_CHANGED, REQUEST_LIMIT, &changed);
+    Check(deleted == live::Result::SUCCESS && isListed && FindTextFrom(friendId) == nullptr, "and deleted there", "%s", live::DescribeResult(deleted));
+}
+
+// The first user writes to the friend and to a user who does not exist; the friend reads that and answers.
+void ExchangeMessages(live::UserId friendId, bool isFirst)
+{
+    status::Begin("the messages");
+    if (!isFirst)
+        ReceiveText(friendId, MakeLongText());
+    const std::array<live::UserId, 2> recipients = {friendId, UNKNOWN_USER};
+    const std::string text = isFirst ? MakeLongText() : std::string(ANSWER_TEXT);
+    live::Result sent = FinishMessages(live::SendTextMessage(PORT, std::span(recipients).first(isFirst ? 2 : 1), text));
+    live::Result friendResult = live::GetMessageSendResult(PORT, 0);
+    Check(sent == live::Result::SUCCESS && friendResult == live::Result::SUCCESS, "a text is sent to the friend",
+          "%s, for the friend \"%s\", service code 0x%08X", live::DescribeResult(sent), live::DescribeResult(friendResult), static_cast<unsigned>(live::GetServiceCode()));
+    if (!isFirst)
+        return;
+    live::Result unknownResult = live::GetMessageSendResult(PORT, 1);
+    Check(unknownResult == live::Result::SERVICE_FAILED, "a second recipient who does not exist is refused alone", "%s", live::DescribeResult(unknownResult));
+    ReceiveText(friendId, ANSWER_TEXT);
+}
+
 #if defined(LIVE_FRIENDS_ROLE_FIRST)
 
 // --- The first console
@@ -547,6 +660,7 @@ void RunRole(live::UserId user)
     status::Begin("the first user's list");
     live::Result watching = live::WatchFriends(PORT);
     Check(watching == live::Result::SUCCESS, "the first user's list is watched", "%s", live::DescribeResult(watching));
+    EmptyInbox();
     TakeMemory();
     // What the runner hands the second console.
     Info("pair: first user %016" PRIX64, user);
@@ -634,6 +748,7 @@ void RunRole(live::UserId user)
     WriteOwnStatistics(user, FIRST_RATING, FIRST_WINS);
     ReadStatisticsOf(friendId, SECOND_RATING, SECOND_WINS, "the first user reads the friend's rating and wins");
     ReadLeaderboard(user, friendId);
+    ExchangeMessages(friendId, true);
 
     status::Begin("the mute list");
     std::array<live::UserId, live::MAX_MUTED_USERS> muted;
@@ -769,6 +884,7 @@ void RunRole(live::UserId user)
         return;
     live::Result watching = live::WatchFriends(PORT);
     Check(watching == live::Result::SUCCESS, "the second user's list is watched", "%s", live::DescribeResult(watching));
+    EmptyInbox();
     // The run starts from two users who are not friends: a friendship that stands is ended first.
     RunFrames(std::chrono::seconds(3));
     if (FindFriend(friendId) != nullptr) {
@@ -879,6 +995,7 @@ void RunRole(live::UserId user)
     WriteOwnStatistics(user, SECOND_RATING, SECOND_WINS);
     ReadStatisticsOf(friendId, FIRST_RATING, FIRST_WINS, "the second user reads the friend's rating and wins");
     ReadLeaderboard(friendId, user);
+    ExchangeMessages(friendId, false);
 
     status::Begin("the friendship ended and made anew");
     bool isGone = WaitForFriend(friendId, PAIR_WAIT, [](const live::Friend *entry) {

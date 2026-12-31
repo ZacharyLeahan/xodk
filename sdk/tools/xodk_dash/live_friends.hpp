@@ -14,6 +14,7 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -45,7 +46,7 @@ inline constexpr float SCROLLBAR_ROOM = 8;
 
 // The dialog and its two panes.
 struct Layout {
-    Box frame;            // the dialog: across the screen but for a margin, from top to bottom
+    Box frame;            // the dialog
     Box profile;          // the left pane, under the dialog's title
     Box friends;          // the right pane
     float rowTextWidth;   // the room for a friend's gamertag and status in a row with two actions and a scrollbar
@@ -59,8 +60,12 @@ struct Layout {
 // open, which covers the screen, else the tab's panel, right of the console card.
 [[nodiscard]] Box GetQuestionArea(bool profileDialogOpen, const Box &screen, const Box &tabPanel);
 
-// The dialog on a canvas screenWidth units wide (640 or 854), between top and bottom, with a title titleHeight high:
-// the left pane takes two fifths of the room, at most 300 units.
+// The dialog's largest size: the width a 640-unit screen has room for, and the height of the profile's facts.
+inline constexpr float MOST_DIALOG_WIDTH = 616;
+inline constexpr float MOST_DIALOG_HEIGHT = 300;
+
+// The dialog on a canvas screenWidth units wide (640 or 854), in the middle of the room between top and bottom, with a
+// title titleHeight high: the left pane takes two fifths of its width.
 [[nodiscard]] Layout PlaceDialog(float screenWidth, float top, float bottom, float titleHeight);
 
 // --- A friend's row
@@ -85,6 +90,7 @@ struct Entry {
 
 // What a row's buttons do.
 enum class RowAction : uint8_t {
+    MESSAGE,  // opens the chat with a friend (live_messages.hpp)
     REMOVE,   // ends a friendship, after a question
     ACCEPT,   // answers a request that was received
     DECLINE,
@@ -105,7 +111,7 @@ struct Row {
 };
 
 // A request received: "REQUEST RECEIVED" with ACCEPT and DECLINE; a request sent: "REQUEST SENT" with CANCEL; a
-// friend: "OFFLINE", "ONLINE", or in a title (IsInTitle) "PLAYING %s", with REMOVE.
+// friend: "OFFLINE", "ONLINE", or in a title (IsInTitle) "PLAYING %s", with MESSAGE and REMOVE.
 [[nodiscard]] Row DescribeRow(const Entry &entry);
 
 // --- The titles friends are in
@@ -169,12 +175,12 @@ inline constexpr const char *NO_FRIENDS = "NO FRIENDS";
 // What the right pane shows.
 enum class Phase : uint8_t {
     UNAVAILABLE,        // why the pane cannot be used, and nothing else
-    NEEDS_PASSCODE,     // the profile signs in with a pass code: the pane's button asks for it
+    LOGGED_OUT,         // the profile is not logged in: LOG IN, in the left pane, does
     ENTERING_PASSCODE,  // the pass code's four inputs are taken from the pad
-    SIGNING_IN,
-    LOADING,            // signed in: the list is fetched
+    LOGGING_IN,
+    LOADING,            // logged in: the list is fetched
     READY,              // the list, and ADD FRIEND
-    FAILED,             // the sign-in failed or ended: the step and the reason, and the pane's button tries again
+    FAILED,             // the login failed or ended: the step and the reason, and the pane's button tries again
 };
 
 // Whether the pane can be used, and its line when it cannot.
@@ -183,27 +189,23 @@ struct Availability {
     std::string reason;
 };
 
-// The pane signs the profile in at the highlighted service (highlighted: its row in services), which lists it, so it
-// needs that service to be the active one (active: the saved service's row, -1 for none) and the network. The
+// The profile logs in to the highlighted service (highlighted: its row in services), which lists it, so that service
+// is to be the active one (active: the saved service's row, -1 for none), the console registered with it (registered)
+// and the network up. The
 // reasons, the first that holds: "RECORD NOT VALID" for a profile whose record could not be read, "NO SERVICE" for a
 // row beyond the table, "NO FRIENDS SERVICE ON DEFAULT" for Default (the original service is gone), "NO ACTIVE
-// SERVICE", "ENABLE NAME TO MANAGE FRIENDS", then the network's own reason (live_profiles::GetAvailability).
+// SERVICE", "ENABLE NAME TO MANAGE FRIENDS", "CONSOLE NOT REGISTERED WITH NAME", then the network's own reason (live_profiles::GetAvailability).
 [[nodiscard]] Availability GetAvailability(const std::vector<live_services::Service> &services, int highlighted, int active, bool recordValid,
-                                           const live_profiles::Availability &network);
+                                           bool registered, const live_profiles::Availability &network);
 
-// The phase the pane opens in: UNAVAILABLE, NEEDS_PASSCODE for a profile with a pass code, else SIGNING_IN.
-[[nodiscard]] Phase GetOpeningPhase(bool available, bool requiresPasscode);
-
-// Whether Live holds a sign-in of the dialog's in this phase: it is signed out before the dialog closes, before the
-// profile is deleted and when the pane becomes unavailable.
+// Whether Live holds the profile's sign-in in this phase: the button in the left pane is then LOG OUT.
 [[nodiscard]] bool HoldsSignIn(Phase phase);
 
-// The pane's line while it lists nothing: "SIGNING IN...", "LOADING FRIENDS...", "PASS CODE NEEDED", "ENTER PASS
+// The pane's line while it lists nothing: "LOGGING IN...", "LOADING FRIENDS...", "NOT LOGGED IN", "ENTER PASS
 // CODE"; empty for the phases whose line is made elsewhere (UNAVAILABLE's reason, FAILED's step) and for READY.
 [[nodiscard]] const char *GetPhaseLine(Phase phase);
 
-// The button under the pane: "ADD FRIEND" while READY, "ENTER PASS CODE" while one is needed, "TRY AGAIN" after a
-// failure; null for the phases without one.
+// The button under the pane: "ADD FRIEND" while READY, "TRY AGAIN" after a failure; null for the phases without one.
 [[nodiscard]] const char *GetPaneButton(Phase phase);
 
 // How long LOADING waits for the list's first change before it shows the list the sign-in found: Live reports
@@ -240,31 +242,80 @@ struct SessionFacts {
 
 // What the dialog's highlight is on.
 enum class Area : uint8_t {
-    PROFILE,  // the left pane's DELETE
-    ROW,      // an action of a friend's row
+    STAY,     // the left pane's STAY LOGGED IN, over LOG IN
+    LOGIN,    // the left pane's LOG IN or LOG OUT
+    PROFILE,  // the left pane's DELETE, right of it
+    ROW,      // an action of a row
     BUTTON,   // the right pane's button
 };
 
 struct Focus {
     Area area = Area::PROFILE;
-    int row = 0;     // the friend's row, kept while the highlight is elsewhere
+    int row = 0;     // the row of the right pane, kept while the highlight is elsewhere
     int action = 0;  // the row's action, from the left
 
     bool operator==(const Focus &other) const = default;
 };
 
-// focus made valid for the pane: on a row only while there are rows, on the button only while the pane has one, and
-// on an action the row has; else on the pane's button, or on DELETE.
-[[nodiscard]] Focus ClampFocus(Focus focus, std::span<const Entry> friends, bool hasButton);
+// The rows of the right pane the highlight can be on: the friends, each with its actions, or the INBOX tab's users
+// (live_messages::Conversation), each of which is one thing to press.
+class PaneRows {
+public:
+    PaneRows() = default;
+    template <typename Entries>
+        requires std::convertible_to<const Entries &, std::span<const Entry>>
+    PaneRows(const Entries &friends) : friends(friends)
+    {
+    }
+
+    [[nodiscard]] static PaneRows OfConversations(size_t count);
+    [[nodiscard]] int GetCount() const;
+    [[nodiscard]] int GetActionCount(int row) const;
+
+private:
+    std::span<const Entry> friends;
+    size_t conversationCount = 0;
+};
+
+// focus made valid for the dialog: on a row only while there are rows, on the button only while the pane has one, on an
+// action the row has, and on LOG IN and STAY LOGGED IN only while they can be pressed (canLogin, canStay); else on the
+// pane's button, on LOG IN, or on DELETE.
+[[nodiscard]] Focus ClampFocus(Focus focus, const PaneRows &paneRows, bool hasButton, bool canLogin, bool canStay = false);
 
 // Moves the highlight: up and down along the rows and from the last one to the pane's button and back; left and right
 // along a row's actions; left from a row's first action and from the button to DELETE, and right from DELETE back
-// into the right pane (the row it left, else the button).
-void MoveFocus(Focus &focus, live_profiles::Direction direction, std::span<const Entry> friends, bool hasButton);
+// into the right pane (the row it left, else the button); left from DELETE to LOG IN and back; up from both to STAY
+// LOGGED IN, down from it to LOG IN, and right from it into the right pane.
+void MoveFocus(Focus &focus, live_profiles::Direction direction, const PaneRows &paneRows, bool hasButton, bool canLogin, bool canStay = false);
 
 // The focus after the list was read again: on the row of the user it was on (focusedUser; 0 for none) when the list
 // still has it, else clamped.
-[[nodiscard]] Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friends, bool hasButton);
+[[nodiscard]] Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friends, bool hasButton, bool canLogin,
+                              bool canStay = false);
+
+// Whether STAY LOGGED IN can be pressed: ticked (stays), always, to take it back; else while LOG IN can be, for a
+// profile without a pass code.
+[[nodiscard]] bool CanStay(bool stays, bool canLogin, bool hasPasscode);
+
+// --- What arrives for the gamertag
+
+// Something another user sent that waits for the gamertag's answer: a friend request or an invitation to play.
+struct Arrival {
+    uint64_t user = 0;
+    std::string gamertag;
+    bool isInvite = false;
+    uint64_t inviteTime = 0;  // tells a second invitation of a user from the first
+    uint32_t titleId = 0;     // the invitation's title
+};
+
+// Those of waiting that were not in seen, in their order; seen becomes waiting, so one that was answered and is sent
+// again is new again.
+[[nodiscard]] std::vector<Arrival> TakeNewArrivals(std::vector<Arrival> &seen, const std::vector<Arrival> &waiting);
+
+// The toasts for arrivals: one for each kind, "FRIEND REQUEST FROM WINGMATE" and "WINGMATE INVITES YOU TO PLAY NAME"
+// (the title's name in titleNames, at the arrival's place), or for several "3 FRIEND REQUESTS" and "2 GAME INVITES".
+[[nodiscard]] std::vector<std::string> FormatArrivals(const std::vector<Arrival> &arrivals, const std::vector<std::string> &titleNames);
+
 
 // --- Changes and failures
 
@@ -289,13 +340,13 @@ enum class Change : uint8_t {
 [[nodiscard]] const char *GetFailureTitle(Change change);
 
 // The titles of the pane's failures.
-inline constexpr const char *SIGN_IN_FAILED = "SIGN-IN FAILED";
-inline constexpr const char *SIGNED_OUT = "SIGNED OUT";
+inline constexpr const char *LOGIN_FAILED = "LOGIN FAILED";
+inline constexpr const char *LOGGED_OUT = "LOGGED OUT";
 inline constexpr const char *FRIENDS_NOT_LOADED = "FRIENDS NOT LOADED";
 inline constexpr const char *WRONG_PASSCODE = "WRONG PASS CODE";
 
 // Why a sign-in or a change failed, in a few words: the friends list's own cases ("UNKNOWN GAMERTAG", "FRIENDS LIST
-// FULL", "ALREADY IN FRIENDS LIST"), the sign-in's ("WRONG PASS CODE", "SIGNED IN ON ANOTHER CONSOLE"), the words
+// FULL", "ALREADY IN FRIENDS LIST"), the sign-in's ("WRONG PASS CODE", "LOGGED IN ON ANOTHER CONSOLE"), the words
 // ADD and RECOVER use for what they share ("CONSOLE CLOCK WRONG", "CONSOLE REGISTRATION FAILED", "SERVICE
 // NOT REACHABLE"), the service's code for a refusal ("SERVICE REFUSED (0x80151234)"), and for any other result Live's
 // own words (description, from live::DescribeResult) after "FAILED: ". Never empty.

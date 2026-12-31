@@ -109,6 +109,10 @@ struct State {
     ui::ListState liveServices; // the XBOX LIVE services list's
     ui::ListState liveProfiles; // the XBOX LIVE profiles list's
     ui::ListState liveFriends;  // the profile dialog's friends list's
+    ui::ListState liveInbox;    // its INBOX tab's
+    ui::ListState liveChat;     // the chat's
+    ui::ListState liveRecipients;  // the friends a message is written to
+    ui::TabsState friendsTabs;  // the profile dialog's FRIENDS and INBOX
     ui::FormState page;         // a form page's selection and scroll (View::page)
     xodk::network::InterfaceAddresses addresses{};  // NetworkAddresses' last reading
     Clock::time_point addressesReadAt{};            // and when it was read
@@ -305,6 +309,49 @@ void DrawLogo(float t)
     Colour rule = ui::FadeColour(DARK_GREEN, fadeIn);
     ui::FillAcross(Rect{where.x + RULE_OUTER, where.y + RULE_Y, RULE_LEFT_END - RULE_OUTER, 1}, rule, rule);
     ui::FillAcross(Rect{where.x + RULE_RIGHT_START, where.y + RULE_Y, LOGO_WIDTH - RULE_OUTER - RULE_RIGHT_START, 1}, rule, rule);
+}
+
+// The room for the LIVE status, from the logo's letters to the screen's right margin.
+float GetLoginStatusRoom()
+{
+    constexpr float LOGO_LETTERS_WIDTH = 270;  // the logo's top line, in the middle of its picture
+    return (state.width - LOGO_LETTERS_WIDTH) / 2 - MARGIN - 14;
+}
+
+// At the screen's top right, right-justified beside the logo: LIVE and who is logged in, in green, or dim that no one is.
+void DrawLoginStatus(const View &view)
+{
+    constexpr float TOP = 8;
+    float right = state.width - MARGIN - 6;
+    float room = GetLoginStatusRoom();
+    bool active = !view.loginLine.empty();
+    Colour colour = active ? LIGHT_GREEN : DIM_TEXT;
+    static std::string shortened;
+    std::string_view heading = ui::Translate(live_profiles::LOGIN_HEADING);
+    ui::DrawText(right - ui::MeasureText(heading), TOP, heading, colour);
+    std::string_view line = ui::ShortenToWidth(active ? std::string_view(view.loginLine) : ui::Translate(live_profiles::LOGIN_INACTIVE), room, 1, shortened);
+    ui::DrawText(right - ui::MeasureText(line), TOP + ui::GetTextHeight(), line, colour);
+}
+
+// What arrived for the gamertag that is logged in, in orange across the middle of the logo's letters, over every tab
+// and dialog. A text that would reach the LIVE status beside the logo is cut with an ellipsis.
+void DrawLoginToast(const View &view)
+{
+    constexpr float LOGO_LETTERS_MIDDLE = 35;
+    constexpr float HEIGHT_OF_PLATE = 26;
+    constexpr float SIDE_PADDING = 14;
+    constexpr float GAP = 10;
+    const ui::ToastOptions orange{.fillTop = ui::MakeColour(0xFAD29A), .fillBottom = ui::MakeColour(0xF8C278), .edge = ui::MakeColour(0xD9801A),
+                                  .edgeWidth = 2.5f, .text = ui::MakeColour(0x2A1A06), .height = HEIGHT_OF_PLATE, .sidePadding = SIDE_PADDING,
+                                  .cornerRadius = 6, .hideGlow = true};
+    if (view.loginToast.text.empty())
+        return;
+    float statusWidth = MARGIN + 6 + std::min(ui::MeasureText(view.loginLine), GetLoginStatusRoom());
+    static ui::Toast shown;
+    static std::string shortened;
+    shown = view.loginToast;
+    shown.text.assign(ui::ShortenToWidth(view.loginToast.text, state.width - 2 * (statusWidth + GAP + SIDE_PADDING), 1, shortened));
+    ui::DrawToast(shown, state.width / 2, LOGO_LETTERS_MIDDLE - HEIGHT_OF_PLATE / 2, orange);
 }
 
 // --- What the panels say
@@ -1018,6 +1065,8 @@ void DrawQuestion(const View &view)
 // Whether A enables the XBOX LIVE services panel's highlighted row (makes it the active service), and whether the highlighted
 // action of its profiles panel can be pressed (the XBOX LIVE tab's section has both).
 bool CanEnableLiveRow(const View &view);
+// The highlighted service's button, REGISTER or UNREGISTER; null when it cannot be pressed or there is none.
+const char *GetRegistrationLabel(const View &view);
 bool IsProfileActionUsable(const View &view);
 
 // The address panel's height: two lines in the large font.
@@ -1181,10 +1230,36 @@ void DrawLegend(const View &view)
     } else if (view.profileDialog.open && view.profileDialog.phase == live_friends::Phase::ENTERING_PASSCODE) {
         // Every other button is an input of the pass code.
         legend.Add(Button::B, "CANCEL");
+    } else if (view.profileDialog.open && view.profileDialog.messages.page == MessagePage::CHAT) {
+        const MessagesView &messages = view.profileDialog.messages;
+        if (messages.chatFocus.row >= messages.chat.size()) {
+            legend.Add(Button::A, "WRITE");
+        } else {
+            const live_messages::Line &line = messages.chat[messages.chatFocus.row];
+            if (live_messages::LineAction action = live_messages::GetLineAction(line); action != live_messages::LineAction::NONE)
+                legend.Add(Button::A, live_messages::GetLineActionLabel(action));
+            if (const char *remove = live_messages::GetRemoveLabel(line))
+                legend.Add(Button::X, remove);
+        }
+        legend.Add(Button::B, "BACK");
+    } else if (view.profileDialog.open && view.profileDialog.messages.page == MessagePage::COMPOSE) {
+        const live_messages::Compose &compose = view.profileDialog.messages.compose;
+        if (compose.area == live_messages::ComposeArea::RECIPIENT)
+            legend.Add(Button::A, "TICK");
+        else if (compose.area == live_messages::ComposeArea::TEXT)
+            legend.Add(Button::A, "WRITE");
+        else if (live_messages::GetComposeProblem(compose).empty())
+            legend.Add(Button::A, live_messages::SEND_LABEL);
+        legend.Add(Button::B, "BACK");
     } else if (view.profileDialog.open) {
+        // The right pane's tabs show with the friends.
+        if (view.profileDialog.phase == live_friends::Phase::READY)
+            legend.Add(triggers, "TABS");
         // DELETE is pressed only while it is enabled; a row's action and the pane's button always.
         if (view.profileDialog.focus.area != live_friends::Area::PROFILE || view.profileDialog.deleteState.enabled)
             legend.Add(Button::A, "SELECT");
+        if (view.profileDialog.tab == live_messages::PaneTab::INBOX && view.profileDialog.focus.area == live_friends::Area::ROW)
+            legend.Add(Button::X, "DELETE");
         legend.Add(Button::B, "CLOSE");
     } else {
         legend.Add(triggers, "TABS");
@@ -1210,12 +1285,16 @@ void DrawLegend(const View &view)
                 legend.Add(Button::A, "SELECT");
             legend.Add(left, "SERVICES");
         } else if (view.tab == Tab::LIVE) {
-            // A enables the highlighted service: nothing on the active one, or on one that cannot be.
+            // A enables the highlighted service: nothing on the active one, or on one that cannot be; on the row's
+            // button it presses that.
             static const ui::ButtonGlyph right = ui::PillGlyph("RIGHT");
-            if (CanEnableLiveRow(view))
+            const char *registration = GetRegistrationLabel(view);
+            if (view.liveOnButton && registration != nullptr)
+                legend.Add(Button::A, registration);
+            else if (CanEnableLiveRow(view))
                 legend.Add(Button::A, "ENABLE");
             legend.Add(Button::Y, "DETAILS");
-            legend.Add(right, "PROFILES");
+            legend.Add(right, !view.liveOnButton && registration != nullptr ? registration : "PROFILES");
         } else {
             legend.Add(Button::A, "SELECT");
         }
@@ -1717,6 +1796,16 @@ bool CanEnableLiveRow(const View &view)
     return !shown.rows.empty() && row != shown.active && shown.rows[static_cast<size_t>(row)].usable;
 }
 
+const char *GetRegistrationLabel(const View &view)
+{
+    const LiveRows &shown = CurrentLiveRows(view.address);
+    int row = GetHighlightedService(view, shown);
+    if (!live_profiles::CanPressRegistration(shown.services, row, shown.active))
+        return nullptr;
+    const live_services::Service &service = shown.services[static_cast<size_t>(row)];
+    return live_profiles::IsRegistered(service, view.registeredDomains) ? live_profiles::UNREGISTER_BUTTON : live_profiles::REGISTER_BUTTON;
+}
+
 // The width of text in the theme's font, for live_profiles::FormatProfileRow.
 float MeasureRowText(std::string_view text)
 {
@@ -1776,6 +1865,7 @@ bool livePanesEnabled = true;
 constexpr float LIVE_PANE_PADDING = 8;
 constexpr float ACTION_BUTTON_HEIGHT = 22;
 constexpr float ACTION_BUTTON_GAP = 4;
+constexpr float REGISTRATION_BUTTON_HEIGHT = 20;  // inside a service's row
 // A service's radio button at its row's left, where a service's text starts after it, and where a profile's row,
 // which has no mark, starts its text.
 constexpr float LIVE_MARK_X = 8;
@@ -1820,11 +1910,30 @@ void DrawActionButton(const Rect &button, std::string_view label, bool highlight
     ui::DrawCentredText(button.x + button.w / 2, ui::CentreIn(button, ui::GetTextHeight()), shown, text);
 }
 
+// A button that does something or undoes it: REGISTER and LOG IN in green, UNREGISTER and LOG OUT (undoes) in
+// orange. Filled with its colour while highlighted; dim when it cannot be pressed.
+void DrawSwitchButton(const Rect &button, std::string_view label, bool undoes, bool highlighted, bool enabled)
+{
+    constexpr float RADIUS = 6;
+    static std::string shortened;
+    if (!enabled) {
+        DrawActionButton(button, label, false, false);
+        return;
+    }
+    Colour edge = undoes ? AMBER : GREEN;
+    Colour fill = highlighted ? edge : CONTROL_FILL;
+    Colour text = highlighted ? BACKGROUND : undoes ? AMBER : LIGHT_GREEN;
+    ui::FillRounded(button, RADIUS, fill, fill);
+    ui::StrokeRounded(button, RADIUS, 1, edge);
+    ui::DrawCentredText(button.x + button.w / 2, ui::CentreIn(button, ui::GetTextHeight()), ui::ShortenToWidth(label, button.w - 4, 1, shortened), text);
+}
+
 // The services panel: each service with one radio button (filled green on the active service, the one the saved DNS
 // servers are; an empty grey ring on the others; none filled while the servers set on IP ADDRESS are no service's,
-// which a line under the list says) and its name; no address is on the screen (Y opens a service's details). A row
-// that cannot be made active says why at its right, dim. The highlighted row has the bar
-// while the panel has the focus, and its name in the accent while the profiles panel, which lists its profiles, has it.
+// which a line under the list says), its name and, but for Default, REGISTER or UNREGISTER at its right, dim unless it is the active one; no
+// address is on the screen (Y opens a service's details). A row
+// that cannot be made active says why at its right, dim. The highlighted row keeps
+// its bar while the profiles panel, which lists its profiles, has the focus; its name is then in the accent.
 void DrawServicePane(const View &view, const Rect &pane)
 {
     bool focused = livePanesEnabled && view.livePane == live_profiles::Pane::SERVICE;
@@ -1845,7 +1954,7 @@ void DrawServicePane(const View &view, const Rect &pane)
     float accountHeight = live_profiles::GetConsoleAccountHeight(headingHeight, textHeight);
     float bottom = top + live_profiles::GetServiceListHeight(count, ROW_H, available, noteHeight, accountHeight);
     float accountTop = bottom + noteHeight;
-    ui::ListView rows = ui::BeginList(Rect{inner, top, innerWidth, bottom - top}, count, ROW_H, focused ? highlighted : -1, state.liveServices);
+    ui::ListView rows = ui::BeginList(Rect{inner, top, innerWidth, bottom - top}, count, ROW_H, livePanesEnabled ? highlighted : -1, state.liveServices);
     static std::string shortened;
     for (int index = 0; index < count; index++) {
         if (!ui::IsRowVisible(rows, index))
@@ -1856,13 +1965,24 @@ void DrawServicePane(const View &view, const Rect &pane)
         ui::DrawRadio(row.x + LIVE_MARK_X, ui::CentreIn(row, textHeight), "", index == shown.active, false, text.usable, true);
         float textX = row.x + LIVE_TEXT_X;
         float nameY = ui::CentreIn(row, textHeight);
-        // The reason keeps its room at the row's right; the name is shortened into what is left.
+        // The button and the reason keep their room at the row's right; the name is shortened into what is left.
+        const live_services::Service &service = shown.services[static_cast<size_t>(index)];
+        float right = row.x + row.w - 4;
+        if (live_profiles::OffersRegistration(service)) {
+            right -= live_profiles::REGISTRATION_BUTTON_WIDTH;
+            Rect button{right, ui::CentreIn(row, REGISTRATION_BUTTON_HEIGHT), live_profiles::REGISTRATION_BUTTON_WIDTH, REGISTRATION_BUTTON_HEIGHT};
+            bool registered = live_profiles::IsRegistered(service, view.registeredDomains);
+            DrawSwitchButton(button, ui::Translate(registered ? live_profiles::UNREGISTER_BUTTON : live_profiles::REGISTER_BUTTON), registered,
+                             focused && index == highlighted && view.liveOnButton,
+                             live_profiles::CanPressRegistration(shown.services, index, shown.active));
+            right -= 8;
+        }
         float reasonWidth = text.reason.empty() ? 0 : ui::MeasureText(text.reason) + 8;
-        float room = std::max(1.0f, row.w - LIVE_TEXT_X - 4 - reasonWidth);
+        float room = std::max(1.0f, right - textX - reasonWidth);
         Colour name = !text.usable ? DIM_TEXT : index == highlighted && !focused && livePanesEnabled ? LIGHT_GREEN : TEXT;
         ui::DrawText(textX, nameY, ui::ShortenToWidth(text.label, room, 1, shortened), name);
         if (!text.reason.empty())
-            ui::DrawText(row.x + row.w - 4 - ui::MeasureText(text.reason), nameY, text.reason, ui::FadeColour(DIM_TEXT, 0.7f));
+            ui::DrawText(right - ui::MeasureText(text.reason), nameY, text.reason, ui::FadeColour(DIM_TEXT, 0.7f));
     }
     ui::EndList(rows);
     if (!shown.custom.empty())
@@ -1874,11 +1994,11 @@ void DrawServicePane(const View &view, const Rect &pane)
     ui::DrawText(inner, accountY, ui::ShortenToWidth(accountText, innerWidth, 1, shortened), account.isAccount ? TEXT : DIM_TEXT);
 }
 
-// The profiles panel, headed REGISTERED GAMERTAGS: the stored users of the highlighted service, each with its gamertag
-// (and its domain in brackets, both as stored, in the list of a service without a domain, which mixes domains) and
-// whether it has a pass code; under the list ADD and RECOVER, and over them why the highlighted one cannot be pressed,
-// where it gives a reason. A on a row opens the profile dialog. The highlight shows only while the panel has the
-// focus.
+// The profiles panel, headed REGISTERED GAMERTAGS: the stored users of the highlighted service, each with its
+// gamertag (and its domain in brackets, both as stored, in the list of a service without a domain, which mixes
+// domains) and whether it has a pass code, or LOGGED IN while it is; under the list ADD and RECOVER, and over them
+// why the highlighted one cannot be pressed, where it gives a reason. A on a row opens the profile dialog. The
+// highlight shows only while the panel has the focus.
 void DrawProfilesPane(const View &view, const Rect &pane)
 {
     bool focused = livePanesEnabled && view.livePane == live_profiles::Pane::PROFILES;
@@ -1909,10 +2029,13 @@ void DrawProfilesPane(const View &view, const Rect &pane)
             float textX = row.x + PROFILE_TEXT_X;
             // A list that scrolls has narrower rows than the labels were fitted to: the end is then cut by width.
             float room = std::max(1.0f, row.w - PROFILE_TEXT_X - 4);
+            bool loggedIn = view.loginUser != 0 && profile.id == view.loginUser;
             float nameY = ui::CentreIn(row, GetPairHeight());
             ui::DrawText(textX, nameY, ui::ShortenToWidth(shown.labels[static_cast<size_t>(index)], room, 1, shortened), TEXT);
             std::string_view detail = profile.verified ? live_profiles::DescribePasscode(profile.requiresPasscode) : "RECORD NOT VALID";
-            ui::DrawText(textX, nameY + textHeight - 1, ui::ShortenToWidth(detail, room, 1, shortened), DIM_TEXT);
+            if (loggedIn)
+                detail = ui::Translate(view.loginDone ? live_profiles::LOGGED_IN_TEXT : live_profiles::LOGGING_IN_TEXT);
+            ui::DrawText(textX, nameY + textHeight - 1, ui::ShortenToWidth(detail, room, 1, shortened), loggedIn ? LIGHT_GREEN : DIM_TEXT);
         }
         ui::EndList(rows);
     }
@@ -1976,11 +2099,13 @@ void DrawLiveTab(const View &view, const Rect &panel)
     // line when there is nothing to say, and none over panels that are greyed out.
     // The foot line has results alone, and nothing while the panels are veiled: green when the console's account is
     // the active service's, red when it is another's or cannot be compared, and a service that refused the console by
-    // name, where the account would only read as not matching.
+    // name, where the account would only read as not matching. A login at the dash's start that failed comes before both.
     const char *config = availability.enabled ? live_profiles::GetConfigLine(view.configStatus) : nullptr;
     bool refused = availability.enabled && !view.notRegisteredLine.empty() && view.configStatus != live_profiles::ConfigStatus::OK;
     static std::string shortened;
-    if (refused) {
+    if (availability.enabled && !view.loginFailure.empty()) {
+        ui::DrawCentredText(panel.x + panel.w / 2, noteY, ui::ShortenToWidth(view.loginFailure, panel.w - 28, 1, shortened), RED);
+    } else if (refused) {
         ui::DrawCentredText(panel.x + panel.w / 2, noteY, ui::ShortenToWidth(view.notRegisteredLine, panel.w - 28, 1, shortened), RED);
     } else if (config != nullptr) {
         Colour colour = view.configStatus == live_profiles::ConfigStatus::OK ? GREEN : RED;
@@ -1990,8 +2115,8 @@ void DrawLiveTab(const View &view, const Rect &panel)
 
 // --- The profile dialog
 
-// The dialog's top, under the screen's edge; it ends over the legend.
-constexpr float PROFILE_DIALOG_TOP = 20;
+// The top of the dialog's room, under the logo, the toast and the LIVE status; the room ends over the legend.
+constexpr float PROFILE_DIALOG_TOP = 108;
 // A row action's height in a friend's row.
 constexpr float ROW_ACTION_HEIGHT = 20;
 
@@ -2000,8 +2125,8 @@ Rect ToRect(const live_friends::Box &box)
     return Rect{box.x, box.y, box.width, box.height};
 }
 
-// The dialog's left pane: the profile's facts, each one's name dim over its value, and DELETE GAMERTAG across its
-// foot with the reason over it while it cannot be pressed.
+// The dialog's left pane: the profile's facts, each one's name dim before its value, and at its foot
+// STAY LOGGED IN over LOG IN or LOG OUT and DELETE GAMERTAG, with the reason over them while DELETE cannot be pressed.
 void DrawProfileFacts(const ProfileDialog &dialog, const Rect &pane)
 {
     float inner = pane.x + live_friends::PANE_PADDING;
@@ -2009,19 +2134,35 @@ void DrawProfileFacts(const ProfileDialog &dialog, const Rect &pane)
     float textHeight = ui::GetTextHeight();
     ui::DrawHeading(inner, pane.y + 4, innerWidth, ui::Translate("PROFILE"));
     float buttonY = pane.y + pane.h - live_friends::PANE_PADDING - ACTION_BUTTON_HEIGHT;
-    float hintY = buttonY - 4 - textHeight;
+    float stayY = buttonY - 7 - textHeight;
+    float hintY = stayY - 5 - textHeight;
     float y = pane.y + 6 + ui::GetHeadingHeight() + 4;
     static std::string shortened;
+    float labelWidth = 0;
+    for (const live_profiles::Fact &fact : dialog.facts)
+        labelWidth = std::max(labelWidth, ui::MeasureText(ui::Translate(fact.label)));
+    labelWidth = std::min(labelWidth, innerWidth / 2);
+    float valueX = inner + labelWidth + 10;
     for (const live_profiles::Fact &fact : dialog.facts) {
-        // A pane too short for every fact leaves the last ones out, never draws over the button.
-        if (y + 2 * textHeight > hintY)
+        // A pane too short for every fact leaves the last ones out, never draws over what stands at its foot.
+        if (y + textHeight > (dialog.deleteState.enabled ? stayY : hintY))
             break;
-        ui::DrawText(inner, y, ui::ShortenToWidth(ui::Translate(fact.label), innerWidth, 1, shortened), DIM_TEXT);
-        ui::DrawText(inner, y + textHeight - 1, ui::ShortenToWidth(fact.value, innerWidth, 1, shortened), TEXT);
-        y += 2 * textHeight + 3;
+        ui::DrawText(inner, y, ui::ShortenToWidth(ui::Translate(fact.label), labelWidth, 1, shortened), DIM_TEXT);
+        ui::DrawText(valueX, y, ui::ShortenToWidth(fact.value, inner + innerWidth - valueX, 1, shortened), TEXT);
+        y += textHeight + 4;
     }
     bool highlighted = dialog.focus.area == live_friends::Area::PROFILE;
-    DrawActionButton(Rect{inner, buttonY, innerWidth, ACTION_BUTTON_HEIGHT}, ui::Translate(live_friends::DELETE_BUTTON), highlighted,
+    const bool canLogin = dialog.phase != live_friends::Phase::UNAVAILABLE;
+    ui::DrawCheckBox(inner, stayY, ui::Translate(dialog.hasPasscode ? live_profiles::STAY_LABEL_PASSCODE : live_profiles::STAY_LABEL), dialog.stays,
+                     dialog.focus.area == live_friends::Area::STAY, live_friends::CanStay(dialog.stays, canLogin, dialog.hasPasscode));
+    // LOG IN or LOG OUT, then DELETE GAMERTAG in the rest of the foot.
+    constexpr float LOGIN_WIDTH = live_profiles::LOGIN_BUTTON_WIDTH;
+    bool loggedIn = live_friends::HoldsSignIn(dialog.phase);
+    DrawSwitchButton(Rect{inner, buttonY, LOGIN_WIDTH, ACTION_BUTTON_HEIGHT},
+                     ui::Translate(loggedIn ? live_profiles::LOGOUT_BUTTON : live_profiles::LOGIN_BUTTON), loggedIn,
+                     dialog.focus.area == live_friends::Area::LOGIN, canLogin);
+    float deleteX = inner + LOGIN_WIDTH + ACTION_BUTTON_GAP;
+    DrawActionButton(Rect{deleteX, buttonY, inner + innerWidth - deleteX, ACTION_BUTTON_HEIGHT}, ui::Translate(live_friends::DELETE_BUTTON), highlighted,
                      dialog.deleteState.enabled);
     if (!dialog.deleteState.enabled)
         ui::DrawCentredText(pane.x + pane.w / 2, hintY, ui::ShortenToWidth(dialog.deleteState.hint, innerWidth, 1, shortened), DIM_TEXT);
@@ -2063,10 +2204,103 @@ void DrawFriendRow(const live_friends::Entry &entry, const live_friends::TitleNa
     }
 }
 
-// The dialog's right pane: the friends, or the line that says why there are none to show or what the pane waits for
-// (with a spinner while it waits, and the pass code's inputs as lamps while they are entered), and the pane's button
-// at the foot with the running request's line over it.
-void DrawFriendsPane(const ProfileDialog &dialog, const Rect &pane)
+// A row of the INBOX tab: the user's gamertag with the newest line's time at the right, that line under it, both lit
+// while a message of the user is unread.
+void DrawConversationRow(const live_messages::Conversation &conversation, const Rect &row, uint64_t now, int minutesFromUtc)
+{
+    static std::string shortened;
+    float textHeight = ui::GetTextHeight();
+    float textX = row.x + PROFILE_TEXT_X;
+    float right = row.x + row.w - 6;
+    float nameY = ui::CentreIn(row, GetPairHeight());
+    bool unread = conversation.unreadCount > 0;
+    const std::string time = live_messages::FormatTime(conversation.newestTime, now, minutesFromUtc);
+    float timeX = right - ui::MeasureText(time);
+    ui::DrawText(timeX, nameY, time, DIM_TEXT);
+    float nameRoom = std::max(1.0f, timeX - 8 - textX);
+    ui::DrawText(textX, nameY, ui::ShortenToWidth(conversation.gamertag, nameRoom, 1, shortened), unread ? LIGHT_GREEN : TEXT);
+    ui::AsWrittenScope asWritten;
+    ui::DrawText(textX, nameY + textHeight - 1, ui::ShortenToWidth(conversation.preview, std::max(1.0f, right - textX), 1, shortened),
+                 unread ? TEXT : DIM_TEXT);
+}
+
+// 100 ns since 1601, UTC, as Live's times are.
+uint64_t GetLiveTime()
+{
+    constexpr uint64_t TICKS_TO_1970 = 116'444'736'000'000'000ULL;
+    using Ticks100ns = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
+    auto sinceEpoch = std::chrono::duration_cast<Ticks100ns>(std::chrono::system_clock::now().time_since_epoch());
+    return static_cast<uint64_t>(sinceEpoch.count()) + TICKS_TO_1970;
+}
+
+// The INBOX tab: the users with whom there are messages, or why there are none to show, over NEW MESSAGE.
+void DrawInbox(const ProfileDialog &dialog, const Rect &list)
+{
+    const MessagesView &messages = dialog.messages;
+    static std::string shortened;
+    float centre = list.x + list.w / 2;
+    int count = static_cast<int>(messages.conversations.size());
+    if (count == 0) {
+        const bool failed = !messages.problem.empty();
+        std::string_view line = failed            ? std::string_view(messages.problem)
+                                : messages.listed ? ui::Translate(live_messages::NO_MESSAGES)
+                                                  : ui::Translate(live_messages::LOADING_MESSAGES);
+        ui::DrawCentredText(centre, list.y + 8, ui::ShortenToWidth(line, list.w, 1, shortened), failed ? AMBER : DIM_TEXT);
+        return;
+    }
+    bool onRow = dialog.focus.area == live_friends::Area::ROW;
+    ui::ListView rows = ui::BeginList(list, count, GetExtensionRowHeight(), onRow ? dialog.focus.row : -1, state.liveInbox);
+    uint64_t now = GetLiveTime();
+    for (int index = 0; index < count; index++) {
+        if (ui::IsRowVisible(rows, index))
+            DrawConversationRow(messages.conversations[static_cast<size_t>(index)], ui::ListRow(rows, index), now, messages.minutesFromUtc);
+    }
+    ui::EndList(rows);
+}
+
+// The dialog's right pane, once the profile's friends are listed: the FRIENDS and INBOX tabs with the open one's rows
+// and its button.
+void DrawTabbedPane(const ProfileDialog &dialog, const Rect &pane)
+{
+    static std::vector<std::string> labels(2);
+    static std::string shortened;
+    labels[0].assign(ui::Translate("FRIENDS"));
+    labels[1].assign(dialog.messages.inboxTab.empty() ? std::string_view("INBOX") : std::string_view(dialog.messages.inboxTab));
+    const bool inbox = dialog.tab == live_messages::PaneTab::INBOX;
+    static_cast<void>(ui::DrawTabs(pane, labels, inbox ? 1 : 0, state.friendsTabs));
+    const Rect panel = ui::GetTabsPanelArea(pane);
+    float inner = panel.x + live_friends::PANE_PADDING;
+    float innerWidth = panel.w - 2 * live_friends::PANE_PADDING;
+    float textHeight = ui::GetTextHeight();
+    float buttonY = panel.y + panel.h - live_friends::PANE_PADDING - ACTION_BUTTON_HEIGHT;
+    float statusY = buttonY - 4 - textHeight;
+    float top = panel.y + 6;
+    const Rect list{inner, top, innerWidth, statusY - 4 - top};
+    if (inbox) {
+        DrawInbox(dialog, list);
+    } else if (dialog.friendCount == 0) {
+        ui::DrawCentredText(panel.x + panel.w / 2, top + 8, ui::ShortenToWidth(ui::Translate(live_friends::NO_FRIENDS), innerWidth, 1, shortened), DIM_TEXT);
+    } else {
+        bool onRow = dialog.focus.area == live_friends::Area::ROW;
+        int count = static_cast<int>(dialog.friendCount);
+        ui::ListView rows = ui::BeginList(list, count, GetExtensionRowHeight(), onRow ? dialog.focus.row : -1, state.liveFriends);
+        for (int index = 0; index < count; index++) {
+            if (!ui::IsRowVisible(rows, index))
+                continue;
+            DrawFriendRow(dialog.friends[static_cast<size_t>(index)], dialog.titleNames, ui::ListRow(rows, index),
+                          onRow && index == dialog.focus.row ? dialog.focus.action : -1);
+        }
+        ui::EndList(rows);
+    }
+    const char *button = inbox ? live_messages::NEW_MESSAGE_BUTTON : live_friends::GetPaneButton(dialog.phase);
+    DrawActionButton(Rect{inner, buttonY, innerWidth, ACTION_BUTTON_HEIGHT}, ui::Translate(button), dialog.focus.area == live_friends::Area::BUTTON, true);
+    std::string_view status = inbox ? std::string_view(dialog.messages.status) : ui::Translate(dialog.status);
+    ui::DrawCentredText(panel.x + panel.w / 2, statusY, ui::ShortenToWidth(status, innerWidth, 1, shortened), DIM_TEXT);
+}
+
+// The dialog's right pane while no friends are listed: the line that says why there are none to show or what the pane waits for
+// (with a spinner while it waits, and the pass code's inputs as lamps while they are entered), and the pane's button.
+void DrawWaitingPane(const ProfileDialog &dialog, const Rect &pane)
 {
     using live_friends::Phase;
     float inner = pane.x + live_friends::PANE_PADDING;
@@ -2079,35 +2313,19 @@ void DrawFriendsPane(const ProfileDialog &dialog, const Rect &pane)
     float statusY = buttonY - 4 - textHeight;
     float bottom = statusY - 4;
     static std::string shortened;
-    int count = static_cast<int>(dialog.friendCount);
-    if (dialog.phase == Phase::READY && count > 0) {
-        bool onRow = dialog.focus.area == live_friends::Area::ROW;
-        ui::ListView rows = ui::BeginList(Rect{inner, top, innerWidth, bottom - top}, count, GetExtensionRowHeight(), onRow ? dialog.focus.row : -1,
-                                          state.liveFriends);
-        for (int index = 0; index < count; index++) {
-            if (!ui::IsRowVisible(rows, index))
-                continue;
-            DrawFriendRow(dialog.friends[static_cast<size_t>(index)], dialog.titleNames, ui::ListRow(rows, index),
-                          onRow && index == dialog.focus.row ? dialog.focus.action : -1);
-        }
-        ui::EndList(rows);
-    } else if (dialog.phase == Phase::READY) {
-        ui::DrawCentredText(centre, top + 8, ui::ShortenToWidth(ui::Translate(live_friends::NO_FRIENDS), innerWidth, 1, shortened), DIM_TEXT);
-    } else {
-        bool waiting = dialog.phase == Phase::SIGNING_IN || dialog.phase == Phase::LOADING;
-        bool failed = dialog.phase == Phase::FAILED;
-        float lineY = top + (bottom - top) / 2 - textHeight;
-        if (waiting)
-            ui::DrawSpinner(centre, lineY - 22, 10, GREEN);
-        ui::DrawCentredText(centre, lineY, ui::ShortenToWidth(ui::Translate(dialog.line), innerWidth, 1, shortened), failed ? AMBER : DIM_TEXT);
-        ui::DrawCentredText(centre, lineY + textHeight + 2, ui::ShortenToWidth(dialog.detail, innerWidth, 1, shortened), failed ? TEXT : AMBER);
-        if (dialog.phase == Phase::ENTERING_PASSCODE) {
-            constexpr float LAMP_STEP = 18;
-            float first = centre - LAMP_STEP * (static_cast<float>(xodk::live::PASSCODE_INPUTS) - 1) / 2;
-            for (size_t index = 0; index < xodk::live::PASSCODE_INPUTS; index++) {
-                ui::DrawLamp(first + static_cast<float>(index) * LAMP_STEP, lineY + 2 * textHeight + 14,
-                             static_cast<int>(index) < dialog.passcodeInputs ? Lamp::ON : Lamp::OFF);
-            }
+    bool waiting = dialog.phase == Phase::LOGGING_IN || dialog.phase == Phase::LOADING;
+    bool failed = dialog.phase == Phase::FAILED;
+    float lineY = top + (bottom - top) / 2 - textHeight;
+    if (waiting)
+        ui::DrawSpinner(centre, lineY - 22, 10, GREEN);
+    ui::DrawCentredText(centre, lineY, ui::ShortenToWidth(ui::Translate(dialog.line), innerWidth, 1, shortened), failed ? AMBER : DIM_TEXT);
+    ui::DrawCentredText(centre, lineY + textHeight + 2, ui::ShortenToWidth(dialog.detail, innerWidth, 1, shortened), failed ? TEXT : AMBER);
+    if (dialog.phase == Phase::ENTERING_PASSCODE) {
+        constexpr float LAMP_STEP = 18;
+        float first = centre - LAMP_STEP * (static_cast<float>(xodk::live::PASSCODE_INPUTS) - 1) / 2;
+        for (size_t index = 0; index < xodk::live::PASSCODE_INPUTS; index++) {
+            ui::DrawLamp(first + static_cast<float>(index) * LAMP_STEP, lineY + 2 * textHeight + 14,
+                         static_cast<int>(index) < dialog.passcodeInputs ? Lamp::ON : Lamp::OFF);
         }
     }
     if (const char *button = live_friends::GetPaneButton(dialog.phase)) {
@@ -2117,8 +2335,174 @@ void DrawFriendsPane(const ProfileDialog &dialog, const Rect &pane)
     }
 }
 
+// A chat's lines as they are drawn: each one's text wrapped to its bubble and the row's height, made again only when
+// the chat or the width changes.
+struct ChatRows {
+    uint32_t revision = 0;
+    float width = 0;
+    std::vector<std::vector<std::string>> texts;
+    std::vector<float> widths;   // of the bubbles
+    std::vector<float> heights;  // of the rows: the bubble, the line under it and the gap to the next
+};
+
+constexpr float BUBBLE_PADDING_X = 10;
+constexpr float BUBBLE_PADDING_Y = 5;
+constexpr float BUBBLE_GAP = 6;
+
+const ChatRows &CurrentChatRows(const MessagesView &messages, float width)
+{
+    // A bubble leaves a quarter of the width free, which shows whose it is.
+    constexpr float MOST_BUBBLE_PART = 0.75f;
+    static ChatRows rows;
+    if (rows.revision == messages.chatRevision && rows.width == width)
+        return rows;
+    rows = ChatRows{messages.chatRevision, width, {}, {}, {}};
+    float room = width * MOST_BUBBLE_PART - 2 * BUBBLE_PADDING_X;
+    for (const live_messages::Line &line : messages.chat) {
+        std::vector<std::string> text = ui::WrapToWidth(live_messages::DescribeLine(line), room);
+        float widest = 0;
+        for (const std::string &part : text)
+            widest = std::max(widest, ui::MeasureText(part));
+        rows.widths.push_back(std::min(widest, room) + 2 * BUBBLE_PADDING_X);
+        rows.heights.push_back(static_cast<float>(text.size() + 1) * ui::GetTextHeight() + 2 * BUBBLE_PADDING_Y + 1 + BUBBLE_GAP);
+        rows.texts.push_back(std::move(text));
+    }
+    return rows;
+}
+
+// A line of a chat: its text in a bubble, the own ones in green at the right, an invitation edged in amber, the
+// highlighted one ringed; under it when it was sent, or what became of it.
+void DrawChatLine(const live_messages::Line &line, const std::vector<std::string> &text, float bubbleWidth, const Rect &row, bool highlighted, uint64_t now,
+                  int minutesFromUtc)
+{
+    constexpr float RADIUS = 8;
+    float textHeight = ui::GetTextHeight();
+    const bool invite = line.kind == live_messages::Kind::INVITE;
+    // The ring reaches a unit out of the bubble, inside the list's clip.
+    float x = line.own ? row.x + row.w - bubbleWidth - 2 : row.x + 2;
+    const Rect bubble{x, row.y + 2, bubbleWidth, static_cast<float>(text.size()) * textHeight + 2 * BUBBLE_PADDING_Y};
+    Colour fill = line.own ? DARK_GREEN : TAB_FILL;
+    ui::FillRounded(bubble, RADIUS, fill, fill);
+    if (highlighted)
+        ui::StrokeRounded(bubble, RADIUS, 2, PALE_GREEN);
+    else if (invite)
+        ui::StrokeRounded(bubble, RADIUS, 1, AMBER);
+    const bool isText = line.kind == live_messages::Kind::TEXT && line.textState == live_messages::TextState::LOADED;
+    float y = bubble.y + BUBBLE_PADDING_Y;
+    for (const std::string &part : text) {
+        ui::DrawText(bubble.x + BUBBLE_PADDING_X, y, part, isText ? TEXT : invite ? AMBER : DIM_TEXT);
+        y += textHeight;
+    }
+    const std::string under = live_messages::DescribeState(line, now, minutesFromUtc);
+    float underX = line.own ? bubble.x + bubble.w - 4 - ui::MeasureText(under) : bubble.x + 4;
+    ui::DrawText(underX, bubble.y + bubble.h, under, line.own && line.delivery == live_messages::Delivery::FAILED ? RED : DIM_TEXT);
+}
+
+// The chat with one user: its lines, the newest in view while the highlight is on WRITE MESSAGE under them.
+void DrawChat(const MessagesView &messages, const Rect &page)
+{
+    static_cast<void>(ui::DrawPanel(page));
+    static std::string shortened;
+    float inner = page.x + live_friends::PANE_PADDING;
+    float innerWidth = page.w - 2 * live_friends::PANE_PADDING;
+    float buttonY = page.y + page.h - live_friends::PANE_PADDING - ACTION_BUTTON_HEIGHT;
+    float statusY = buttonY - 4 - ui::GetTextHeight();
+    const Rect list{inner, page.y + 6, innerWidth, statusY - 4 - (page.y + 6)};
+    const int count = static_cast<int>(messages.chat.size());
+    const bool onButton = messages.chatFocus.row >= messages.chat.size();
+    ui::AsWrittenScope asWritten;
+    if (count == 0) {
+        ui::DrawCentredText(page.x + page.w / 2, list.y + 8, ui::Translate(live_messages::NO_MESSAGES), DIM_TEXT);
+    } else {
+        const ChatRows &shown = CurrentChatRows(messages, innerWidth - live_friends::SCROLLBAR_ROOM);
+        ui::ListView rows = ui::BeginList(list, shown.heights, onButton ? count - 1 : static_cast<int>(messages.chatFocus.row), state.liveChat, false);
+        uint64_t now = GetLiveTime();
+        for (int index = 0; index < count; index++) {
+            if (!ui::IsRowVisible(rows, index))
+                continue;
+            const size_t place = static_cast<size_t>(index);
+            DrawChatLine(messages.chat[place], shown.texts[place], shown.widths[place], ui::ListRow(rows, index), !onButton && place == messages.chatFocus.row,
+                         now, messages.minutesFromUtc);
+        }
+        ui::EndList(rows);
+    }
+    ui::DrawCentredText(page.x + page.w / 2, statusY, ui::ShortenToWidth(messages.status, innerWidth, 1, shortened), AMBER);
+    DrawActionButton(Rect{inner, buttonY, innerWidth, ACTION_BUTTON_HEIGHT}, ui::Translate(live_messages::WRITE_BUTTON), onButton, true);
+}
+
+// The page that writes to several friends: them with check boxes at the left, the message and SEND at the right.
+void DrawCompose(const MessagesView &messages, const Rect &left, const Rect &right)
+{
+    using live_messages::ComposeArea;
+    static_cast<void>(ui::DrawPanel(left));
+    static_cast<void>(ui::DrawPanel(right));
+    const live_messages::Compose &compose = messages.compose;
+    static std::string shortened;
+    const float textHeight = ui::GetTextHeight();
+    const float headingRoom = 6 + ui::GetHeadingHeight() + 4;
+    constexpr float PADDING = live_friends::PANE_PADDING;
+    float leftWidth = left.w - 2 * PADDING;
+    ui::DrawHeading(left.x + PADDING, left.y + 4, leftWidth, ui::Translate("FRIENDS"));
+    const Rect list{left.x + PADDING, left.y + headingRoom, leftWidth, left.h - headingRoom - PADDING};
+    const int count = static_cast<int>(compose.recipients.size());
+    if (count == 0) {
+        ui::DrawCentredText(left.x + left.w / 2, list.y + 8, ui::Translate(live_friends::NO_FRIENDS), DIM_TEXT);
+    } else {
+        const bool onRow = compose.area == ComposeArea::RECIPIENT;
+        ui::ListView rows = ui::BeginList(list, count, textHeight + 8, onRow ? static_cast<int>(compose.row) : -1, state.liveRecipients);
+        for (int index = 0; index < count; index++) {
+            if (!ui::IsRowVisible(rows, index))
+                continue;
+            const live_messages::Recipient &recipient = compose.recipients[static_cast<size_t>(index)];
+            const Rect row = ui::ListRow(rows, index);
+            std::string_view gamertag = ui::ShortenToWidth(recipient.gamertag, std::max(1.0f, row.w - PROFILE_TEXT_X - 24), 1, shortened);
+            static_cast<void>(ui::DrawCheckBox(row.x + PROFILE_TEXT_X, ui::CentreIn(row, textHeight), gamertag, recipient.ticked,
+                                               onRow && static_cast<size_t>(index) == compose.row));
+        }
+        ui::EndList(rows);
+    }
+    float inner = right.x + PADDING;
+    float innerWidth = right.w - 2 * PADDING;
+    ui::DrawHeading(inner, right.y + 4, innerWidth, live_messages::FormatRecipients(compose));
+    float buttonY = right.y + right.h - PADDING - ACTION_BUTTON_HEIGHT;
+    float hintY = buttonY - 4 - textHeight;
+    float lengthY = hintY - 2 - textHeight;
+    const Rect box{inner, right.y + headingRoom, innerWidth, lengthY - 4 - (right.y + headingRoom)};
+    const bool onText = compose.area == ComposeArea::TEXT;
+    ui::FillRounded(box, 6, CONTROL_FILL, CONTROL_FILL);
+    ui::StrokeRounded(box, 6, onText ? 2.0f : 1.0f, onText ? PALE_GREEN : PANEL_EDGE);
+    {
+        ui::AsWrittenScope asWritten;
+        const float boxRoom = box.w - 2 * BUBBLE_PADDING_X;
+        const size_t mostLines = static_cast<size_t>(std::max(1.0f, (box.h - 2 * BUBBLE_PADDING_Y) / textHeight));
+        static std::vector<std::string> lines;
+        static std::string wrappedText;
+        static float wrappedWidth = 0;
+        if (wrappedText != compose.text || wrappedWidth != boxRoom) {
+            wrappedText = compose.text;
+            wrappedWidth = boxRoom;
+            lines = ui::WrapToWidth(compose.text, boxRoom);
+        }
+        if (compose.text.empty())
+            ui::DrawText(box.x + BUBBLE_PADDING_X, box.y + BUBBLE_PADDING_Y, ui::Translate("NO MESSAGE WRITTEN"), DIM_TEXT);
+        // A text longer than the box shows its end, where writing goes on.
+        const size_t first = lines.size() > mostLines ? lines.size() - mostLines : 0;
+        for (size_t index = first; index < lines.size(); index++)
+            ui::DrawText(box.x + BUBBLE_PADDING_X, box.y + BUBBLE_PADDING_Y + static_cast<float>(index - first) * textHeight, lines[index], TEXT);
+    }
+    const std::string length = live_messages::FormatTextLength(compose.text);
+    ui::DrawText(box.x + box.w - ui::MeasureText(length), lengthY, length, DIM_TEXT);
+    const std::string problem = live_messages::GetComposeProblem(compose);
+    const bool onSend = compose.area == ComposeArea::SEND;
+    DrawActionButton(Rect{inner, buttonY, innerWidth, ACTION_BUTTON_HEIGHT}, ui::Translate(live_messages::SEND_LABEL), onSend, problem.empty());
+    if (!messages.status.empty())
+        ui::DrawCentredText(right.x + right.w / 2, hintY, ui::ShortenToWidth(messages.status, innerWidth, 1, shortened), AMBER);
+    else if (onSend && !problem.empty())
+        ui::DrawCentredText(right.x + right.w / 2, hintY, ui::ShortenToWidth(ui::Translate(problem.c_str()), innerWidth, 1, shortened), DIM_TEXT);
+}
+
 // The profile dialog over the screen, which is veiled under it: headed GAMERTAG: and the gamertag, the profile at the left
-// and its friends at the right (live_friends::PlaceDialog).
+// and its friends and messages at the right (live_friends::PlaceDialog), or a page of messages in their place.
 void DrawProfileDialog(const ProfileDialog &dialog)
 {
     constexpr float VEIL = 0.75f;
@@ -2131,15 +2515,32 @@ void DrawProfileDialog(const ProfileDialog &dialog)
     ui::FillRounded(frame, RADIUS, PANEL_FILL, PANEL_FILL);
     ui::StrokeRounded(frame, RADIUS, 1, GREEN);
     static std::string shortened;
-    std::string_view title = large.font ? ui::ShortenToWidth(dialog.heading, frame.w - 24, 1, *large.font, shortened)
-                                        : ui::ShortenToWidth(dialog.heading, frame.w - 24, large.scale, shortened);
+    std::string_view heading = dialog.heading;
+    if (dialog.messages.page == MessagePage::CHAT)
+        heading = dialog.messages.chatHeading;
+    else if (dialog.messages.page == MessagePage::COMPOSE)
+        heading = ui::Translate(live_messages::NEW_MESSAGE_BUTTON);
+    std::string_view title = large.font ? ui::ShortenToWidth(heading, frame.w - 24, 1, *large.font, shortened)
+                                        : ui::ShortenToWidth(heading, frame.w - 24, large.scale, shortened);
     large.Draw(frame.x + (frame.w - large.Measure(title)) / 2, frame.y + live_friends::PANE_PADDING, title, LIGHT_GREEN);
     Rect profile = ToRect(layout.profile);
     Rect friends = ToRect(layout.friends);
+    if (dialog.messages.page != MessagePage::NONE) {
+        const Rect page{profile.x, profile.y, friends.x + friends.w - profile.x, profile.h};
+        if (dialog.messages.page == MessagePage::CHAT)
+            DrawChat(dialog.messages, page);
+        else
+            DrawCompose(dialog.messages, profile, friends);
+        return;
+    }
     static_cast<void>(ui::DrawPanel(profile));
-    static_cast<void>(ui::DrawPanel(friends));
     DrawProfileFacts(dialog, profile);
-    DrawFriendsPane(dialog, friends);
+    if (dialog.phase != live_friends::Phase::READY) {
+        static_cast<void>(ui::DrawPanel(friends));
+        DrawWaitingPane(dialog, friends);
+    } else {
+        DrawTabbedPane(dialog, friends);
+    }
 }
 
 // --- The ACTIVITY LOG and EXIT tabs
@@ -2392,6 +2793,8 @@ void Draw(const View &view)
         DrawAddressKeyboard(view.address);
     if (view.profileDialog.open)
         DrawProfileDialog(view.profileDialog);
+    // Over the dialog's veil, which dims the logo.
+    DrawLoginStatus(view);
     if (view.page.open) {
         state.page.selected = view.page.selected;
         ui::DrawFormPage(view.page.title, view.page.fields, state.page, view.page.line,
@@ -2404,6 +2807,7 @@ void Draw(const View &view)
     if (!view.question.empty())
         DrawQuestion(view);
     DrawLegend(view);
+    DrawLoginToast(view);
     if (view.launching)
         DrawStarting(view, t);
     ui::EndFrame();

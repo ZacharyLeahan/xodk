@@ -32,6 +32,10 @@ void RunCSessionChecks(live_host_check check, live_host_frame frame, const unsig
 void RunCFriendChecks(live_host_check check, live_host_frame frame, uint64_t friendId, uint64_t requesterId, uint64_t strangerId);
 void RunCStatisticsChecks(live_host_check check, live_host_frame frame);
 
+// Signs the first stored user in, whose inbox holds one text of the friend, "hello", and goes through the C API of the
+// messages: the inbox, the text, an answer, the mark and the deletion.
+void RunCMessageChecks(live_host_check check, live_host_frame frame, uint64_t friendId);
+
 // Goes through the C API of the profile requests: what is refused at the call, a creation that starts and is cancelled,
 // and a gamertag check to its event.
 void RunCProfileChecks(live_host_check check, live_host_frame frame);

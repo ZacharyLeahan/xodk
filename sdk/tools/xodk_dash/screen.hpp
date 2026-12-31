@@ -28,6 +28,7 @@
 #include "address_settings.hpp"
 #include "extensions.hpp"
 #include "live_friends.hpp"
+#include "live_messages.hpp"
 #include "live_profiles.hpp"
 #include "live_services.hpp"
 #include "title_tree.hpp"
@@ -113,11 +114,38 @@ struct FormPage {
 
 // The XBOX LIVE tab's profile dialog over the screen (live_friends.hpp): a profile's facts and DELETE at the left,
 // its friends at the right. The texts are made as the dialog opens and as its state changes, never in a frame.
+// The page of messages over the profile dialog, in its frame.
+enum class MessagePage : uint8_t {
+    NONE,
+    CHAT,     // the messages with one user
+    COMPOSE,  // a message to several friends
+};
+
+// The messages of the gamertag the profile dialog shows, while it is logged in.
+struct MessagesView {
+    MessagePage page = MessagePage::NONE;
+    std::string problem;                                      // why the messages could not be listed; empty when they were
+    bool listed = false;                                      // the service has given the list
+    std::vector<live_messages::Conversation> conversations;   // the INBOX tab's rows
+    std::string inboxTab;                                     // the tab's name, with the number of unread messages
+    std::string status;                                       // over the page's button: what is being sent, what failed
+    uint64_t chatUser = 0;                                    // the chat's other user
+    std::string chatHeading;                                  // and its gamertag
+    std::vector<live_messages::Line> chat;                    // the chat's lines, the oldest first
+    uint32_t chatRevision = 0;                                // counts the changes to chat: its lines are wrapped again after one
+    live_messages::ChatFocus chatFocus;
+    live_messages::Compose compose;
+    int minutesFromUtc = 0;                                   // the console's time zone, for the times
+};
+
 struct ProfileDialog {
     bool open = false;
+    uint64_t user = 0;                       // the profile it shows
     std::string heading;                     // the dialog's heading: "GAMERTAG: " and the gamertag as stored
     std::vector<live_profiles::Fact> facts;  // the left pane's lines
     live_profiles::ActionState deleteState;  // whether DELETE can be pressed, and why not
+    bool hasPasscode = false;                // the profile has a pass code
+    bool stays = false;                      // STAY LOGGED IN is ticked
     live_friends::Phase phase = live_friends::Phase::UNAVAILABLE;  // what the right pane shows
     std::string line;                        // the right pane's line while it lists nothing: why, or what it waits for
     std::string detail;                      // under that line: a failure's reason
@@ -126,6 +154,8 @@ struct ProfileDialog {
     size_t friendCount = 0;
     live_friends::TitleNames titleNames;     // the titles the friends were seen in, named once for the dialog's life
     live_friends::Focus focus;               // the highlight
+    live_messages::PaneTab tab = live_messages::PaneTab::FRIENDS;  // the right pane's tab, once the friends are listed
+    MessagesView messages;
     int passcodeInputs = 0;                  // the pass code's inputs taken so far, while it is entered
 };
 
@@ -152,8 +182,16 @@ struct View {
     AddressEditor address;
     live_profiles::Pane livePane = live_profiles::Pane::SERVICE;  // the XBOX LIVE tab's panel that has the focus
     int liveSelected = 0;                          // the highlighted row of the services panel, whose profiles are listed
+    bool liveOnButton = false;                     // the focus is on that row's REGISTER or UNREGISTER, not on the row
+    std::vector<std::string> registeredDomains;    // the services' domains the console holds a machine account for,
+                                                   // read with consoleAccount
     live_profiles::Selection liveProfile;          // the profiles panel's highlight: a row of the list, or an action under it
     std::vector<live_profiles::Profile> profiles;  // the console's stored users, read as the tab opens and after a delete
+    uint64_t loginUser = 0;                        // the profile that is logged in or logs in; 0 for none
+    bool loginDone = false;                        // it is logged in
+    std::string loginFailure;           // why the login at the dash's start failed, on the XBOX LIVE tab's last line; empty for none
+    xodk::ui::Toast loginToast;                    // its login, its end and what arrives for it, across the logo
+    std::string loginLine;                         // then who and where, for the screen's top right; empty while none is
     uint32_t profilesRevision = 0;                 // counts the readings of profiles: their rows' text is made again after one
     live_profiles::ConsoleAccountLine consoleAccount;  // the console's machine account, read as the tab opens and after
                                                        // what may change it (a sign-in, ADD, RECOVER, a service switch)

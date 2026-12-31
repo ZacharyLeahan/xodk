@@ -283,6 +283,9 @@ void DrawTextureRegion(const Texture *texture, const Rect &source, const Rect &d
 // Makes the fallback glyphs text needs now, behind a loading screen say, so that drawing it later makes none.
 void PrepareGlyphs(Font font, const char *text);
 
+// Whether font, with its fallback, draws every character of text (UTF-8); one it lacks is drawn as '?'.
+[[nodiscard]] bool HasGlyphs(Font font, const char *text);
+
 // A glyph of a bitmap font: its top left corner in the picture and its width, in texels. Width 0: the font has none.
 struct BitmapGlyph {
     uint16_t x;

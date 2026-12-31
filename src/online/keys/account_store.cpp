@@ -95,6 +95,14 @@ Result SaveMachineAccount(ConsoleAccess &console, std::string_view environmentTa
     return console.WriteSector(sectorIndex, sector) ? Result::SUCCESS : Result::WRITE_FAILED;
 }
 
+Result DeleteMachineAccount(ConsoleAccess &console, std::string_view environmentTag)
+{
+    const SectorPayload emptyPayload{};
+    std::array<std::byte, SECTOR_BYTES> sector;
+    BuildSector(emptyPayload, sector);
+    return console.WriteSector(LocateSector(MACHINE_ACCOUNT_SECTOR, environmentTag), sector) ? Result::SUCCESS : Result::WRITE_FAILED;
+}
+
 size_t LoadUserAccounts(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey, std::span<AccountRecord> users)
 {
     SectorPayload payload;

@@ -128,6 +128,10 @@ const char *DescribeEventKind(EventKind kind)
         return "registration request done";
     case EventKind::CONSOLE_ACCOUNT_REQUEST_DONE:
         return "console account request done";
+    case EventKind::MESSAGES_CHANGED:
+        return "messages changed";
+    case EventKind::MESSAGES_REQUEST_DONE:
+        return "messages request done";
     }
     return "unknown";
 }
@@ -371,6 +375,7 @@ void FailSignIn(Result result, logon::Milliseconds now)
     EndSessionsOfSignIn(now, false);
     EndFriendsOfSignIn();
     EndStatisticsOfSignIn();
+    EndMessagesOfSignIn();
 }
 
 // The presence service took the users: each user is published as online, the title is signed in, and the sessions
@@ -877,7 +882,7 @@ Result UseConsoleAccount(std::string_view domain)
         return Result::SUCCESS;
     stored = keys::AccountRecord{};
     keys::AccountRecord kept;
-    if (!ticket_cache::FindMachineAccount(GetCacheStorage(), identity.hardDiskKey, ticket_cache::MakeServiceAccountKey(domain), &kept))
+    if (!ticket_cache::FindServiceMachineAccount(GetCacheStorage(), identity.hardDiskKey, domain, &kept))
         return Result::NO_ACCOUNT;
     keys::Result replaced = logon::ReplaceStoredMachineAccount(console, GetCacheStorage(), title.environmentTag.data(), identity.hardDiskKey, kept);
     kept = keys::AccountRecord{};
@@ -911,6 +916,45 @@ Result StoreConsoleAccount(const NewConsoleAccount &account)
         return replaced == keys::Result::INVALID_FIELD ? Result::INVALID_ARGUMENT : Result::FAILED;
     Log(LogLevel::STATES, "a machine account for %.*s was written into the console's store", static_cast<int>(account.domain.size()),
         account.domain.data());
+    return Result::SUCCESS;
+}
+
+bool HasConsoleAccount(std::string_view domain)
+{
+    if (domain.empty() || domain.size() >= DOMAIN_BYTES)
+        return false;
+    ConsoleAccount stored;
+    if (GetConsoleAccount(&stored) == Result::SUCCESS && ticket_cache::IsSameDomain(stored.domain.data(), domain))
+        return true;
+    keys::AccountRecord kept;
+    return ticket_cache::FindServiceMachineAccount(GetCacheStorage(), GetConsoleAccess().ReadIdentity().hardDiskKey, domain, &kept);
+}
+
+Result DeleteConsoleAccount(std::string_view domain)
+{
+    if (domain.empty() || domain.size() >= DOMAIN_BYTES)
+        return Result::INVALID_ARGUMENT;
+    if (signInState == SignInState::SIGNING_IN || signInState == SignInState::SIGNED_IN || IsProfileRequestRunning())
+        return Result::BUSY;
+    ConsoleAccount stored;
+    Result read = GetConsoleAccount(&stored);
+    if (read == Result::FAILED)
+        return Result::FAILED;
+    keys::ConsoleAccess &console = GetConsoleAccess();
+    const keys::ConsoleKey hardDiskKey = console.ReadIdentity().hardDiskKey;
+    // The copies first: one that stayed would be put back into the store by the next switch to the service.
+    bool hadCopies = false;
+    if (!ticket_cache::DeleteServiceMachineAccounts(GetCacheStorage(), hardDiskKey, domain, &hadCopies))
+        return Result::FAILED;
+    bool isStored = read == Result::SUCCESS && ticket_cache::IsSameDomain(stored.domain.data(), domain);
+    if (isStored && keys::DeleteMachineAccount(console, console.ReadTitleIdentity().environmentTag.data()) != keys::Result::SUCCESS)
+        return Result::FAILED;
+    if (!isStored && !hadCopies)
+        return Result::NO_ACCOUNT;
+    ticket_cache::ClearResult tickets = ticket_cache::ClearTickets(GetCacheStorage(), hardDiskKey);
+    if (tickets != ticket_cache::ClearResult::SUCCESS)
+        Log(LogLevel::STATES, "the kept sign-in tickets were not cleared: \"%s\"", ticket_cache::DescribeClearResult(tickets));
+    Log(LogLevel::STATES, "the console's machine account for %.*s was deleted", static_cast<int>(domain.size()), domain.data());
     return Result::SUCCESS;
 }
 
@@ -990,7 +1034,7 @@ Result StartSignIn(const SignInOptions &options)
     if (opened != Result::SUCCESS)
         return opened;
 
-    // Presence and what it needs come with any user.
+    // Presence, messages and what they need come with any user.
     std::array<uint32_t, 2> serviceIds{};
     size_t serviceCount = 0;
     if (options.matchmaking)
@@ -1049,6 +1093,7 @@ SignInState Update()
         StepSessions(now);
         StepFriends(now);
         StepStatistics(now);
+        StepMessages(now);
         StepProfiles(established, now);
         hasSlowWork = signIn->logon.BeginSlowWork();
     }
@@ -1085,6 +1130,7 @@ void SignOut()
             EndSessionsOfSignIn(GetFrameTime(), true);
             EndFriendsOfSignIn();
             EndStatisticsOfSignIn();
+            EndMessagesOfSignIn();
         }
         hasSlowWork = signIn->logon.BeginSlowWork();
     }
@@ -1107,6 +1153,7 @@ void Shutdown()
     ForgetSessions();
     ForgetFriends();
     ForgetStatistics();
+    ForgetMessages();
     delete signIn;
     signIn = nullptr;
     CloseServices();
@@ -1143,6 +1190,8 @@ Result GetServiceStatus(Service service)
         serviceId = logon::SERVICE_MATCHMAKING;
     else if (service == Service::STATISTICS)
         serviceId = logon::SERVICE_STATISTICS;
+    else if (service == Service::MESSAGES)
+        serviceId = logon::SERVICE_MESSAGING;
     logon::ServiceInfo info = signIn->logon.GetService(serviceId);
     switch (info.state) {
     case logon::ServiceState::NOT_REQUESTED:

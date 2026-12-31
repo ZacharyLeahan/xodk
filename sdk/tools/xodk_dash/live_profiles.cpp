@@ -121,6 +121,87 @@ std::string FormatEnableQuestion(std::string_view serviceName)
 
 // --- The selection
 
+std::string FormatAddress(const Profile &profile)
+{
+    return profile.gamertag + "@" + profile.domain;
+}
+
+bool StaysLoggedIn(const std::vector<std::string> &addresses, const Profile &profile)
+{
+    const std::string wanted = UpperCase(FormatAddress(profile));
+    return std::ranges::any_of(addresses, [&wanted](const std::string &address) {
+        return UpperCase(address) == wanted;
+    });
+}
+
+std::vector<std::string> ChangeStay(const std::vector<std::string> &addresses, const Profile &profile, bool stays)
+{
+    std::vector<std::string> changed;
+    for (const std::string &address : addresses) {
+        const size_t separator = address.rfind('@');
+        const std::string domain = separator == std::string::npos ? std::string() : address.substr(separator + 1);
+        if (UpperCase(domain) != UpperCase(profile.domain))
+            changed.push_back(address);
+    }
+    if (stays)
+        changed.push_back(FormatAddress(profile));
+    return changed;
+}
+
+std::vector<std::string> DropDeletedStays(const std::vector<std::string> &addresses, const std::vector<Profile> &profiles)
+{
+    std::vector<std::string> kept;
+    for (const std::string &address : addresses) {
+        bool stored = std::ranges::any_of(profiles, [&address](const Profile &profile) {
+            return StaysLoggedIn({address}, profile);
+        });
+        if (stored)
+            kept.push_back(address);
+    }
+    return kept;
+}
+
+int FindLoginAtStart(const std::vector<Profile> &profiles, const std::vector<live_services::Service> &services, int active,
+                     const std::vector<std::string> &addresses)
+{
+    for (int place : ListServiceProfiles(profiles, services, active)) {
+        const Profile &profile = profiles[static_cast<size_t>(place)];
+        if (!profile.requiresPasscode && StaysLoggedIn(addresses, profile))
+            return place;
+    }
+    return -1;
+}
+
+std::string FormatLoggedIn(std::string_view gamertag)
+{
+    return UpperCase(gamertag) + " LOGGED IN";
+}
+
+std::string FormatLoggedOut(std::string_view gamertag)
+{
+    return UpperCase(gamertag) + " LOGGED OUT";
+}
+
+std::string FormatLoginFailed(std::string_view gamertag)
+{
+    return UpperCase(gamertag) + " LOGIN FAILED";
+}
+
+std::string FormatLoginLine(std::string_view gamertag, std::string_view serviceName)
+{
+    return "(" + std::string(gamertag) + "@" + std::string(serviceName) + ")";
+}
+
+std::string FormatLoginQuestion(std::string_view serviceName, std::string_view gamertag)
+{
+    return "LOG IN TO " + UpperCase(serviceName) + " USING " + UpperCase(gamertag) + "?";
+}
+
+std::string FormatLoginDetail(std::string_view loggedIn)
+{
+    return "LOGS OUT " + UpperCase(loggedIn) + ".";
+}
+
 Selection ClampSelection(Selection selection, int profileCount)
 {
     selection.profile = std::clamp(selection.profile, 0, std::max(0, profileCount - 1));
@@ -223,9 +304,49 @@ std::vector<Fact> ListProfileFacts(const Profile &profile, const std::vector<liv
     facts.push_back(Fact{"REALM", UpperCase(profile.realm)});
     facts.push_back(Fact{"PASS CODE", profile.requiresPasscode ? "SET" : "NONE"});
     facts.push_back(Fact{"ACCOUNT SLOT", std::to_string(profile.slot + 1) + " OF " + std::to_string(SLOT_COUNT)});
-    facts.push_back(Fact{"LAST SIGN-IN", FormatSignInTime(profile.lastSignInTime)});
+    facts.push_back(Fact{"LAST LOGIN", FormatSignInTime(profile.lastSignInTime)});
     facts.push_back(Fact{"RECORD", "VALID"});
     return facts;
+}
+
+bool OffersRegistration(const live_services::Service &service)
+{
+    return !live_services::IsAutomatic(service) && !service.domain.empty();
+}
+
+bool IsRegistered(const live_services::Service &service, const std::vector<std::string> &registeredDomains)
+{
+    return OffersRegistration(service) && std::ranges::any_of(registeredDomains, [&service](const std::string &domain) {
+               return live_services::IsSameDomain(domain, service.domain);
+           });
+}
+
+bool CanPressRegistration(const std::vector<live_services::Service> &services, int row, int active)
+{
+    return row >= 0 && row == active && row < static_cast<int>(services.size()) && OffersRegistration(services[static_cast<size_t>(row)]);
+}
+
+std::string FormatRegisterQuestion(std::string_view serviceName)
+{
+    return "REGISTER THIS CONSOLE WITH " + UpperCase(serviceName) + "?";
+}
+
+std::string FormatUnregisterQuestion(std::string_view serviceName)
+{
+    return "UNREGISTER FROM " + UpperCase(serviceName) + "?";
+}
+
+std::string FormatUnregisterAlert(size_t gamertags)
+{
+    return gamertags == 0 ? std::string() : "ALL GAMERTAGS FOR THIS SERVICE WILL ALSO BE DELETED (" + std::to_string(gamertags) + ").";
+}
+
+std::string DescribeUnregistered(std::string_view serviceName, size_t gamertags)
+{
+    std::string text = "console unregistered from " + std::string(serviceName);
+    if (gamertags > 0)
+        text += ", " + std::to_string(gamertags) + (gamertags == 1 ? " gamertag deleted" : " gamertags deleted");
+    return text;
 }
 
 std::string FormatDeleteQuestion(std::string_view gamertag)
@@ -267,6 +388,11 @@ ConfigStatus JudgeConfig(bool hasActiveService, std::string_view accountDomain, 
 bool NeedsAccountSetup(bool storeRead, std::string_view accountDomain, std::string_view activeDomain)
 {
     return storeRead && !activeDomain.empty() && !live_services::IsSameDomain(accountDomain, activeDomain);
+}
+
+bool IsStoreRead(const ConsoleAccountLine &line)
+{
+    return line.isAccount || line.text == NO_CONSOLE_ACCOUNT;
 }
 
 Availability GetTabAvailability(const Availability &network, const char *busyText)

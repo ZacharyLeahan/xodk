@@ -69,6 +69,19 @@ const layouts::Layout &LayoutOf(const KeyboardState &keyboard)
     return layouts::GetLayout(static_cast<layouts::LayoutKind>(keyboard.layout));
 }
 
+// Whether font has a glyph for everything the layout's keys type.
+bool DrawsEveryKey(const layouts::Layout &layout, Font font)
+{
+    for (const auto &row : layout.rows) {
+        for (const layouts::Key &key : row) {
+            if (!xodk::graphics::canvas::HasGlyphs(font, std::string(key.text).c_str()) ||
+                !xodk::graphics::canvas::HasGlyphs(font, std::string(key.shiftedText).c_str()))
+                return false;
+        }
+    }
+    return true;
+}
+
 // The word for entering the text: the keyboard's own (KeyboardState::enterLabel) or ENTER, through the translator.
 std::string_view EnterWordOf(const KeyboardState &keyboard)
 {
@@ -345,9 +358,8 @@ KeyboardResult PressKeyboard(KeyboardState &keyboard, TextBoxState &box, Button 
         case layouts::KeyAction::ENTER:
             return KeyboardResult::ENTER;
         case layouts::KeyAction::PAGE: {
-            // The other page, its page key under the selection; the accents a built-in font can draw (Latin-1's).
-            bool builtIn = GetTheme().font == Font::MODERN_DOS_8X8 || GetTheme().font == Font::MODERN_DOS_8X16;
-            bool latin1 = key.page == layouts::LayoutKind::ACCENTS && builtIn;
+            // The other page, its page key under the selection; of the accents only Latin-1's when the font lacks others.
+            bool latin1 = key.page == layouts::LayoutKind::ACCENTS && !DrawsEveryKey(layouts::GetLayout(key.page), GetTheme().font);
             keyboard.layout = latin1 ? KeyboardLayout::LATIN1_ACCENTS : static_cast<KeyboardLayout>(key.page);
             keyboard.row = static_cast<int>(LayoutOf(keyboard).rows.size()) - 1;
             break;

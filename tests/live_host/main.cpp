@@ -41,6 +41,8 @@
 #include <xodk/live/registration.hpp>
 #include <xodk/live/sessions.h>
 #include <xodk/live/sessions.hpp>
+#include <xodk/live/messages.h>
+#include <xodk/live/messages.hpp>
 #include <xodk/live/statistics.h>
 #include <xodk/live/statistics.hpp>
 #include "c_checks.h"
@@ -52,6 +54,7 @@
 #include "service_test.h"
 #include "simulated_console.h"
 #include "simulated_matchmaking.h"
+#include "simulated_messages.h"
 #include "simulated_statistics.h"
 
 namespace {
@@ -290,6 +293,8 @@ struct Rig : SignedInConsole {
         server.answer = [this](const simulated::SeenCall &request) {
             if (request.requestLine.find("/xstats/") != std::string::npos)
                 return boards.Answer(request);
+            if (request.requestLine.find("/xmessaging.srf") != std::string::npos)
+                return inboxes.Answer(request);
             return request.requestLine.find("/xmatch/") != std::string::npos ? matches.Answer(request) : service.Answer(request);
         };
         boards.names[first.userId] = "Player One";
@@ -419,6 +424,7 @@ struct Rig : SignedInConsole {
     simulated::PresenceService service;
     simulated::MatchService matches;
     simulated::StatisticsService boards;
+    simulated::MessageService inboxes;
     Wire wire{&world.network};
     NotingStack stack;
     std::unique_ptr<sessions::SocketInterface> sockets;  // made and freed by the live area's services
@@ -1703,6 +1709,57 @@ void TestProfileRequest()
         options.players[0].user = rig.first.userId;
         CheckResult("a sign-in starts", rig.Start(options), live::Result::SUCCESS);
         CheckResult("the account cannot be changed while it runs", live::UseConsoleAccount("insignia.live"), live::Result::BUSY);
+    }
+    // A dashboard that unregisters the console from a service removes that service's machine account, stored and kept,
+    // and leaves the other services' and the users.
+    {
+        Rig rig;
+        const keys::ConsoleKey hardDiskKey = rig.world.console.identity.hardDiskKey;
+        auto HasStored = []() {
+            live::ConsoleAccount account{};
+            return live::GetConsoleAccount(&account) == live::Result::SUCCESS;
+        };
+        static_cast<void>(rig.SignInFirst());
+        CheckResult("no machine account is deleted while signed in", live::DeleteConsoleAccount("xbox.com"), live::Result::BUSY);
+        live::SignOut();
+        rig.Run(Milliseconds(300));
+        keys::AccountRecord foreign = MakeAccount(0xFA00000000000077, "SN.123456789012", "XBOX.COM", 0x77);
+        foreign.domain = {};
+        std::memcpy(foreign.domain.data(), "insignia.live", 13);
+        Check("another service's machine account replaces the console's, whose copy stays",
+              keys::SaveMachineAccount(rig.world.console, "", hardDiskKey, foreign) == keys::Result::SUCCESS);
+        CheckResult("the first service's is put back, which keeps the other's as a copy", live::UseConsoleAccount("xbox.com"), live::Result::SUCCESS);
+        Check("the console holds both services' accounts and no third's",
+              live::HasConsoleAccount("XBOX.com") && live::HasConsoleAccount("insignia.live") && !live::HasConsoleAccount("xb.live"));
+        int sectorWrites = rig.world.console.sectorWrites;
+        CheckResult("a service the console has no account of", live::DeleteConsoleAccount("xb.live"), live::Result::NO_ACCOUNT);
+        CheckResult("an empty domain", live::DeleteConsoleAccount(""), live::Result::INVALID_ARGUMENT);
+        CheckResult("a domain longer than an account holds", live::DeleteConsoleAccount("a-domain-of-twenty.x"), live::Result::INVALID_ARGUMENT);
+        CheckResult("a copy no sign-in has proved is put back by its domain", live::UseConsoleAccount("insignia.live"), live::Result::SUCCESS);
+        CheckResult("and the first service's again", live::UseConsoleAccount("xbox.com"), live::Result::SUCCESS);
+        sectorWrites = rig.world.console.sectorWrites;
+        CheckResult("a service whose account is a copy alone", live::DeleteConsoleAccount("Insignia.live"), live::Result::SUCCESS);
+        Check("its copy is gone and the stored account was not touched",
+              !live::HasConsoleAccount("insignia.live") && HasStored() && rig.world.console.sectorWrites == sectorWrites);
+        CheckResult("so a switch to that service finds none", live::UseConsoleAccount("insignia.live"), live::Result::NO_ACCOUNT);
+        std::array<live::StoredUser, live::MAX_STORED_USERS> users{};
+        size_t userCount = live::GetStoredUsers(users);
+        CheckResult("the stored account's service", live::DeleteConsoleAccount("XBOX.com"), live::Result::SUCCESS);
+        Check("the console stores no account and keeps no copy", !HasStored() && !live::HasConsoleAccount("xbox.com"));
+        std::array<std::byte, keys::SECTOR_BYTES> sector{};
+        Check("nothing of the record is left in its sector",
+              rig.world.console.ReadSector(keys::LocateSector(keys::MACHINE_ACCOUNT_SECTOR, ""), sector) &&
+                  std::ranges::search(sector, std::as_bytes(std::span("SN.123456789012", 15))).empty());
+        Check("the users stay", userCount > 0 && live::GetStoredUsers(users) == userCount);
+        CheckResult("a second time finds none", live::DeleteConsoleAccount("xbox.com"), live::Result::NO_ACCOUNT);
+        Check("the C API says the same", !xodk_live_has_console_account("xbox.com") && !xodk_live_has_console_account(nullptr) &&
+                                             xodk_live_delete_console_account("xbox.com") == XODK_LIVE_NO_ACCOUNT &&
+                                             xodk_live_delete_console_account(nullptr) == XODK_LIVE_INVALID_ARGUMENT);
+        // The service gives the console a new account at the next sign-in.
+        rig.world.servers.newAccount = MakeAccount(0xFA00000000001234, "SN.123456789012", "XBOX.COM", 0x90);
+        static_cast<void>(rig.SignInFirst());
+        Check("the next sign-in there gets a new account", live::GetSignInState() == live::SignInState::SIGNED_IN &&
+                                                               live::GetDiagnostics().machineAccountCreated && HasStored());
     }
     // A profile request signs the console in alone. At a service that answers the stored machine account of another
     // service with errors that do not read, the request's sign-in asks for a new account and goes on; where the
@@ -4572,6 +4629,186 @@ void TestSteadyFriends()
     Check("the counter counts", allocationCount > 0);
 }
 
+// --- Messages
+
+// The simulated clock's time as a message's sent time: seconds since 2003.
+uint32_t GetMessageSeconds()
+{
+    return static_cast<uint32_t>(START_TIME / 10'000'000 - 12'685'852'800);
+}
+
+// A text message the service gives an inbox.
+simulated::StoredMessage MakeTextMessage(Rig *rig, uint64_t sender, std::string_view gamertag, std::string_view text)
+{
+    simulated::StoredMessage message;
+    message.sender = sender;
+    message.seconds = rig->inboxes.nextSeconds++;
+    message.id = rig->inboxes.nextId++;
+    message.flags = messages::FLAG_TEXT;
+    message.titleId = 0x584B0064;
+    message.minutes = 60;
+    message.type = messages::TYPE_TITLE;
+    message.gamertag = gamertag;
+    message.details.resize(messages::TEXT_DETAILS_BYTES);
+    message.details.resize(messages::BuildTextDetails(text, 1, message.details));
+    return message;
+}
+
+// Runs frames until the user's request has ended, 40 seconds at most; returns its result.
+live::Result FinishMessages(Rig *rig)
+{
+    for (int frame = 0; frame < 400 && live::GetMessagesRequestResult(0) == live::Result::RUNNING; frame++)
+        static_cast<void>(rig->Frame());
+    return live::GetMessagesRequestResult(0);
+}
+
+live::Result FinishInbox(Rig *rig)
+{
+    for (int frame = 0; frame < 400 && live::GetInboxResult(0) == live::Result::RUNNING; frame++)
+        static_cast<void>(rig->Frame());
+    return live::GetInboxResult(0);
+}
+
+// The inbox as text: "id gamertag kind text|voice read" for each message.
+std::string DescribeInbox()
+{
+    std::array<live::Message, live::MAX_MESSAGES> messages;
+    std::string list;
+    for (const live::Message &message : std::span(messages).first(live::GetMessages(0, messages))) {
+        list += std::to_string(message.id) + " " + message.gamertag.data() + " " + std::to_string(static_cast<int>(message.kind));
+        list += std::string(message.hasText ? " text" : "") + (message.hasVoice ? " voice" : "") + (message.read ? " read" : "") + "\n";
+    }
+    return list;
+}
+
+// Takes the waiting events; returns how many of kind there were for port 0.
+int CountEvents(live::EventKind kind)
+{
+    int count = 0;
+    live::Event event;
+    while (live::NextEvent(&event))
+        count += event.kind == kind && event.port == 0 ? 1 : 0;
+    return count;
+}
+
+// A user's inbox watched, read, answered, marked and emptied, and a message that arrives meanwhile.
+void TestMessages()
+{
+    Rig rig;
+    rig.inboxes.nextSeconds = GetMessageSeconds();
+    const uint64_t user = rig.first.userId;
+    std::vector<simulated::StoredMessage> &inbox = rig.inboxes.inboxes[user];
+    inbox.push_back(MakeTextMessage(&rig, rig.second.userId, "Second", "hello \xE2\x82\xAC"));
+    inbox.push_back(MakeTextMessage(&rig, rig.second.userId, "Second", "over"));
+    inbox.back().minutes = 0;
+    inbox.push_back(MakeTextMessage(&rig, rig.locked.userId, "Locked", ""));
+    inbox.back().type = messages::TYPE_INVITE;
+    inbox.back().flags = 0;
+    CheckResult("messages before any sign-in", live::WatchMessages(0), live::Result::NOT_SIGNED_IN);
+    CheckState("the user is signed in", rig.SignInFirst(), SignInState::SIGNED_IN);
+    CheckResult("the message service comes with the sign-in", live::GetServiceStatus(live::Service::MESSAGES), live::Result::SUCCESS);
+    CheckResult("a port without a user", live::WatchMessages(1), live::Result::NOT_SIGNED_IN);
+    CheckResult("a port that does not exist", live::WatchMessages(4), live::Result::INVALID_ARGUMENT);
+    static_cast<void>(TakeEvents());
+    CheckResult("the inbox is watched", live::WatchMessages(0), live::Result::SUCCESS);
+    // The clock goes past the message of no minutes.
+    CheckResult("and fetched", FinishInbox(&rig), live::Result::SUCCESS);
+    rig.Run(Milliseconds(5000));
+    Check("the newest message first, without the expired one", DescribeInbox(), "3 Locked 2\n1 Second 0 text\n");
+    Check("one event says so", CountEvents(live::EventKind::MESSAGES_CHANGED), 1);
+
+    std::array<char, live::MESSAGE_TEXT_BYTES> text;
+    CheckResult("the text of a message without one", live::StartReadMessageText(0, 3), live::Result::INVALID_ARGUMENT);
+    CheckResult("of one that is not in the inbox", live::StartReadMessageText(0, 9), live::Result::NOT_IN_LIST);
+    Check("there is no text before it is fetched", !live::GetMessageText(0, 1, text));
+    CheckResult("the text is asked for", live::StartReadMessageText(0, 1), live::Result::SUCCESS);
+    CheckResult("one request at a time", live::DeleteMessage(0, 1), live::Result::BUSY);
+    CheckResult("the text is fetched", FinishMessages(&rig), live::Result::SUCCESS);
+    Check("one event says so", CountEvents(live::EventKind::MESSAGES_REQUEST_DONE), 1);
+    Check("the text", live::GetMessageText(0, 1, text) ? text.data() : "none", "hello \xE2\x82\xAC");
+    Check("a short buffer cuts it before a character", live::GetMessageText(0, 1, std::span(text).first(9)) ? text.data() : "none", "hello ");
+    Check("it is not another message's text", !live::GetMessageText(0, 3, text));
+    Check("the message is marked as read", live::MarkMessageRead(0, 1) == live::Result::SUCCESS && FinishMessages(&rig) == live::Result::SUCCESS);
+    Check("in the inbox", DescribeInbox(), "3 Locked 2\n1 Second 0 text read\n");
+    Check("marked again nothing runs", live::MarkMessageRead(0, 1) == live::Result::SUCCESS && live::GetMessagesRequestResult(0) == live::Result::SUCCESS);
+
+    // A message arrives: the gateway says so in a pulse reply, and the inbox is fetched again.
+    inbox.push_back(MakeTextMessage(&rig, rig.second.userId, "Second", "news"));
+    static_cast<void>(TakeEvents());
+    Bytes notifications;
+    Append<uint64_t>(&notifications, user);
+    Append<uint32_t>(&notifications, 3 | 3 << 2 | 2 << 8);
+    for (uint32_t id : {4, 3, 1})
+        Append<uint32_t>(&notifications, id);
+    Append<uint32_t>(&notifications, 0);
+    rig.world.gateway.pulseNotifications = notifications;
+    rig.Run(Milliseconds(40'000));
+    rig.world.gateway.pulseNotifications.clear();
+    Check("a message that arrived", DescribeInbox(), "4 Second 0 text\n3 Locked 2\n1 Second 0 text read\n");
+    Check("is told once", CountEvents(live::EventKind::MESSAGES_CHANGED), 1);
+
+    Check("a message is deleted", live::DeleteMessage(0, 4) == live::Result::SUCCESS && FinishMessages(&rig) == live::Result::SUCCESS);
+    Check("from the inbox and at the service", DescribeInbox() == "3 Locked 2\n1 Second 0 text read\n" && inbox.size() == 3);
+
+    const std::array<live::UserId, 2> recipients = {rig.second.userId, simulated::UNKNOWN_USER};
+    CheckResult("a text to two users", live::SendTextMessage(0, recipients, "hi"), live::Result::SUCCESS);
+    CheckResult("a recipient while it runs", live::GetMessageSendResult(0, 0), live::Result::RUNNING);
+    CheckResult("is sent", FinishMessages(&rig), live::Result::SUCCESS);
+    CheckResult("the first has it", live::GetMessageSendResult(0, 0), live::Result::SUCCESS);
+    CheckResult("the second does not exist", live::GetMessageSendResult(0, 1), live::Result::SERVICE_FAILED);
+    CheckResult("there is no third", live::GetMessageSendResult(0, 2), live::Result::INVALID_ARGUMENT);
+    const std::vector<simulated::StoredMessage> &received = rig.inboxes.inboxes[rig.second.userId];
+    Check("as the running title's text in the console's language", received.size() == 1 && received[0].titleId == TITLE_ID &&
+                                                                       received[0].gamertag == "Player One" && received[0].details.back() == std::byte{0} &&
+                                                                       received[0].details[received[0].details.size() - 4] == std::byte{3});
+    const std::array<live::UserId, 1> self = {user};
+    CheckResult("a text to oneself", live::SendTextMessage(0, self, "hi"), live::Result::INVALID_ARGUMENT);
+    CheckResult("a text without recipients", live::SendTextMessage(0, {}, "hi"), live::Result::INVALID_ARGUMENT);
+    CheckResult("a text that is not UTF-8", live::SendTextMessage(0, recipients, "\xFF"), live::Result::INVALID_ARGUMENT);
+    CheckResult("the last request's result stays", live::GetMessagesRequestResult(0), live::Result::SUCCESS);
+
+    live::StopWatchingMessages(0);
+    Check("no longer watched, the inbox stays", DescribeInbox(), "3 Locked 2\n1 Second 0 text read\n");
+}
+
+// Requests the service refuses, does not answer or a sign-out ends.
+void TestMessageFailures()
+{
+    Rig rig;
+    rig.inboxes.nextSeconds = GetMessageSeconds();
+    rig.inboxes.inboxes[rig.first.userId].push_back(MakeTextMessage(&rig, rig.second.userId, "Second", "hello"));
+    CheckState("the user is signed in", rig.SignInFirst(), SignInState::SIGNED_IN);
+    rig.inboxes.status = 500;
+    static_cast<void>(live::WatchMessages(0));
+    CheckResult("an inbox the service does not give", FinishInbox(&rig), live::Result::SERVICE_FAILED);
+    rig.inboxes.status = 200;
+    static_cast<void>(live::WatchMessages(0));
+    CheckResult("is fetched at the next call", FinishInbox(&rig), live::Result::SUCCESS);
+    rig.inboxes.inboxes[rig.first.userId].clear();
+    static_cast<void>(live::DeleteMessage(0, 1));
+    CheckResult("a message the service no longer has", FinishMessages(&rig), live::Result::NOT_IN_LIST);
+    const std::array<live::UserId, 1> recipient = {rig.second.userId};
+    static_cast<void>(TakeEvents());
+    rig.server.silent = true;
+    CheckResult("a text to a service that does not answer", live::SendTextMessage(0, recipient, "hi"), live::Result::SUCCESS);
+    rig.Run(Milliseconds(1000));
+    live::SignOut();
+    CheckResult("ends with the sign-out", live::GetMessagesRequestResult(0), live::Result::NOT_SIGNED_IN);
+    CheckResult("for its recipient as well", live::GetMessageSendResult(0, 0), live::Result::NOT_SIGNED_IN);
+    Check("and its event", CountEvents(live::EventKind::MESSAGES_REQUEST_DONE), 1);
+    Check("the inbox is empty and says why", DescribeInbox().empty() && live::GetInboxResult(0) == live::Result::NOT_SIGNED_IN);
+}
+
+void TestMessagesRefused()
+{
+    Rig rig;
+    const std::array<live::UserId, 1> recipient = {rig.second.userId};
+    rig.world.servers.serviceRules[logon::SERVICE_MESSAGING] = simulated::ServiceRule{.result = 0x80151101};
+    CheckState("a sign-in stands without the message service", rig.SignInFirst(), SignInState::SIGNED_IN);
+    CheckResult("the inbox says so", live::WatchMessages(0), live::Result::SERVICE_NOT_GRANTED);
+    CheckResult("and a text", live::SendTextMessage(0, recipient, "hi"), live::Result::SERVICE_NOT_GRANTED);
+}
+
 // --- Leaderboards
 
 constexpr uint32_t BOARD = 7;
@@ -4877,6 +5114,17 @@ void TestCFriends()
     RunCStatisticsChecks(NoteCCheck, RunCFrame);
     Check("the C checks of the leaderboards ran", static_cast<size_t>(checks) - before >= 20);
     Check("the service got the requests made from C: a write, a read, a page and a reset", rig.boards.seen.size(), 4);
+}
+
+void TestCMessages()
+{
+    Rig rig;
+    rig.inboxes.nextSeconds = GetMessageSeconds();
+    rig.inboxes.inboxes[rig.first.userId].push_back(MakeTextMessage(&rig, rig.second.userId, "Second", "hello"));
+    size_t before = static_cast<size_t>(checks);
+    RunCMessageChecks(NoteCCheck, RunCFrame, rig.second.userId);
+    Check("the C checks of the messages ran", static_cast<size_t>(checks) - before >= 10);
+    Check("the text sent from C arrived", rig.inboxes.inboxes[rig.second.userId].size(), 1);
 }
 
 // --- A service's registration interface
@@ -5726,11 +5974,15 @@ int main()
     TestMutedUsers();
     TestListsOnDisk();
     TestSteadyFriends();
+    TestMessages();
+    TestMessageFailures();
+    TestMessagesRefused();
     TestStatistics();
     TestLeaderboard();
     TestCApi();
     TestCSessions();
     TestCFriends();
+    TestCMessages();
     TestCProfiles();
     TestRegistration();
     std::printf("%s: done, %d passed, %d failed\n", SUITE_NAME, checks - failures, failures);

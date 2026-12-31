@@ -6,6 +6,7 @@
 
 #include "dash_settings.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 namespace dash::settings {
@@ -64,6 +65,21 @@ bool ReadPortRange(const std::string &text, uint16_t *first, uint16_t *last)
     return true;
 }
 
+// The values of a list with commas, without the spaces around them; empty ones are left out.
+std::vector<std::string> ReadList(const std::string &text)
+{
+    std::vector<std::string> values;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = std::min(text.find(',', start), text.size());
+        size_t first = text.find_first_not_of(" \t", start);
+        if (first < end)
+            values.push_back(text.substr(first, text.find_last_not_of(" \t", end - 1) + 1 - first));
+        start = end + 1;
+    }
+    return values;
+}
+
 // Whether text is an IPv4 address as four numbers (192.0.2.10).
 bool IsIpv4Address(const std::string &text)
 {
@@ -110,6 +126,8 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
             }
         } else if (key == "ftp_passive_address") {
             settings.ftpPassiveAddress = IsIpv4Address(value) ? value : "";
+        } else if (key == "stay_logged_in") {
+            settings.stayLoggedIn = ReadList(value);
         } else if (key.rfind("live_service", 0) == 0) {
             int number = std::atoi(key.c_str() + 12);
             live_services::Service service;

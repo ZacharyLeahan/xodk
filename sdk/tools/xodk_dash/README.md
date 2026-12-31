@@ -67,10 +67,11 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     changing files, what it changed is read again, and nothing else: the title it uploaded or deleted, by the paths the
     FTP server was given.
   - **XBOX LIVE:** two panels side by side: the services left, the highlighted service's profiles right. The tab opens
-    with the focus on the services, on the active one. Right goes to the profiles, left comes back; the legend follows
-    the panel with the focus. While the dash's network is not up, both panels are greyed out, take no press and say
-    why in the console card's words (WAITING FOR DHCP, APPLYING STATIC ADDRESS, NO CABLE); the tab comes back, the
-    focus on the active service, when the network is up.
+    with the focus on the services, on the active one. Right goes to the active service's REGISTER or UNREGISTER, then
+    to the profiles, whose service stays highlighted, left comes back; the legend follows the panel with the focus.
+    While the dash's network is not up, both panels are greyed out, take no press and say why in the console card's
+    words (WAITING FOR DHCP, APPLYING STATIC ADDRESS, NO CABLE); the tab comes back, the focus on the active service,
+    when the network is up.
     - **XBOX LIVE SERVICE** (left): the Xbox Live service the console signs in to. A sign-in finds its service through
       the console's DNS servers ([`docs/live.md`](../../docs/live.md), "Which service"), so each row is a service, by
       its name alone: Default (the network's own DNS servers, DHCP's), then the services of `xodk_dash.ini`. No
@@ -86,37 +87,75 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
       servers typed there that are no row's show here as CUSTOM DNS SERVERS, without the addresses, with no row green.
       While the console's saved address is STATIC, Default is grey, says NEEDS DHCP at its row's right and cannot be
       enabled (the network gives DNS servers only with DHCP).
-    - **REGISTERED GAMERTAGS** (right): the users stored on the console's hard disk that are the highlighted service's, by
-      the domain in each profile: a service with a domain in `xodk_dash.ini` lists the profiles holding it, Default
+      At the right of each row but Default's (and a service without a domain), right from the row: REGISTER, in green,
+      while the console is not registered with the service, or UNREGISTER, in orange, while it is (it holds a console
+      account of the service's domain, stored or kept). Only the active service's button can be selected and pressed; the
+      others' are dim until their service is enabled. The dash registers a console only when it is asked to: enabling
+      a service or starting the dash does not.
+      - REGISTER asks REGISTER THIS CONSOLE WITH NAME?, then gets the console its account there (below); NOT REGISTERED
+        says why when it does not. The service with `team-assembly.com` takes a registration key from a console it does
+        not know: ADD opens next and asks for it.
+      - UNREGISTER, after a warning, removes what this console holds of the service: its gamertags, as DELETE GAMERTAG
+        does, then its console account (`xodk::live::DeleteConsoleAccount`), stored and kept, and every kept sign-in
+        ticket. The service is not told: unregister the console at the service itself too.
+    - **REGISTERED GAMERTAGS** (right): the users stored on the console's hard disk that are the highlighted service's,
+      by the domain in each profile: a service with a domain in `xodk_dash.ini` lists the profiles holding it, Default
       those of the original Xbox Live (`xbox.com`), and a service without a domain the rest, each with its domain in
       brackets (`TestPilot (insignia.live)`). A row has the gamertag and PASS CODE SET or NO PASS CODE; NO PROFILES when
-      there are none. A on a row opens the profile dialog. Down past the list are two actions, ADD and RECOVER, which
-      work only while the highlighted service is the active one (else ENABLE NAME TO ADD or TO RECOVER over the
-      buttons, by the button highlighted). ADD is for the service whose domain is `team-assembly.com` alone; RECOVER
-      is for every service that has a domain in `xodk_dash.ini`. A button its service has not (ADD elsewhere; RECOVER
-      for Default and a service listed without a domain) is dim and says NOT CURRENTLY SUPPORTED over the buttons, in
-      the warning colour, while it has the focus.
-    - **The profile dialog** covers the screen, headed GAMERTAG: NAME; B closes it. The D-pad moves between its
-      two panes and along the friends, A presses what is highlighted.
+      there are none. A on a row opens the profile dialog, whose LOG IN and LOG OUT log the gamertag in and out; nothing
+      else logs one in but STAY LOGGED IN, at the start. The row of the gamertag that is logged in says LOGGED IN. One
+      gamertag is logged in at a time (LOG IN then asks LOG IN TO NAME USING GAMERTAG? and says whom it LOGS OUT), and
+      it stays logged in, with the dialog closed and on every tab, until LOG OUT, another login, ADD, RECOVER, DELETE
+      GAMERTAG, REGISTER, UNREGISTER, a service or network change, a launch or a reboot. A service drops a gamertag that
+      logs in on another console: LOGGED OUT, LOGGED IN ON ANOTHER CONSOLE. The screen's top right has LIVE and
+      (GAMERTAG@SERVICE), in green, or (INACTIVE), dim. Each login and its end show in a toast: GAMERTAG LOGGED IN,
+      LOGGED OUT or LOGIN FAILED. A friend request, a game invite (`FRIEND REQUEST FROM GAMERTAG`, `GAMERTAG INVITES YOU
+      TO PLAY NAME`) and a message that waits at the login (MESSAGE WAITING) show in one too, in orange across the logo,
+      over every tab, and so does a text message that arrives while logged in. Down past the list are two actions, ADD and
+      RECOVER, which work only while the highlighted service is the active one (else ENABLE NAME TO ADD or TO RECOVER
+      over the buttons, by the button highlighted). ADD is for the service whose domain is `team-assembly.com` alone;
+      RECOVER is for every service that has a domain in `xodk_dash.ini`. A button its service has not (ADD elsewhere;
+      RECOVER for Default and a service listed without a domain) is dim and says NOT CURRENTLY SUPPORTED over the
+      buttons, in the warning colour, while it has the focus.
+    - **The profile dialog** stands over the tabs, under the logo, headed GAMERTAG: NAME; B closes it. The D-pad moves
+      between its two panes and along the friends, A presses what is highlighted.
       - **PROFILE** (left): gamertag, user ID, domain, the service of that domain when the table has one, realm, pass
-        code (SET or NONE), account slot, the last sign-in on this console and whether the record verifies; never the
-        account's key or the pass code's inputs. DELETE GAMERTAG works only while the profile's service is the active one
-        (else ENABLE NAME TO DELETE). It asks first, then removes the profile from this console
-        (`xodk::live::DeleteStoredUser`): its account slots are written over and freed, and its sign-in time, friends
-        list and mute list and every kept sign-in ticket are cleared; the account stays at its service.
-      - **FRIENDS** (right): for a profile of the active service the dialog signs the profile in (SIGNING IN...,
-        LOADING FRIENDS...), lists its friends and keeps the list current; it signs out as it closes. A profile with
-        a pass code is asked for it first (ENTER PASS CODE: four presses of the D-pad, X, Y and the triggers). A row
-        has the gamertag, a status and its actions: a friend is OFFLINE, ONLINE or PLAYING NAME with REMOVE (asked
-        first), a request that came in is REQUEST RECEIVED with ACCEPT and DECLINE, a request that went out REQUEST
-        SENT with CANCEL. Works with XB LIVE, Insignia and XODK Live.
-        ADD FRIEND under the list asks for a gamertag and sends the request; a refusal is told in words (UNKNOWN
-        GAMERTAG, FRIENDS LIST FULL, ALREADY IN FRIENDS LIST, SERVICE NOT REACHABLE). For a profile of another
-        service the pane says ENABLE NAME TO MANAGE FRIENDS; a sign-in that fails says why (SIGN-IN FAILED and the
+        code (SET or NONE), account slot, the last login on this console and whether the record verifies; never the
+        account's key or the pass code's inputs. LOG IN or LOG OUT is at its foot, beside DELETE GAMERTAG: in green or
+        orange, and dim unless the service is the active one and the console is registered with it. Over it the STAY
+        LOGGED IN check box has the dash log the gamertag in as it starts with that service active, once the network is
+        up. One gamertag of each service has it (ticking another moves it), it is saved in `xodk_dash.ini`, LOG OUT
+        leaves it ticked, and a gamertag with a pass code cannot have it. A login at the start that fails opens the XBOX
+        LIVE tab on the gamertag, with the reason in red on the last line, and is not tried again. DELETE GAMERTAG works
+        only while the profile's service is the active one (else ENABLE NAME TO DELETE). It asks first, then removes the
+        profile from this console (`xodk::live::DeleteStoredUser`): its account slots are written over and freed, and
+        its sign-in time, friends list and mute list and every kept sign-in ticket are cleared; the account stays at its
+        service.
+      - **FRIENDS** and **INBOX** (right): two tabs of a profile that is logged in, switched with the left and right
+        trigger. FRIENDS has the friends (LOGGING IN..., LOADING FRIENDS...), kept current; NOT LOGGED IN for another
+        profile. A login of a profile with a pass code asks for it first (ENTER PASS CODE: four presses of the D-pad, X,
+        Y and the triggers). A row has the gamertag, a status and its actions: a friend is OFFLINE, ONLINE or PLAYING
+        NAME with MESSAGE, which opens the chat with the friend, and REMOVE (asked first); a request that came in is
+        REQUEST RECEIVED with ACCEPT and DECLINE; a request that went out REQUEST SENT with CANCEL. Works with XB LIVE,
+        Insignia and XODK Live. ADD FRIEND under the list asks for a gamertag and sends the request; a refusal is told
+        in words (UNKNOWN GAMERTAG, FRIENDS LIST FULL, ALREADY IN FRIENDS LIST, SERVICE NOT REACHABLE). For a profile of
+        another service the pane says ENABLE NAME TO MANAGE FRIENDS; a login that fails says why (LOGIN FAILED and the
         reason) and offers TRY AGAIN. Live gives a friend's title as an ID, and the name is this console's: the
         certificate of a title in the title folders, else the `TitleMeta.xbx` a title that ran here left under
-        `E:\UDATA` or `E:\TDATA`, XODK DASH for the dash itself, else the ID's eight hex digits (PLAYING 4D530004).
-        A question or a notice over the dialog stands in the middle of the screen.
+        `E:\UDATA` or `E:\TDATA`, XODK DASH for the dash itself, else the ID's eight hex digits (PLAYING 4D530004). A
+        question or a notice over the dialog stands in the middle of the screen.
+        - **INBOX (n)**, n the unread messages, has a row for each user with whom there are messages: the gamertag, the
+          newest message and its time, brighter while unread. A opens the chat, X deletes every message with that user
+          (asked first), NEW MESSAGE writes one.
+        - **A chat** has the messages of both sides in order, the profile's own at the right in green, under them WRITE
+          MESSAGE, which opens the keyboard with SEND. Opening it marks the user's messages as read at the service. A
+          game invite and a friend request stand in it with ACCEPT and DECLINE; accepting an invite starts the title when
+          it is on this console, else the dash says to start it within 15 minutes. X deletes the selected message, SEND
+          AGAIN repeats one that was NOT SENT. A voice message is named (VOICE MESSAGE), not played.
+        - **NEW MESSAGE** takes the text and the friends it goes to, each with a check box. Xbox Live sends it to each of
+          them on its own: a recipient does not see the others, and an answer comes back in the chat with whoever wrote it.
+        - Xbox Live keeps no copy of a sent message, so the dash keeps its own in `xodk_dash_messages.json` beside it: up
+          to 100 for each gamertag, for 7 days, deleted with the gamertag.
     - **ADD** makes a profile at the active service, whose operator approves each account, and which takes a console
       only with a key. It asks DO YOU HAVE A REGISTRATION KEY? (A yes, X no, B leaves). No: one page, REQUEST
       REGISTRATION, with the E-MAIL address typed twice and a REQUEST button; the service answers REQUEST SENT, the
@@ -163,8 +202,8 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
     at most, and starting a title, applying network settings, a launch from the PC and the EXIT tab's actions end it
     first. The ACTIVITY LOG says how it went; the foot line has the result alone.
 
-    Enabling XB LIVE (`xb.live`) or Insignia (`insignia.live`) on a console that service does not know registers the
-    console there: when the service has refused the console, the dash asks the service's web interface over HTTPS,
+    REGISTER asks the service for the console's account. At XB LIVE (`xb.live`) and Insignia (`insignia.live`) it also
+    registers a console the service does not know: when the service has refused the console, the dash asks the service's web interface over HTTPS,
     with REGISTERING CONSOLE WITH and the service's name across the panels, and then asks for the console's account
     again. XB LIVE is sent the console's serial number, its network card's address, its online key as the EEPROM holds
     it and its hard-disk key, with the gamertags of that service's profiles on the console; Insignia the serial
@@ -177,13 +216,12 @@ in the dash's own theme (flat surfaces in one green on a plain dark background, 
 
     At the tab's foot, under both panels, whether the console's account is the active service's (their domains
     compared without regard to case): XBOX LIVE SERVICE CONFIG OK in green, or CONSOLE ACCOUNT DOES NOT MATCH SERVICE
-    in red, which says that a title started now will not sign in; once the service was asked for the console's
-    account and refused the console or does not know it, the red line reads CONSOLE NOT REGISTERED WITH and the
-    service's name instead, until a service is enabled or the stored account changes (a failed gamertag sign-in, ADD
-    and RECOVER give the same words as their reason). Default (whatever the network's own DNS servers
+    in red, which says that a title started now will not sign in; while the console is not registered with the active
+    service, or once that service refused the console, the red line reads CONSOLE NOT REGISTERED WITH and the service's
+    name instead (a failed gamertag sign-in, ADD and RECOVER give the same words as their reason). Default (whatever the network's own DNS servers
     lead to) and a service listed without a domain have nothing to compare with: the dash leaves the console's account
-    as it is and the line reads CONSOLE ACCOUNT NOT VALIDATED in red. No line when no service is active, no account is
-    stored or read, or the panels are greyed out.
+    as it is and the line reads CONSOLE ACCOUNT NOT VALIDATED in red. No line when no service is active, the account
+    cannot be read, or the panels are greyed out; none either for Default without a stored account.
   - **IP ADDRESS:** FTP SERVER: DHCP or STATIC (left and right highlight one, A picks it), and for STATIC the address,
     subnet mask, gateway and two DNS servers. A opens an address on the IPv4 keypad, centred on the screen with the
     row's name and the address as typed over its keys (the keypad writes the dot after three digits, and its dot ends
@@ -250,6 +288,8 @@ title_folder2 = F:\Games               ; listed on TITLES in their numbers' orde
 deploy_folder = title_folder1          ; the one deploy tools put development builds in (a title folder's name or path)
 ftp_passive_ports = 12200-12231        ; the FTP server's passive data ports (default: any free one)
 ftp_passive_address = 127.0.0.1        ; the address its PASV replies name (default: the console's own)
+; the gamertags logged in as the dash starts (STAY LOGGED IN in their dialogs), one a service:
+stay_logged_in = TestPilot@example.net,WingMate@example.org
 ; the Xbox Live services XBOX LIVE lists after Default, in their numbers' order (up to live_service16):
 ; "NAME",PRIMARY_DNS,SECONDARY_DNS,DOMAIN,TITLE_ID,VERSION,REGIONS
 live_service1 = "XB LIVE",152.42.145.249,1.1.1.1,xb.live

@@ -615,6 +615,14 @@ std::string_view FindTitleName(const TitleList &list, uint32_t titleId)
     return {};
 }
 
+std::string_view FindTitlePath(const TitleList &list, uint32_t titleId)
+{
+    const auto title = std::ranges::find_if(list.titles, [titleId](const InstalledTitle &candidate) {
+        return candidate.listed && candidate.titleId == titleId && titleId != 0;
+    });
+    return title == list.titles.end() ? std::string_view() : std::string_view(title->path);
+}
+
 std::string GetOwnFolder(const InstalledTitle &title)
 {
     return title.ownsFolder ? JoinPath(title.parent, title.folder) : "";

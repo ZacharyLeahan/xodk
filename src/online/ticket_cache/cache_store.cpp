@@ -314,6 +314,60 @@ size_t ListUnassignedMachineAccounts(CacheStorage &storage, const keys::ConsoleK
     return count;
 }
 
+namespace {
+
+// The key of the first copy that is the service's, from the file's slots.
+std::optional<MachineAccountKey> FindServiceCopy(const keys::ConsoleKey &hardDiskKey, std::span<const std::byte> file, std::string_view domain)
+{
+    const MachineAccountKey serviceKey = MakeServiceAccountKey(domain);
+    for (size_t slot = 0; slot < MACHINE_ACCOUNT_SLOTS; slot++) {
+        MachineAccountKey entryKey;
+        StoredAccount record;
+        if (ReadCacheSlot(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file, slot, entryKey, record) != Result::SUCCESS)
+            continue;
+        if (entryKey == serviceKey)
+            return entryKey;
+        keys::AccountRecord account;
+        if (keys::ParseAccountRecord(record, keys::ProtectMachineAccount(hardDiskKey), &account) == keys::Result::SUCCESS &&
+            IsSameDomain(std::string_view(account.domain.data(), strnlen(account.domain.data(), account.domain.size())), domain))
+            return entryKey;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+bool FindServiceMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::string_view domain, keys::AccountRecord *account)
+{
+    if (FindMachineAccount(storage, hardDiskKey, MakeServiceAccountKey(domain), account))
+        return true;
+    LoadedFile file = LoadFile(storage, CacheKind::MACHINE_ACCOUNTS, hardDiskKey, false);
+    if (file.bytes == nullptr)
+        return false;
+    std::optional<MachineAccountKey> entryKey = FindServiceCopy(hardDiskKey, file.Get(), domain);
+    return entryKey.has_value() && FindMachineAccount(storage, hardDiskKey, *entryKey, account);
+}
+
+bool DeleteServiceMachineAccounts(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::string_view domain, bool *removed)
+{
+    *removed = false;
+    LoadedFile file = LoadFile(storage, CacheKind::MACHINE_ACCOUNTS, hardDiskKey, false);
+    if (file.bytes == nullptr)
+        return true;
+    const StoredAccount empty{};
+    // Each round frees one slot, so there are no more rounds than slots.
+    for (size_t round = 0; round < MACHINE_ACCOUNT_SLOTS; round++) {
+        std::optional<MachineAccountKey> entryKey = FindServiceCopy(hardDiskKey, file.Get(), domain);
+        if (!entryKey.has_value())
+            break;
+        if (StoreCacheEntry(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file.Get(), *entryKey, empty) != Result::SUCCESS ||
+            DeleteCacheEntry(CacheKind::MACHINE_ACCOUNTS, hardDiskKey, file.Get(), *entryKey) != Result::SUCCESS)
+            return false;
+        *removed = true;
+    }
+    return !*removed || storage.WriteCacheFile(CacheKind::MACHINE_ACCOUNTS, file.Get());
+}
+
 bool ClearMachineAccounts(CacheStorage &storage)
 {
     return storage.DeleteCacheFile(CacheKind::MACHINE_ACCOUNTS);

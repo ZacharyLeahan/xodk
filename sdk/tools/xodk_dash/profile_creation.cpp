@@ -362,7 +362,7 @@ std::string DescribeOutcome(Request request, Outcome outcome, uint32_t serviceCo
     case Outcome::STORAGE_FAILED:
         return "PROFILE NOT STORED";
     case Outcome::BUSY:
-        return "SIGN-IN UNDER WAY";
+        return "LOGIN UNDER WAY";
     case Outcome::CANCELLED:
         return "CANCELLED";
     case Outcome::INVALID_REPLY:

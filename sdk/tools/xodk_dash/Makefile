@@ -1,8 +1,8 @@
 XODK_TITLE := XODK Dash
 XODK_TITLE_ID := XK-100
 XODK_SOURCES := main.cpp activity.cpp address_settings.cpp console_status.cpp debugger_line.cpp extension_text.cpp extensions.cpp dash_settings.cpp \
-    dash_settings_text.cpp disk_transfers.cpp file_system.cpp ftp_server.cpp live_friends.cpp live_profiles.cpp live_registration.cpp live_services.cpp \
-    profile_creation.cpp profile_recovery.cpp screen.cpp extension_settings.cpp title_list.cpp title_tree.cpp titles.cpp console_registration.cpp \
+    dash_settings_text.cpp disk_transfers.cpp file_system.cpp ftp_server.cpp live_friends.cpp live_inbox.cpp live_messages.cpp live_profiles.cpp live_registration.cpp \
+    live_services.cpp profile_creation.cpp profile_recovery.cpp screen.cpp extension_settings.cpp title_list.cpp title_tree.cpp titles.cpp console_registration.cpp \
     console_registration_call.cpp
 # Mozilla's certificate authorities inside the XBE, as its section ca_bundle, which the kernel never loads: a service's
 # web registration is asked only over a connection whose certificate verifies against them, and the dash reads the

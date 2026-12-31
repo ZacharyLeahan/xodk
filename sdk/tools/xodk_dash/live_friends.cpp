@@ -23,11 +23,6 @@ std::string UpperCase(std::string_view text)
     return upper;
 }
 
-int CountRows(std::span<const Entry> friends)
-{
-    return static_cast<int>(friends.size());
-}
-
 }  // namespace
 
 // --- Where the dialog stands
@@ -36,13 +31,14 @@ Layout PlaceDialog(float screenWidth, float top, float bottom, float titleHeight
 {
     constexpr float SCREEN_MARGIN = 12;
     constexpr float PROFILE_SHARE = 0.4f;
-    constexpr float MOST_PROFILE_WIDTH = 300;
     Layout layout{};
-    layout.frame = Box{SCREEN_MARGIN, top, screenWidth - 2 * SCREEN_MARGIN, bottom - top};
-    float inner = layout.frame.width - 2 * PANE_PADDING;
-    float paneTop = top + PANE_PADDING + titleHeight;
-    float paneHeight = bottom - PANE_PADDING - paneTop;
-    float profileWidth = std::min(MOST_PROFILE_WIDTH, std::round((inner - PANE_GAP) * PROFILE_SHARE));
+    float width = std::min(MOST_DIALOG_WIDTH, screenWidth - 2 * SCREEN_MARGIN);
+    float height = std::min(MOST_DIALOG_HEIGHT, bottom - top);
+    layout.frame = Box{std::round((screenWidth - width) / 2), std::round(top + (bottom - top - height) / 2), width, height};
+    float inner = width - 2 * PANE_PADDING;
+    float paneTop = layout.frame.y + PANE_PADDING + titleHeight;
+    float paneHeight = layout.frame.y + height - PANE_PADDING - paneTop;
+    float profileWidth = std::round((inner - PANE_GAP) * PROFILE_SHARE);
     layout.profile = Box{layout.frame.x + PANE_PADDING, paneTop, profileWidth, paneHeight};
     layout.friends = Box{layout.profile.x + profileWidth + PANE_GAP, paneTop, inner - PANE_GAP - profileWidth, paneHeight};
     layout.rowTextWidth = GetRowTextWidth(layout.friends, MOST_ROW_ACTIONS);
@@ -67,6 +63,8 @@ Box GetQuestionArea(bool profileDialogOpen, const Box &screen, const Box &tabPan
 const char *GetRowActionLabel(RowAction action)
 {
     switch (action) {
+    case RowAction::MESSAGE:
+        return "MESSAGE";
     case RowAction::REMOVE:
         return "REMOVE";
     case RowAction::ACCEPT:
@@ -91,8 +89,8 @@ Row DescribeRow(const Entry &entry)
     if (entry.requestSent)
         return Row{"REQUEST SENT", false, false, 1, {RowAction::CANCEL, RowAction::CANCEL}};
     if (IsInTitle(entry))
-        return Row{PLAYING_PATTERN, true, true, 1, {RowAction::REMOVE, RowAction::REMOVE}};
-    return Row{entry.online ? "ONLINE" : "OFFLINE", entry.online, false, 1, {RowAction::REMOVE, RowAction::REMOVE}};
+        return Row{PLAYING_PATTERN, true, true, 2, {RowAction::MESSAGE, RowAction::REMOVE}};
+    return Row{entry.online ? "ONLINE" : "OFFLINE", entry.online, false, 2, {RowAction::MESSAGE, RowAction::REMOVE}};
 }
 
 // --- The titles friends are in
@@ -169,7 +167,7 @@ std::string FormatRemoveQuestion(std::string_view gamertag)
 // --- The friends pane
 
 Availability GetAvailability(const std::vector<live_services::Service> &services, int highlighted, int active, bool recordValid,
-                             const live_profiles::Availability &network)
+                             bool registered, const live_profiles::Availability &network)
 {
     if (!recordValid)
         return Availability{false, "RECORD NOT VALID"};
@@ -182,32 +180,27 @@ Availability GetAvailability(const std::vector<live_services::Service> &services
         return Availability{false, "NO ACTIVE SERVICE"};
     if (highlighted != active)
         return Availability{false, "ENABLE " + UpperCase(service.label) + " TO MANAGE FRIENDS"};
+    if (!registered)
+        return Availability{false, live_profiles::DescribeNotRegistered(xodk::live::Result::CONSOLE_NOT_REGISTERED, service.label)};
     if (!network.enabled)
         return Availability{false, network.reason};
     return Availability{true, ""};
 }
 
-Phase GetOpeningPhase(bool available, bool requiresPasscode)
-{
-    if (!available)
-        return Phase::UNAVAILABLE;
-    return requiresPasscode ? Phase::NEEDS_PASSCODE : Phase::SIGNING_IN;
-}
-
 bool HoldsSignIn(Phase phase)
 {
-    return phase == Phase::SIGNING_IN || phase == Phase::LOADING || phase == Phase::READY;
+    return phase == Phase::LOGGING_IN || phase == Phase::LOADING || phase == Phase::READY;
 }
 
 const char *GetPhaseLine(Phase phase)
 {
     switch (phase) {
-    case Phase::NEEDS_PASSCODE:
-        return "PASS CODE NEEDED";
+    case Phase::LOGGED_OUT:
+        return "NOT LOGGED IN";
     case Phase::ENTERING_PASSCODE:
         return "ENTER PASS CODE";
-    case Phase::SIGNING_IN:
-        return "SIGNING IN...";
+    case Phase::LOGGING_IN:
+        return live_profiles::LOGGING_IN_TEXT;
     case Phase::LOADING:
         return "LOADING FRIENDS...";
     case Phase::UNAVAILABLE:
@@ -223,13 +216,12 @@ const char *GetPaneButton(Phase phase)
     switch (phase) {
     case Phase::READY:
         return "ADD FRIEND";
-    case Phase::NEEDS_PASSCODE:
-        return "ENTER PASS CODE";
     case Phase::FAILED:
         return "TRY AGAIN";
     case Phase::UNAVAILABLE:
+    case Phase::LOGGED_OUT:
     case Phase::ENTERING_PASSCODE:
-    case Phase::SIGNING_IN:
+    case Phase::LOGGING_IN:
     case Phase::LOADING:
         break;
     }
@@ -243,7 +235,7 @@ Step GetNextStep(Phase phase, const SessionFacts &facts)
         return Step{phase, Command::NONE};
     if (facts.signIn == SignInState::FAILED || facts.signIn == SignInState::SIGNED_OUT)
         return Step{Phase::FAILED, Command::END_SESSION};
-    if (phase == Phase::SIGNING_IN)
+    if (phase == Phase::LOGGING_IN)
         return facts.signIn == SignInState::SIGNED_IN ? Step{Phase::LOADING, Command::WATCH} : Step{phase, Command::NONE};
     // A sign-in that Live starts again by itself shows as signing in: the list stays as it is meanwhile.
     if (facts.signIn != SignInState::SIGNED_IN)
@@ -257,27 +249,65 @@ Step GetNextStep(Phase phase, const SessionFacts &facts)
 
 // --- The focus
 
-Focus ClampFocus(Focus focus, std::span<const Entry> friends, bool hasButton)
+PaneRows PaneRows::OfConversations(size_t count)
 {
-    int rows = CountRows(friends);
+    PaneRows rows;
+    rows.conversationCount = count;
+    return rows;
+}
+
+int PaneRows::GetCount() const
+{
+    return static_cast<int>(friends.size() + conversationCount);
+}
+
+int PaneRows::GetActionCount(int row) const
+{
+    return static_cast<size_t>(row) < friends.size() ? DescribeRow(friends[static_cast<size_t>(row)]).actionCount : 1;
+}
+
+Focus ClampFocus(Focus focus, const PaneRows &paneRows, bool hasButton, bool canLogin, bool canStay)
+{
+    int rows = paneRows.GetCount();
     focus.row = std::clamp(focus.row, 0, std::max(0, rows - 1));
     if (focus.area == Area::ROW && rows == 0)
         focus.area = Area::BUTTON;
     if (focus.area == Area::BUTTON && !hasButton)
-        focus.area = rows > 0 ? Area::ROW : Area::PROFILE;
-    int actions = rows > 0 ? DescribeRow(friends[static_cast<size_t>(focus.row)]).actionCount : 1;
-    focus.action = std::clamp(focus.action, 0, actions - 1);
+        focus.area = rows > 0 ? Area::ROW : Area::LOGIN;
+    if (focus.area == Area::STAY && !canStay)
+        focus.area = Area::LOGIN;
+    if (focus.area == Area::LOGIN && !canLogin)
+        focus.area = Area::PROFILE;
+    focus.action = std::clamp(focus.action, 0, paneRows.GetActionCount(focus.row) - 1);
     return focus;
 }
 
-void MoveFocus(Focus &focus, live_profiles::Direction direction, std::span<const Entry> friends, bool hasButton)
+void MoveFocus(Focus &focus, live_profiles::Direction direction, const PaneRows &paneRows, bool hasButton, bool canLogin, bool canStay)
 {
     using live_profiles::Direction;
-    int rows = CountRows(friends);
-    focus = ClampFocus(focus, friends, hasButton);
+    int rows = paneRows.GetCount();
+    focus = ClampFocus(focus, paneRows, hasButton, canLogin, canStay);
     switch (focus.area) {
+    case Area::STAY:
+        if (direction == Direction::DOWN)
+            focus.area = Area::LOGIN;
+        else if (direction == Direction::RIGHT && rows > 0)
+            focus.area = Area::ROW;
+        else if (direction == Direction::RIGHT && hasButton)
+            focus.area = Area::BUTTON;
+        break;
+    case Area::LOGIN:
+        if (direction == Direction::RIGHT)
+            focus.area = Area::PROFILE;
+        else if (direction == Direction::UP && canStay)
+            focus.area = Area::STAY;
+        break;
     case Area::PROFILE:
-        if (direction == Direction::RIGHT && rows > 0)
+        if (direction == Direction::LEFT)
+            focus.area = Area::LOGIN;
+        else if (direction == Direction::UP && canStay)
+            focus.area = Area::STAY;
+        else if (direction == Direction::RIGHT && rows > 0)
             focus.area = Area::ROW;
         else if (direction == Direction::RIGHT && hasButton)
             focus.area = Area::BUTTON;
@@ -305,10 +335,10 @@ void MoveFocus(Focus &focus, live_profiles::Direction direction, std::span<const
             focus.area = Area::PROFILE;
         break;
     }
-    focus = ClampFocus(focus, friends, hasButton);
+    focus = ClampFocus(focus, paneRows, hasButton, canLogin, canStay);
 }
 
-Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friends, bool hasButton)
+Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friends, bool hasButton, bool canLogin, bool canStay)
 {
     for (size_t row = 0; focusedUser != 0 && row < friends.size(); row++) {
         if (friends[row].id == focusedUser) {
@@ -316,7 +346,50 @@ Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friend
             break;
         }
     }
-    return ClampFocus(focus, friends, hasButton);
+    return ClampFocus(focus, friends, hasButton, canLogin, canStay);
+}
+
+bool CanStay(bool stays, bool canLogin, bool hasPasscode)
+{
+    return stays || (canLogin && !hasPasscode);
+}
+
+// --- What arrives for the gamertag
+
+std::vector<Arrival> TakeNewArrivals(std::vector<Arrival> &seen, const std::vector<Arrival> &waiting)
+{
+    std::vector<Arrival> arrived;
+    for (const Arrival &arrival : waiting) {
+        bool known = std::ranges::any_of(seen, [&arrival](const Arrival &other) {
+            return other.user == arrival.user && other.isInvite == arrival.isInvite && other.inviteTime == arrival.inviteTime;
+        });
+        if (!known)
+            arrived.push_back(arrival);
+    }
+    seen = waiting;
+    return arrived;
+}
+
+std::vector<std::string> FormatArrivals(const std::vector<Arrival> &arrivals, const std::vector<std::string> &titleNames)
+{
+    std::vector<std::string> toasts;
+    for (bool invites : {false, true}) {
+        size_t count = 0;
+        size_t last = 0;
+        for (size_t index = 0; index < arrivals.size(); index++) {
+            if (arrivals[index].isInvite == invites) {
+                count++;
+                last = index;
+            }
+        }
+        if (count > 1)
+            toasts.push_back(std::to_string(count) + (invites ? " GAME INVITES" : " FRIEND REQUESTS"));
+        else if (count == 1 && invites)
+            toasts.push_back(UpperCase(arrivals[last].gamertag) + " INVITES YOU TO PLAY " + UpperCase(titleNames[last]));
+        else if (count == 1)
+            toasts.push_back("FRIEND REQUEST FROM " + UpperCase(arrivals[last].gamertag));
+    }
+    return toasts;
 }
 
 // --- Changes and failures
@@ -324,6 +397,8 @@ Focus KeepFocus(Focus focus, uint64_t focusedUser, std::span<const Entry> friend
 Change GetChange(RowAction action)
 {
     switch (action) {
+    case RowAction::MESSAGE:
+        break;
     case RowAction::REMOVE:
         return Change::REMOVE;
     case RowAction::ACCEPT:
@@ -393,9 +468,9 @@ std::string DescribeFailure(Change change, xodk::live::Result result, uint32_t s
     case Result::USER_REFUSED:
         return "PROFILE REFUSED BY THE SERVICE";
     case Result::SIGNED_IN_ELSEWHERE:
-        return "SIGNED IN ON ANOTHER CONSOLE";
+        return "LOGGED IN ON ANOTHER CONSOLE";
     case Result::NOT_SIGNED_IN:
-        return "NOT SIGNED IN";
+        return "NOT LOGGED IN";
     case Result::SERVICE_FAILED: {
         char text[48];
         std::snprintf(text, sizeof(text), "SERVICE REFUSED (0x%08lX)", static_cast<unsigned long>(serviceCode));

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <xodk/live/friends.h>
 #include <xodk/live/live.h>
+#include <xodk/live/messages.h>
 #include <xodk/live/profiles.h>
 #include <xodk/live/sessions.h>
 #include <xodk/live/statistics.h>
@@ -487,4 +488,36 @@ void RunCProfileChecks(live_host_check check, live_host_frame frame)
     check("C: and ends with its event", WaitForEvent(frame, XODK_LIVE_EVENT_PROFILE_REQUEST_DONE, &event) &&
                                             event.result == xodk_live_get_profile_request_result() && event.result != XODK_LIVE_RUNNING);
     xodk_live_shutdown();
+}
+
+void RunCMessageChecks(live_host_check check, live_host_frame frame, uint64_t friendId)
+{
+    static xodk_live_message messages[XODK_LIVE_MAX_MESSAGES];
+    xodk_live_event event;
+    uint64_t user = 0;
+    check("C: the user is signed in for the messages", SignInFirstUser(frame, &user));
+    check("C: the message service is granted", xodk_live_get_service_status(XODK_LIVE_SERVICE_MESSAGES) == XODK_LIVE_SUCCESS);
+    check("C: the inbox is watched", xodk_live_watch_messages(0) == XODK_LIVE_SUCCESS && xodk_live_get_inbox_result(0) == XODK_LIVE_RUNNING);
+    check("C: and fetched", WaitForEvent(frame, XODK_LIVE_EVENT_MESSAGES_CHANGED, &event) && event.port == 0 && event.result == XODK_LIVE_SUCCESS);
+    check("C: the message", xodk_live_get_messages(0, messages, XODK_LIVE_MAX_MESSAGES) == 1 && messages[0].sender == friendId &&
+                                strcmp(messages[0].gamertag, "Second") == 0 && messages[0].kind == XODK_LIVE_MESSAGE_TITLE && messages[0].has_text &&
+                                !messages[0].has_voice && !messages[0].read);
+    const uint32_t id = messages[0].id;
+    char text[XODK_LIVE_MESSAGE_TEXT_BYTES];
+    check("C: its text", xodk_live_start_read_message_text(0, id) == XODK_LIVE_SUCCESS &&
+                             WaitForEvent(frame, XODK_LIVE_EVENT_MESSAGES_REQUEST_DONE, &event) && event.result == XODK_LIVE_SUCCESS &&
+                             xodk_live_get_message_text(0, id, text, sizeof(text)) && strcmp(text, "hello") == 0);
+    check("C: a text without letters", xodk_live_send_text_message(0, &friendId, 1, NULL) == XODK_LIVE_INVALID_ARGUMENT);
+    check("C: an answer", xodk_live_send_text_message(0, &friendId, 1, "hi") == XODK_LIVE_SUCCESS &&
+                              WaitForEvent(frame, XODK_LIVE_EVENT_MESSAGES_REQUEST_DONE, &event) && event.result == XODK_LIVE_SUCCESS &&
+                              xodk_live_get_message_send_result(0, 0) == XODK_LIVE_SUCCESS);
+    check("C: the mark", xodk_live_mark_message_read(0, id) == XODK_LIVE_SUCCESS &&
+                             WaitForEvent(frame, XODK_LIVE_EVENT_MESSAGES_REQUEST_DONE, &event) &&
+                             xodk_live_get_messages(0, messages, XODK_LIVE_MAX_MESSAGES) == 1 && messages[0].read);
+    check("C: the deletion", xodk_live_delete_message(0, id) == XODK_LIVE_SUCCESS &&
+                                 WaitForEvent(frame, XODK_LIVE_EVENT_MESSAGES_REQUEST_DONE, &event) &&
+                                 xodk_live_get_messages_request_result(0) == XODK_LIVE_SUCCESS &&
+                                 xodk_live_get_messages(0, messages, XODK_LIVE_MAX_MESSAGES) == 0);
+    xodk_live_stop_watching_messages(0);
+    xodk_live_sign_out();
 }

@@ -142,6 +142,16 @@ typedef struct xodk_live_new_console_account {
 // XODK_LIVE_SUCCESS, XODK_LIVE_INVALID_ARGUMENT, XODK_LIVE_BUSY, XODK_LIVE_FAILED.
 xodk_live_result xodk_live_store_console_account(const xodk_live_new_console_account *account);
 
+// Whether this console holds a machine account of the service with this domain, stored or as a kept copy. Reads the
+// disk.
+bool xodk_live_has_console_account(const char *domain);
+
+// Removes the machine account of the service with this domain from this console: the stored one when it is that
+// service's, its kept copies and every kept sign-in ticket. The service is not told, and the users' accounts stay.
+// XODK_LIVE_SUCCESS; XODK_LIVE_NO_ACCOUNT when the console holds none of that service's; XODK_LIVE_INVALID_ARGUMENT;
+// XODK_LIVE_BUSY while a sign-in is under way or stands or a request runs; XODK_LIVE_FAILED. Reads and writes the disk.
+xodk_live_result xodk_live_delete_console_account(const char *domain);
+
 // Starts a request that makes the console's stored machine account the one of the service the console's DNS servers
 // lead to, with no user; it ends with XODK_LIVE_EVENT_CONSOLE_ACCOUNT_REQUEST_DONE. XODK_LIVE_SUCCESS: under way;
 // XODK_LIVE_BUSY while a sign-in or another request runs. The result: XODK_LIVE_SUCCESS,
@@ -178,6 +188,7 @@ typedef enum xodk_live_service {
     XODK_LIVE_SERVICE_MATCHMAKING,
     XODK_LIVE_SERVICE_STATISTICS,
     XODK_LIVE_SERVICE_PRESENCE,
+    XODK_LIVE_SERVICE_MESSAGES,
 } xodk_live_service;
 
 #define XODK_LIVE_NO_GUEST (-1)
@@ -314,6 +325,8 @@ typedef enum xodk_live_event_kind {
     XODK_LIVE_EVENT_PROFILE_REQUEST_DONE,       // result: a profile's creation or recovery or a gamertag check ended (profiles.h)
     XODK_LIVE_EVENT_REGISTRATION_REQUEST_DONE,  // result: a request to a service's registration interface ended (registration.h)
     XODK_LIVE_EVENT_CONSOLE_ACCOUNT_REQUEST_DONE,  // result: xodk_live_start_console_account_request's request ended
+    XODK_LIVE_EVENT_MESSAGES_CHANGED,           // port, result: the user's inbox was fetched, or could not be (messages.h)
+    XODK_LIVE_EVENT_MESSAGES_REQUEST_DONE,      // port, result: a request about the user's messages ended
 } xodk_live_event_kind;
 
 // What happened. The fields a kind does not name are 0.

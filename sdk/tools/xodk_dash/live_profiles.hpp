@@ -146,6 +146,42 @@ struct AccountState {
 [[nodiscard]] std::string FormatEnableQuestion(std::string_view serviceName);
 inline constexpr const char *ENABLE_DETAIL = "THE NETWORK RESTARTS.";
 
+// --- REGISTER and UNREGISTER
+
+// The button at the right of each service's row but Default's: REGISTER, in green, while the console is not registered
+// with the service, and UNREGISTER, in orange, while it is. Only the active service's can be selected and pressed; the
+// others' are dim. The dash registers a console by this button alone (and
+// inside ADD and RECOVER at the service with ADD_SERVICE_DOMAIN): not as a service is enabled, and not as it starts.
+// UNREGISTER removes what this console holds of the service, its machine account and its gamertags; the service itself
+// is not told.
+inline constexpr const char *REGISTER_BUTTON = "REGISTER";
+inline constexpr const char *UNREGISTER_BUTTON = "UNREGISTER";
+inline constexpr float REGISTRATION_BUTTON_WIDTH = 86;  // the longer text in the narrow panel of a 640-unit screen
+
+// Whether the service's row has the button: a service with a domain, which its account and gamertags are known by. Not
+// Default, and not a service listed without a domain.
+[[nodiscard]] bool OffersRegistration(const live_services::Service &service);
+
+// Whether the console is registered with the service: it holds a machine account of its domain. registeredDomains has
+// the domains it holds one for.
+[[nodiscard]] bool IsRegistered(const live_services::Service &service, const std::vector<std::string> &registeredDomains);
+
+// Whether the button of the service on row can be selected and pressed: the service has one and is the active one
+// (active: its row, -1 for none).
+[[nodiscard]] bool CanPressRegistration(const std::vector<live_services::Service> &services, int row, int active);
+
+// The question before the console is registered.
+[[nodiscard]] std::string FormatRegisterQuestion(std::string_view serviceName);
+
+// The warning before UNREGISTER: the question, the line under it, and the line in the warning's colour that says how many
+// gamertags go too ("ALL GAMERTAGS FOR THIS SERVICE WILL ALSO BE DELETED (2)."), empty when the console has none.
+[[nodiscard]] std::string FormatUnregisterQuestion(std::string_view serviceName);
+inline constexpr const char *UNREGISTER_DETAIL = "REMOVES THIS CONSOLE'S REGISTRATION.";
+[[nodiscard]] std::string FormatUnregisterAlert(size_t gamertags);
+
+// The activity log's line once it is done: "console unregistered from Insignia, 2 gamertags deleted".
+[[nodiscard]] std::string DescribeUnregistered(std::string_view serviceName, size_t gamertags);
+
 // --- The selection
 
 // Where the profiles panel's highlight is: a profile's row (its place in the highlighted service's list), which keeps
@@ -177,6 +213,56 @@ enum class Direction : uint8_t {
 // back, left and right along the actions. Returns true when the press leaves the panel for the services instead:
 // left on a profile's row, and left on the first action.
 [[nodiscard]] bool MoveSelection(Selection &selection, Direction direction, int profileCount);
+
+// --- LOG IN and LOG OUT
+
+// The button in a profile's dialog: LOG IN, in green, or LOG OUT, in orange, while the profile is logged in.
+inline constexpr const char *LOGIN_BUTTON = "LOG IN";
+inline constexpr const char *LOGOUT_BUTTON = "LOG OUT";
+inline constexpr float LOGIN_BUTTON_WIDTH = 66;
+// A row's second line while its profile logs in and once it is.
+inline constexpr const char *LOGGING_IN_TEXT = "LOGGING IN...";
+inline constexpr const char *LOGGED_IN_TEXT = "LOGGED IN";
+
+// The check box over LOG IN: the dash logs the gamertag in as it starts with the gamertag's service active. One
+// gamertag of a service at a time has it, and none with a pass code, which only a person enters: its box says so.
+inline constexpr const char *STAY_LABEL = "STAY LOGGED IN";
+inline constexpr const char *STAY_LABEL_PASSCODE = "STAY LOGGED IN (PASS CODE SET)";
+
+// The gamertag as xodk_dash.ini names it for that: with its domain, "TestPilot@example.net". Two are compared without
+// regard to case.
+[[nodiscard]] std::string FormatAddress(const Profile &profile);
+
+// Whether addresses, the gamertags that stay logged in, name the profile.
+[[nodiscard]] bool StaysLoggedIn(const std::vector<std::string> &addresses, const Profile &profile);
+
+// addresses with the profile in the place of its domain's one (stays), or without it.
+[[nodiscard]] std::vector<std::string> ChangeStay(const std::vector<std::string> &addresses, const Profile &profile, bool stays);
+
+// addresses without those that name none of profiles: the gamertags were deleted.
+[[nodiscard]] std::vector<std::string> DropDeletedStays(const std::vector<std::string> &addresses, const std::vector<Profile> &profiles);
+
+// The profile that is logged in as the dash starts: the one of the service on row active that addresses name, unless it
+// has a pass code. Its place in profiles, or -1.
+[[nodiscard]] int FindLoginAtStart(const std::vector<Profile> &profiles, const std::vector<live_services::Service> &services, int active,
+                                   const std::vector<std::string> &addresses);
+
+// The toasts of a login and of its end, over every tab: "TESTPILOT LOGGED IN".
+[[nodiscard]] std::string FormatLoggedIn(std::string_view gamertag);
+[[nodiscard]] std::string FormatLoggedOut(std::string_view gamertag);
+[[nodiscard]] std::string FormatLoginFailed(std::string_view gamertag);
+
+// The two lines at the screen's top right: LIVE, over the gamertag that is logged in and its service
+// ("(TestPilot@Insignia)", as stored) or, dim, over LOGIN_INACTIVE.
+inline constexpr const char *LOGIN_HEADING = "LIVE";
+inline constexpr const char *LOGIN_INACTIVE = "(Inactive)";
+[[nodiscard]] std::string FormatLoginLine(std::string_view gamertag, std::string_view serviceName);
+
+// The question before a login that logs another gamertag out: "LOG IN TO INSIGNIA USING TESTPILOT?".
+[[nodiscard]] std::string FormatLoginQuestion(std::string_view serviceName, std::string_view gamertag);
+
+// Under it: that gamertag ("LOGS OUT WINGMATE.").
+[[nodiscard]] std::string FormatLoginDetail(std::string_view loggedIn);
 
 // --- What the panel says
 
@@ -261,19 +347,19 @@ inline constexpr const char *SETTING_UP_TEXT = "SETTING UP CONSOLE ACCOUNT...";
 // network's reason comes first. busyText is null or empty for no work, and stays valid while the result is used.
 [[nodiscard]] Availability GetTabAvailability(const Availability &network, const char *busyText);
 
-// How long the dash waits for the network to come up before it asks: after a service is enabled, whose network
-// restarts, and after the dash starts. When the network is not up by then, nothing is asked.
-inline constexpr uint64_t ACCOUNT_SETUP_WAIT_AFTER_ENABLE_MS = 30000;
-inline constexpr uint64_t ACCOUNT_SETUP_WAIT_AFTER_START_MS = 60000;
+// How long REGISTER waits for a network that is down for a moment. When it is not up by then, nothing is asked.
+inline constexpr uint64_t ACCOUNT_SETUP_WAIT_MS = 30000;
 // The most the whole work takes from its first request on, a registration and the requests after it included: past
 // it the work is ended, and the tab is in use again.
 inline constexpr uint64_t ACCOUNT_SETUP_LIMIT_MS = 120000;
 
-// Whether the dash asks the active service for the console's account, once as a service is enabled and once as the
-// dash starts: the service has a domain (activeDomain; Default and a service listed without one have none), the
-// console's store was read (storeRead), and the stored account's domain (accountDomain; empty for none stored) is
-// not the service's.
+// Whether REGISTER has an account to ask the active service for: the service has a domain (activeDomain; Default and a
+// service listed without one have none), the console's store was read (storeRead), and the stored account's domain
+// (accountDomain; empty for none stored) is not the service's.
 [[nodiscard]] bool NeedsAccountSetup(bool storeRead, std::string_view accountDomain, std::string_view activeDomain);
+
+// Whether line comes from a store that was read: it is an account's, or there is none.
+[[nodiscard]] bool IsStoreRead(const ConsoleAccountLine &line);
 
 // What can happen on the dash while the work runs or waits for the network. The tab itself takes no press meanwhile.
 enum class Activity : uint8_t {

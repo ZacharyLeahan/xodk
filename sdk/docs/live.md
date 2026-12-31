@@ -4,8 +4,8 @@
 that speaks the Xbox Live protocols, and tells a title what happened. `<xodk/live/sessions.hpp>` (C:
 `<xodk/live/sessions.h>`) puts consoles together: a host advertises a session, other consoles find it, and the title's
 ordinary sockets then carry its data between them, encrypted. `<xodk/live/friends.hpp>` (C: `<xodk/live/friends.h>`)
-has a user's friends, requests, invitations and muted users, `<xodk/live/statistics.hpp>` (C:
-`<xodk/live/statistics.h>`) the leaderboards. `<xodk/live/profiles.hpp>` and `<xodk/live/registration.hpp>` (C:
+has a user's friends, requests, invitations and muted users, `<xodk/live/messages.hpp>` (C: `<xodk/live/messages.h>`)
+the user's text messages, `<xodk/live/statistics.hpp>` (C: `<xodk/live/statistics.h>`) the leaderboards. `<xodk/live/profiles.hpp>` and `<xodk/live/registration.hpp>` (C:
 `<xodk/live/profiles.h>`, `<xodk/live/registration.h>`) are for a dashboard: they create and recover profiles and
 register the console with a service ([For a dashboard](#for-a-dashboard)). There is one sign-in at a time, stepped by
 `live::Update()` once a frame. No function waits for the service, and none calls back into the title. The rules a
@@ -25,9 +25,10 @@ coding agent follows when it writes a Live title are in [`agents/live.md`](../ag
 | hosting a session: create, update, delete, with slots and attributes | sessions without a service (system link) |
 | searching by a query, and for one session by its ID | a title's own servers behind the service's gateway |
 | a session's key, secure addresses, connecting, and UDP and TCP sockets between the session's consoles | a leaderboard entry's nickname and attachment, team boards |
-| the service's limit on what a title's sockets send to other consoles | messages, teams, competitions, storage, content downloads |
+| the service's limit on what a title's sockets send to other consoles | voice messages, teams, competitions, storage, content downloads |
 | quality of service: a host's listener with the title's data, and lookups of up to eight hosts | |
 | a user's friends list with each friend's state, kept current; requests sent, accepted, declined, blocked, taken back; friends removed | |
+| text messages to up to 100 users at a time; a user's inbox: listed, read, marked as read, deleted | |
 | invitations to a session: sent, taken back, answered; the invitation to this title that was accepted in another one | |
 | notifications of a waiting request or invitation; the mute list | |
 | leaderboards: users' values written and read, a board's pages by rank or from a user's entry, an entry reset | |
@@ -176,6 +177,8 @@ wait for `NextEvent`; a title may ignore them and poll.
 | `INVITE_RECEIVED` | `port` | an invitation to a session arrived for the user |
 | `FRIENDS_REQUEST_DONE` | `port`, `result` | a change the user asked for ended |
 | `GAMERTAG_REQUEST_DONE` | `port`, `result` | the user's friend request by gamertag ended |
+| `MESSAGES_CHANGED` | `port` | the user's inbox was fetched and changed: read it again |
+| `MESSAGES_REQUEST_DONE` | `port`, `result` | a send, a text, a mark or a delete the user asked for ended |
 | `STATISTICS_DONE` | `result` | a leaderboard request ended |
 | `PROFILE_REQUEST_DONE` | `result` | a dashboard's profile creation or recovery or its gamertag check ended |
 | `REGISTRATION_REQUEST_DONE` | `result` | a dashboard's request to a service's registration interface ended |
@@ -209,7 +212,7 @@ sign-in with a failure code for that user (`serviceCode` has it). Such a user is
 service knows the user as online, `SetUserState` takes the user's state, and the user counts in sessions. What the
 code calls for is the title's part: tell the player that the account needs attention and point at the dashboard's
 account management, and take the user out of online play when the title does not want a flagged account in it.
-`hasMessage` says that a message waits in the dashboard.
+`hasMessage` says that a message waited in the user's inbox at the sign-in ([Messages](#messages)).
 
 ## A user's state
 
@@ -666,6 +669,51 @@ bool JoinAcceptedInvite()
 An invitation that arrives while the list is not watched is told by `INVITE_RECEIVED` and the two invitation bits;
 its session shows once the list is watched, and the invitation is then told once more.
 
+## Messages
+
+`<xodk/live/messages.hpp>` sends text messages and reads the user's inbox. The service keeps the inbox, so a message
+reaches a user who is offline and waits there for any title. Each call names the user's controller port.
+
+```cpp
+live::Result watching = live::WatchMessages(port);          // once signed in
+
+// On EventKind::MESSAGES_CHANGED:
+std::array<live::Message, live::MAX_MESSAGES> inbox;
+size_t count = live::GetMessages(port, inbox);              // the newest first: sender, title, time, read or not
+
+// A message's text is fetched on its own:
+live::Result reading = live::StartReadMessageText(port, inbox[0].id);
+
+// On EventKind::MESSAGES_REQUEST_DONE with SUCCESS:
+std::array<char, live::MESSAGE_TEXT_BYTES> text;
+if (live::GetMessageText(port, inbox[0].id, text))
+    ShowMessage(text.data());
+
+// To one user or to several:
+std::array<live::UserId, 2> recipients = {friends[0].id, friends[1].id};
+live::Result sending = live::SendTextMessage(port, recipients, "See you at eight");
+```
+
+- **A text** has 1 to 255 UTF-16 units (`MAX_MESSAGE_TEXT_UNITS`) and is given and read as UTF-8.
+- **A message goes to up to 100 users**, each on its own: a recipient sees the sender and not the other recipients, so
+  the service has no group conversations. After the request, `GetMessageSendResult(port, index)` says for each recipient
+  whether the service delivered it; `SERVICE_FAILED` is a recipient it refused (an unknown user, a full inbox, one who
+  blocked the sender) while the others got theirs.
+- **The service keeps no copy for the sender.** A title that shows a conversation keeps the messages it sent itself.
+- **One request at a time for each user** (`BUSY`): a send, a text, `MarkMessageRead` or `DeleteMessage`, each ended by
+  `MESSAGES_REQUEST_DONE` and `GetMessagesRequestResult`. The inbox is fetched beside them.
+- **The inbox is shared by all titles.** `titleId` says which title sent a message; mark as read and delete only what the
+  player opened or asked to delete. It holds up to 125 messages (`MAX_MESSAGES`), and a message expires at the
+  service.
+- **Requests and invitations may be in the inbox too** (`MessageKind::FRIEND_REQUEST`, `INVITE`). They are answered with
+  `AnswerFriendRequest` and `AnswerInvite`; whether a service puts a message beside them is its own matter, so read
+  them from the friends list.
+- **A voice message** (`hasVoice`) is listed; its sound cannot be fetched.
+- `GetServiceStatus(Service::MESSAGES)` says whether the service has messages; without them the calls answer
+  `SERVICE_NOT_GRANTED`. A guest has no inbox (`GUEST_NOT_ALLOWED`).
+
+XODK Dash's INBOX tab ([its guide](../tools/xodk_dash/README.md)) is built on this API.
+
 ## Leaderboards
 
 `<xodk/live/statistics.hpp>` reads and writes the title's leaderboards: numbered boards, each a ranking of users by a
@@ -754,10 +802,13 @@ console's profiles, a switch between services, sign-up. XODK Dash's XBOX LIVE ta
 | `UseConsoleAccount(domain)` | puts the machine account kept for a service's domain into the console's store, without a sign-in: the title started next presents it, whatever library it signs in with | `NO_ACCOUNT` when none is kept for the domain, and nothing changes |
 | `StartConsoleAccountRequest()` | presents the stored account to the active service, with no user and no gateway. When the service does not accept it, up to two kept accounts are tried, then a new one is asked for, as in a sign-in | `BUSY` beside a sign-in or a profile request, which answer `BUSY` while it runs; `CancelConsoleAccountRequest()` ends it |
 | `StoreConsoleAccount(account)` | writes an account a service gave the console by other means (id, name, domain, realm, key); the record it displaces is kept. `StartConsoleAccountRequest` then proves it | `INVALID_ARGUMENT` for a field that is empty or too long |
+| `HasConsoleAccount(domain)` | says whether the console holds a machine account of that service, stored or as a kept copy | `true` or `false` |
+| `DeleteConsoleAccount(domain)` | unregisters the console from a service on this console: writes over the stored machine account when it is that service's, and removes its kept copies and every kept ticket. The service is not told, and the profiles stay (`DeleteStoredUser`) | `NO_ACCOUNT` when the console holds none of that service's; `BUSY` while a sign-in is under way or stands, or a request runs |
 | `ClearKeptMachineAccounts()` | removes the copies kept for each service, for a console that changes hands; the stored account stays | `BUSY` while a sign-in is under way or a request runs |
 
 - **Switching services:** save the DNS servers, restart the network, `ClearKeptTickets()`, `UseConsoleAccount(domain)`,
-  and after `NO_ACCOUNT` `StartConsoleAccountRequest()` once the network is up.
+  and after `NO_ACCOUNT`, when the person asks to register the console, `StartConsoleAccountRequest()` once the network
+  is up.
 - The request ends with `CONSOLE_ACCOUNT_REQUEST_DONE`; `GetConsoleAccountRequestResult()` is `SUCCESS`,
   `CONSOLE_NOT_REGISTERED`, `NO_CONSOLE_CREDENTIALS`, `CLOCK_SKEW`, `SERVICE_UNREACHABLE` or `CANCELLED`. After
   `SUCCESS`, `Diagnostics::machineAccountRecoveryTried` is false when the stored account was right already.
@@ -850,10 +901,10 @@ A service may say in its reply's JSON body what it did with `StartRegistrationRe
   for a DHCP address. Start it earlier, behind the loading screen (`network::Initialize`), and `StartSignIn` returns
   at once.
 - **Memory:** about 180 KB, taken at the first `StartSignIn` and kept until `Shutdown`: the sign-in, the presence,
-  matchmaking and statistics clients, 30 console connections with their waiting packets, and the quality listeners
-  and lookups. A user's friends list takes 22 KB more at the user's first call of `<xodk/live/friends.hpp>`, kept
-  until `Shutdown` as well. Reading or writing a list file takes up to 110 KB from the heap for the length of the
-  call.
+  matchmaking and statistics clients, 30 console connections with their waiting packets, and the quality listeners and
+  lookups. A user's friends list takes 22 KB more at the user's first call of `<xodk/live/friends.hpp>`, its messages
+  22 KB at the first call of `<xodk/live/messages.hpp>`, both kept until `Shutdown` as well. Reading or writing a list
+  file takes up to 110 KB from the heap for the length of the call.
 - **Per frame:** `Update` allocates nothing: not in a steady frame, not in one that sends a pulse or a changed
   state, and not with a watched friends list or a leaderboard request under way. Packets between consoles are sealed
   and opened without the heap as well.

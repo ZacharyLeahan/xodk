@@ -1296,8 +1296,8 @@ enum class KeyboardLayout : uint8_t {
     URL,     // : / . - beside the letters, "https://" and ".com"
     NUMBER,  // a keypad of digits
     IPV4,    // a keypad of digits with a dot
-    ACCENTS, // TEXT's page of accented letters, Latin-1 and Central European (its page key shows it with a loaded font)
-    LATIN1_ACCENTS,  // the same with Latin-1's only (its page key shows it with the built-in fonts, which have no others)
+    ACCENTS, // TEXT's page of accented letters, Latin-1 and Central European (its page key shows it when the font has them all)
+    LATIN1_ACCENTS,  // the same with Latin-1's only (its page key shows it with any other font, the built-in ones among them)
     ALPHANUMERIC,    // letters and digits only: no punctuation and no space, on the keys or on X
 };
 

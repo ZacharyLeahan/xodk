@@ -306,6 +306,9 @@ void ScaleDownPicture(TitlePicture *picture, uint32_t side);
 // for a title that is not on the console. Reads the list alone: never the disk.
 [[nodiscard]] std::string_view FindTitleName(const TitleList &list, uint32_t titleId);
 
+// The XBE of the first title in list whose title ID is titleId, to start the title an invitation is to; empty as above.
+[[nodiscard]] std::string_view FindTitlePath(const TitleList &list, uint32_t titleId);
+
 // The title's own folder, "E:\XODK-DEV\demo"; empty when it has none.
 [[nodiscard]] std::string GetOwnFolder(const InstalledTitle &title);
 

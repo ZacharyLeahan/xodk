@@ -15,6 +15,8 @@
 //                                            profiles and the title ID, version and regions it is told (may be left
 //                                            out), listed in their numbers' order (up to
 //                                            live_service16; live_services.hpp)
+//     stay_logged_in = TestPilot@example.net,WingMate@example.org    the gamertags the dash logs in as it starts, each
+//                                            with its domain, one a service: the active service's is logged in
 //
 // The two FTP settings are for a console behind NAT, as xemu's: `xodk xemu setup` writes them, and xemu forwards those
 // ports from the PC one to one, so a PC's FTP client in passive mode reaches the data port at localhost.
@@ -47,6 +49,7 @@ struct DashSettings {
     std::string ftpPassiveAddress;          // ftp_passive_address (four numbers), empty for the console's own address
     std::vector<live_services::Service> liveServices;  // the live_service lines in their numbers' order
     bool liveServicesListed = false;        // the file has a live_service line, good or bad: the built-in ones are not added
+    std::vector<std::string> stayLoggedIn;  // stay_logged_in: the gamertags logged in at the start, each "TestPilot@example.net"
     std::vector<std::string> problems;      // the lines that were ignored and why, for the activity log
 
     // Whether folder (as titleFolders holds it) is the deploy folder.
@@ -57,12 +60,16 @@ struct DashSettings {
 // folder as SetDeployFolder last set it. A copy: any thread may ask.
 [[nodiscard]] DashSettings Get();
 
-// A number that changes each time the settings do (SetDeployFolder): a screen keeps what it made from them until it changes.
+// A number that changes each time the settings a screen lists do (SetDeployFolder): a screen keeps what it made from them until it changes.
 [[nodiscard]] uint32_t GetRevision();
 
 // Makes folder (one of the title folders) the deploy folder, in the settings file (deploy_folder = title_folderN, every
 // other line kept) and at once. Empty when done, else why not.
 [[nodiscard]] std::string SetDeployFolder(const std::string &folder);
+
+// Sets the gamertags that are logged in as the dash starts (each as live_profiles::FormatAddress writes it), in the
+// settings file (every other line kept) and at once. Empty when done, else why not.
+[[nodiscard]] std::string SetStayLoggedIn(const std::vector<std::string> &gamertags);
 
 // The settings a settings file gives (the defaults for what it does not say).
 [[nodiscard]] DashSettings Parse(const xodk::runtime::files::ini::Document &file);

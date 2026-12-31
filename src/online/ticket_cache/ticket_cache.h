@@ -336,6 +336,15 @@ void DeleteMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDis
 // The copies without a service, in the order of the file's slots, into accounts; returns how many.
 [[nodiscard]] size_t ListUnassignedMachineAccounts(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<keys::AccountRecord> accounts);
 
+// The copy kept for the service with this domain: the one under the service's key, which a sign-in proved, else an
+// account of that domain under any key. False, with account all zeros, when there is none that reads.
+[[nodiscard]] bool FindServiceMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::string_view domain,
+                                             keys::AccountRecord *account);
+
+// Removes every copy that is the service's, under its key or an account of its domain, each written over with zeros before its entry is freed; the other
+// services' stay. *removed says whether there was one. False when the file could not be read whole or written.
+[[nodiscard]] bool DeleteServiceMachineAccounts(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::string_view domain, bool *removed);
+
 // Removes every kept copy, the file with them; true when none is left. The console's own machine account stays.
 [[nodiscard]] bool ClearMachineAccounts(CacheStorage &storage);
 

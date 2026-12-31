@@ -1,12 +1,12 @@
 # Writing an Xbox Live title
 
-For a title that signs users in, puts consoles together in sessions, shows friends and invitations or keeps
-leaderboards. The API with every table, limit and code sample is [`docs/live.md`](../docs/live.md); this page is the
+For a title that signs users in, puts consoles together in sessions, shows friends and invitations, sends messages or
+keeps leaderboards. The API with every table, limit and code sample is [`docs/live.md`](../docs/live.md); this page is the
 rules that keep such a title working on two real networks, each with its reason. Names in backticks are relative to
-`xodk/`. Headers: `<xodk/live/live.hpp>`, `sessions.hpp`, `friends.hpp`, `statistics.hpp`, and for a dashboard
-`profiles.hpp` and `registration.hpp` (C: the same names with `.h`); `xodk.hpp` includes them all.
+`xodk/`. Headers: `<xodk/live/live.hpp>`, `sessions.hpp`, `friends.hpp`, `messages.hpp`, `statistics.hpp`, and for a
+dashboard `profiles.hpp` and `registration.hpp` (C: the same names with `.h`); `xodk.hpp` includes them all.
 
-Not built, so do not design for it: voice, messages, content download, title updates, teams and competitions, storage,
+Not built, so do not design for it: voice, voice messages, content download, title updates, teams and competitions, storage,
 system link, a title's own servers behind the service, accounts on memory units, and the hand-off to the dashboard's
 network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What works today").
 
@@ -46,7 +46,7 @@ XODK_TITLE_VERSION := 3
 4. **Start the network behind the loading screen** (`network::Initialize(nullptr)`). The first `StartSignIn` starts it
    otherwise and waits up to 10 s for a DHCP address; with no cable or address it answers `NO_NETWORK`.
 5. **Budget the memory:** about 180 KB from the first `StartSignIn` until `live::Shutdown`, 22 KB more for each user
-   whose friends list is used, and up to 110 KB of heap for the length of a call that reads or writes a list file.
+   whose friends list is used, 22 KB for each whose messages are, and up to 110 KB of heap for the length of a call that reads or writes a list file.
    Reply buffers (searches, leaderboards) are the title's own: allocate them once.
 6. **Keep disk work out of play.** `GetStoredUsers`, `GetStoredUserDetails`, `GetConsoleAccount`, `CheckPasscode` and
    `TakeAcceptedInvite` read the disk, and `StartSignIn` reads the friends and mute list files: call them from a
@@ -151,8 +151,11 @@ bool StartNetwork()
      `<xodk/live/registration.hpp>` asks for a key, registers the console with it, and then the profile is created or
      recovered.
    - When a switch of service moves the DNS servers, clear the kept tickets and put the service's console account in
-     place (`UseConsoleAccount`, else `StartConsoleAccountRequest`), or a title that is not
-     built with XODK presents the old service's.
+     place (`UseConsoleAccount`), or a title that is not built with XODK presents the old service's. Register the
+     console (`StartConsoleAccountRequest`) only when the person asks to, never as a service is chosen or at the start.
+   - To unregister the console from a service, delete that service's profiles (`DeleteStoredUser`), then its machine
+     account (`DeleteConsoleAccount`), after a warning that names both. Do not ask the service for a new account until
+     the person does: a request at the next start registers the console again.
    - Show `GetProfileServiceCode()` as a number after `SERVICE_FAILED`. The service chooses its codes: give one a text
      only when its operator says what it means.
    - `NO_FREE_SLOT` means eight profiles are stored: offer to delete one.
@@ -291,6 +294,20 @@ bool StartNetwork()
    (`AcknowledgeNewInvite` once shown). The mute list (`GetMutedUsers`, `MuteUser`, `UnmuteUser`) changes when the
    service has taken the change; `FRIENDS_CHANGED` tells that as well.
 
+## Messages
+
+1. **`WatchMessages(port)` once signed in, `GetMessages` again on every `MESSAGES_CHANGED`.** The list has sender, title,
+   time and marks; a text comes on its own with `StartReadMessageText`, so fetch one when the player opens it.
+2. **One request at a time for each user** (`BUSY`): `SendTextMessage`, `StartReadMessageText`, `MarkMessageRead`,
+   `DeleteMessage`, each ended by `MESSAGES_REQUEST_DONE`. Queue them in the title.
+3. **Check each recipient after a send** (`GetMessageSendResult(port, index)`): the request succeeds although the service
+   refused some of them.
+4. **There are no group conversations and no copy for the sender.** Up to 100 recipients get the message each on its own;
+   a conversation on screen needs the title's own copy of what it sent.
+5. **The inbox belongs to the user, not to the title:** never delete or mark messages the player did not open.
+6. **Answer requests and invitations through the friends list,** not through their messages, which not every service sends.
+7. **Limit the typed text to 255 UTF-16 units** (`MAX_MESSAGE_TEXT_UNITS`), not bytes or characters.
+
 ## Leaderboards
 
 1. **Sign in with `options.statistics = true`** and check `GetServiceStatus(Service::STATISTICS)`. Boards and values
@@ -326,6 +343,8 @@ Poll `NextEvent` until false after every `Update`. Every call answers with one `
 | `INVITE_RECEIVED` | `port`: shows the invitation |
 | `FRIENDS_REQUEST_DONE` | `port`, `result`: says a failed change; starts the next one that waits |
 | `GAMERTAG_REQUEST_DONE` | `port`, `result`: says whether the gamertag was found |
+| `MESSAGES_CHANGED` | `port`: reads `GetMessages` again |
+| `MESSAGES_REQUEST_DONE` | `port`, `result`: reads the text or each recipient's result; starts the next request that waits |
 | `STATISTICS_DONE` | `result`: reads the reply; starts the next request that waits |
 | `PROFILE_REQUEST_DONE` | `result`: a dashboard reads `GetNewProfile` or `GetGamertagNames`, or shows why the request failed |
 | `REGISTRATION_REQUEST_DONE` | `result`: a dashboard goes on to the next step of a registration, or shows why the request failed |

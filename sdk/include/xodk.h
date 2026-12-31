@@ -30,6 +30,7 @@
 #include <xodk/input/xid.h>
 #include <xodk/live/friends.h>
 #include <xodk/live/live.h>
+#include <xodk/live/messages.h>
 #include <xodk/live/profiles.h>
 #include <xodk/live/registration.h>
 #include <xodk/live/sessions.h>

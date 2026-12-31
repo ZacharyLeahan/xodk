@@ -189,6 +189,13 @@ void DrawText(float x, float y, Colour colour, const char *text, Font font)
     drawnTexts.push_back(fake_platform::DrawnText{x * renderScale + offset.x, y * renderScale + offset.y, renderScale, text, colour, font});
 }
 
+// Font 2 has every character, every other font Latin-1's alone (in UTF-8 no byte above 0xC3).
+bool HasGlyphs(Font font, const char *text)
+{
+    const std::string_view characters(text);
+    return font == static_cast<Font>(2) || std::ranges::none_of(characters, [](char byte) { return static_cast<uint8_t>(byte) > 0xC3; });
+}
+
 float GetFontHeight(Font font)
 {
     // The built-in fonts, then the loaded ones: 16 units, and the two after it 14 and 22.

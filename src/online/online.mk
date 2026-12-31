@@ -2,7 +2,7 @@
 # the sign-in (src/online/kerberos), the tickets kept on the hard disk between runs (src/online/ticket_cache) and the
 # security gateway's packet layer (src/online/gateway), the sign-in that drives them (src/online/logon), the requests a
 # signed-in console sends to the services behind the gateway (src/online/services), the clients of those services
-# (src/online/presence, src/online/matchmaking, src/online/statistics), the accounts service's messages
+# (src/online/presence, src/online/matchmaking, src/online/statistics, src/online/messages), the accounts service's messages
 # (src/online/accounts), a console's registration request (src/online/registration) and the sessions consoles hold with each other,
 # with the interface that carries a title's sockets over them (src/online/sessions), on the crypto area's hashes,
 # ciphers and big numbers and the network area's stack. Its headers are private.
@@ -48,6 +48,8 @@ ONLINE_SOURCES := \
     src/online/matchmaking/matchmaking.cpp \
     src/online/statistics/messages.cpp \
     src/online/statistics/statistics.cpp \
+    src/online/messages/messages.cpp \
+    src/online/messages/inbox.cpp \
     src/online/accounts/messages.cpp \
     src/online/registration/registration.cpp \
     src/online/sessions/session_keys.cpp \

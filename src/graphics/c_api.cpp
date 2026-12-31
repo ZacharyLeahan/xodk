@@ -1251,6 +1251,11 @@ extern "C" void xodk_canvas_prepare_glyphs(xodk_canvas_font font, const char *te
     canvas::PrepareGlyphs(static_cast<canvas::Font>(font), text);
 }
 
+extern "C" bool xodk_canvas_has_glyphs(xodk_canvas_font font, const char *text)
+{
+    return canvas::HasGlyphs(static_cast<canvas::Font>(font), text);
+}
+
 extern "C" bool xodk_canvas_set_letter_spacing(xodk_canvas_font font, float units)
 {
     return canvas::SetLetterSpacing(static_cast<canvas::Font>(font), units);

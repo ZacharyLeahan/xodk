@@ -333,6 +333,14 @@ void TestAccents()
     keypad.row = 3;
     keypad.column = 2;
     Check("the DEL key still deletes", ui::PressKeyboard(keypad, address, Button::A) == ui::KeyboardResult::NONE && address.text == "10.0.2.", address.text);
+    // A loaded font of Latin-1 alone (fake_platform.cpp).
+    theme.font = static_cast<ui::Font>(3);
+    ui::SetTheme(theme);
+    keyboard.row = 4;
+    keyboard.column = 2;
+    static_cast<void>(ui::PressKeyboard(keyboard, box, Button::A));
+    Check("keyboard with a loaded font of Latin-1 alone shows Latin-1's accents", keyboard.layout == ui::KeyboardLayout::LATIN1_ACCENTS);
+    ui::OpenKeyboard(keyboard, ui::KeyboardLayout::TEXT);
     ui::SetTheme(ui::PlainTheme());
     keyboard.row = 4;
     keyboard.column = 2;

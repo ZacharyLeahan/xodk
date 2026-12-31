@@ -4,8 +4,8 @@
 // Xbox Live for a title: signing the console's stored users in to the online service the console is set up for,
 // telling the service what each user is doing, and learning what happened since the last frame. The service is the
 // one the console's network settings lead to; a title names no server. Sessions between consoles are in
-// <xodk/live/sessions.hpp>, friends and invitations in <xodk/live/friends.hpp>, leaderboards in
-// <xodk/live/statistics.hpp>. The C API is <xodk/live/live.h>.
+// <xodk/live/sessions.hpp>, friends and invitations in <xodk/live/friends.hpp>, text messages in
+// <xodk/live/messages.hpp>, leaderboards in <xodk/live/statistics.hpp>. The C API is <xodk/live/live.h>.
 //
 //     std::array<live::StoredUser, live::MAX_STORED_USERS> stored;
 //     size_t count = live::GetStoredUsers(stored);
@@ -145,8 +145,7 @@ struct ConsoleAccount {
 // service, so that the title started next, whatever its sign-in code, presents that service's account. SUCCESS when
 // the stored account has this domain already, or is the copy kept for it, and nothing was written; SUCCESS too when
 // the kept copy was written into the store, with the record it displaced kept as a copy. NO_ACCOUNT when no copy is
-// kept for the domain (no sign-in of this console's succeeded at that service since the copies are kept): nothing
-// changes. INVALID_ARGUMENT for a domain that is empty or longer than an account holds; BUSY while a sign-in is
+// kept for the domain: nothing changes. INVALID_ARGUMENT for a domain that is empty or longer than an account holds; BUSY while a sign-in is
 // under way or a profile request runs; FAILED when the disk could not be read or written. Needs no sign-in and no
 // network, and reads and writes the disk: not a call for each frame.
 [[nodiscard]] Result UseConsoleAccount(std::string_view domain);
@@ -168,6 +167,20 @@ struct NewConsoleAccount {
 // way or a profile or console account request runs; FAILED when the disk could not be written. The key is neither
 // logged nor kept in memory after the call.
 [[nodiscard]] Result StoreConsoleAccount(const NewConsoleAccount &account);
+
+// Whether this console holds a machine account of the service with this domain: the stored one, or a copy the sign-ins
+// keep. For a dashboard that offers DeleteConsoleAccount. Reads the disk.
+[[nodiscard]] bool HasConsoleAccount(std::string_view domain);
+
+// Removes the machine account of the service with this domain from this console, for a dashboard that unregisters the
+// console: the stored one when it is that service's, written over so that no key stays on the disk, the copies kept
+// for the service, and every kept sign-in ticket. The console is then as it was before it first signed in there: the
+// next sign-in or StartConsoleAccountRequest at the service asks for a new account. The service is not told, and the
+// users' accounts stay (DeleteStoredUser). SUCCESS; NO_ACCOUNT when the console holds none of that service's, and
+// nothing was written; INVALID_ARGUMENT for a domain that is empty or longer than an account holds; BUSY while a
+// sign-in is under way or stands, or a profile or console account request runs; FAILED when the disk could not be read
+// or written. Reads and writes the disk.
+[[nodiscard]] Result DeleteConsoleAccount(std::string_view domain);
 
 // Starts a request that makes the console's stored machine account the one of the service the console's DNS servers
 // lead to, with no user: for a dashboard that has switched the console's service, so that the console's account is
@@ -227,6 +240,7 @@ enum class Service : uint8_t {
     MATCHMAKING,
     STATISTICS,
     PRESENCE,
+    MESSAGES,
 };
 
 // Who plays on a controller port.
@@ -406,6 +420,8 @@ enum class EventKind : uint8_t {
     PROFILE_REQUEST_DONE,       // result: a profile's creation or recovery or a gamertag check ended (profiles.hpp)
     REGISTRATION_REQUEST_DONE,  // result: a request to a service's registration interface ended (registration.hpp)
     CONSOLE_ACCOUNT_REQUEST_DONE,  // result: StartConsoleAccountRequest's request ended
+    MESSAGES_CHANGED,           // port, result: the user's inbox was fetched, or could not be (messages.hpp)
+    MESSAGES_REQUEST_DONE,      // port, result: a request about the user's messages ended
 };
 
 // What happened. The fields a kind does not name are 0.

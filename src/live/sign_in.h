@@ -164,6 +164,17 @@ void EndStatisticsOfSignIn();
 
 void ForgetStatistics();
 
+// --- The messages' part of the sign-in (messages.cpp), each called with the lock
+
+// One step: each user's message client takes its step, and what ended or changed becomes results and events.
+void StepMessages(online::logon::Milliseconds now);
+
+// The sign-in ended: the requests under way end with NOT_SIGNED_IN, and the inboxes are empty.
+void EndMessagesOfSignIn();
+
+// The sign-in's objects are about to be freed: the message clients go first.
+void ForgetMessages();
+
 // --- The profile requests' part (profiles.cpp)
 
 // True while a profile request runs: it holds the sign-in's objects for a sign-in of the console alone.

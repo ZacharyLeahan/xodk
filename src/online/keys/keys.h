@@ -276,6 +276,10 @@ public:
 [[nodiscard]] Result SaveMachineAccount(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,
                                         const AccountRecord &account);
 
+// Writes an empty payload over the machine account's sector, so that neither the record nor its encrypted key stays on
+// the disk: LoadMachineAccount then finds none. WRITE_FAILED when the disk refuses the write.
+[[nodiscard]] Result DeleteMachineAccount(ConsoleAccess &console, std::string_view environmentTag);
+
 // The user accounts in the hard disk's slots whose records are whole, into users; returns how many. Of two slots with
 // one user id the record with the larger stamp is kept. users takes at most USER_SLOT_COUNT.
 [[nodiscard]] size_t LoadUserAccounts(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,

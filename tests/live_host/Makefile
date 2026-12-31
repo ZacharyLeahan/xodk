@@ -5,7 +5,7 @@
 # online area's sources but the console's own and the crypto area they use with the host's clang and clang++ (LLVM 21
 # from XODK_LLVM, as make/toolchain.mk finds it), with Mbed TLS under XODK's configuration, the sign-in's simulated
 # service of tests/online_logon_host, the simulated presence service of tests/online_presence_host, the simulated
-# matchmaking service of tests/online_matchmaking_host, the simulated statistics service of tests/online_statistics_host
+# matchmaking service of tests/online_matchmaking_host, the simulated statistics and message services of tests/online_statistics_host and tests/online_messages_host
 # and the simulated console of tests/online_sessions_host, RSA's platform of tests/crypto_host and its private-key
 # side from Mbed TLS itself, for the sealed registration requests, the JSON reader on yyjson for their replies, and a
 # C file that calls the C API (c_checks.c, as C17). It prints a PASS or FAIL line per check; the run fails when one fails.
@@ -30,12 +30,13 @@ PRESENCE_TEST := $(XODK)/tests/online_presence_host
 MATCHMAKING_TEST := $(XODK)/tests/online_matchmaking_host
 SESSIONS_TEST := $(XODK)/tests/online_sessions_host
 STATISTICS_TEST := $(XODK)/tests/online_statistics_host
+MESSAGES_TEST := $(XODK)/tests/online_messages_host
 # RSA's platform on the build machine: Mbed TLS's mutexes and random bytes (src/crypto/rsa/platform.h).
 CRYPTO_TEST := $(XODK)/tests/crypto_host
 include $(XODK)/tests/common/host_test.mk
 SANITIZERS ?= $(HOST_TEST_SANITIZERS)
 
-SOURCES := $(LIVE)/live.cpp $(LIVE)/sessions.cpp $(LIVE)/friends.cpp $(LIVE)/statistics.cpp $(LIVE)/profiles.cpp \
+SOURCES := $(LIVE)/live.cpp $(LIVE)/sessions.cpp $(LIVE)/friends.cpp $(LIVE)/statistics.cpp $(LIVE)/messages.cpp $(LIVE)/profiles.cpp \
     $(LIVE)/registration.cpp $(LIVE)/c_api.cpp $(ONLINE)/accounts/messages.cpp $(ONLINE)/registration/registration.cpp \
     $(FILES)/json/json.cpp $(FILES)/safe_save/safe_save.cpp \
     $(CRYPTO)/base64/base64.cpp $(CRYPTO)/cipher/aes_gcm.cpp $(CRYPTO)/rsa/rsa.cpp $(CRYPTO_TEST)/host_platform.cpp \
@@ -49,6 +50,7 @@ SOURCES := $(LIVE)/live.cpp $(LIVE)/sessions.cpp $(LIVE)/friends.cpp $(LIVE)/sta
     $(ONLINE)/logon/service_links.cpp $(ONLINE)/services/connection.cpp \
     $(ONLINE)/services/http.cpp $(ONLINE)/services/call.cpp $(ONLINE)/services/service_transport.cpp $(ONLINE)/presence/messages.cpp \
     $(ONLINE)/presence/presence.cpp $(ONLINE)/presence/friend_messages.cpp $(ONLINE)/presence/friends.cpp $(ONLINE)/presence/list_cache.cpp \
+    $(ONLINE)/messages/messages.cpp $(ONLINE)/messages/inbox.cpp \
     $(ONLINE)/statistics/messages.cpp $(ONLINE)/statistics/statistics.cpp $(ONLINE)/matchmaking/messages.cpp $(ONLINE)/matchmaking/matchmaking.cpp \
     $(ONLINE)/sessions/session_keys.cpp $(ONLINE)/sessions/exchange_messages.cpp $(ONLINE)/sessions/peers.cpp \
     $(ONLINE)/sessions/quality_messages.cpp $(ONLINE)/sessions/quality.cpp $(ONLINE)/sessions/socket_packets.cpp \
@@ -60,6 +62,7 @@ HEADERS := $(LIVE)/profiles.hpp $(LIVE)/profiles.h $(ONLINE)/accounts/accounts.h
     $(ONLINE)/registration/registration.h $(CRYPTO)/rsa/platform.h $(CRYPTO_TEST)/checks.hpp \
     $(LIVE)/live.hpp $(LIVE)/live.h $(LIVE)/sessions.hpp $(LIVE)/sessions.h $(LIVE)/friends.hpp $(LIVE)/friends.h $(LIVE)/statistics.hpp \
     $(LIVE)/statistics.h $(ONLINE)/presence/friends.h $(ONLINE)/presence/list_cache.h $(ONLINE)/statistics/statistics.h \
+    $(LIVE)/messages.hpp $(LIVE)/messages.h $(ONLINE)/messages/messages.h $(MESSAGES_TEST)/simulated_messages.h \
     $(STATISTICS_TEST)/simulated_statistics.h $(LIVE)/services.h $(LIVE)/sign_in.h $(ONLINE)/byte_fields.h \
     $(ONLINE)/keys/keys.h $(ONLINE)/kerberos/kerberos.h $(ONLINE)/kerberos/der.h $(ONLINE)/kerberos/message_parts.h \
     $(ONLINE)/ticket_cache/ticket_cache.h $(ONLINE)/gateway/gateway.h $(ONLINE)/gateway/bytes.h $(ONLINE)/logon/logon.h \
@@ -72,7 +75,7 @@ CRYPTO_HEADERS := $(CRYPTO)/hash/hash.hpp $(CRYPTO)/cipher/cipher.hpp $(CRYPTO)/
     $(CRYPTO)/base64/base64.hpp $(CRYPTO)/rsa/rsa.hpp
 LIVE_HEADERS := $(LIVE)/profiles.hpp $(LIVE)/profiles.h $(LIVE)/registration.hpp $(LIVE)/registration.h \
     $(LIVE)/live.hpp $(LIVE)/live.h $(LIVE)/sessions.hpp $(LIVE)/sessions.h $(LIVE)/friends.hpp $(LIVE)/friends.h \
-    $(LIVE)/statistics.hpp $(LIVE)/statistics.h
+    $(LIVE)/statistics.hpp $(LIVE)/statistics.h $(LIVE)/messages.hpp $(LIVE)/messages.h
 NETWORK_HEADERS := $(NETWORK)/network.hpp $(NETWORK)/network.h
 FILES_HEADERS := $(FILES)/json/json.hpp $(FILES)/safe_save/safe_save.hpp
 # The same switches as make/yyjson.mk.
@@ -87,7 +90,7 @@ MBEDTLS_OBJECTS := $(addprefix $(BUILD)/c/,sha256.o sha1.o md5.o sha512.o md.o d
 MBEDTLS_OBJECTS += $(BUILD)/c/mbedtls_psa_stubs.o
 WARNINGS := -Wall -Wextra -Werror
 FLAGS := -O1 -g -pthread $(WARNINGS) $(SANITIZERS) -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE -D_GLIBCXX_ASSERTIONS \
-    -I$(BUILD)/include -I$(XODK)/src -I$(TEST) -I$(PRESENCE_TEST) -I$(LOGON_TEST) -I$(MATCHMAKING_TEST) -I$(SESSIONS_TEST) -I$(STATISTICS_TEST) \
+    -I$(BUILD)/include -I$(XODK)/src -I$(TEST) -I$(PRESENCE_TEST) -I$(LOGON_TEST) -I$(MATCHMAKING_TEST) -I$(SESSIONS_TEST) -I$(STATISTICS_TEST) -I$(MESSAGES_TEST) \
     -I$(CRYPTO_TEST) $(MBEDTLS_FLAGS) $(YYJSON_FLAGS)
 
 .PHONY: all run clean

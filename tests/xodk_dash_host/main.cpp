@@ -21,6 +21,7 @@
 #include "extensions.hpp"
 #include "extension_settings.hpp"
 #include "live_friends.hpp"
+#include "live_messages.hpp"
 #include "live_profiles.hpp"
 #include "live_registration.hpp"
 #include "live_services.hpp"
@@ -1295,6 +1296,44 @@ std::string DescribeActions(const std::vector<dash::live_services::Service> &ser
     return text;
 }
 
+// REGISTER or UNREGISTER stands on every service's row but Default's and one without a domain, by whether the console
+// holds an account of the service.
+void CheckRegistrationButtons()
+{
+    using namespace dash::live_profiles;
+    std::vector<dash::live_services::Service> services = dash::live_services::ListServices({}, false);
+    services.push_back({"Other", "192.0.2.11", "0.0.0.0", ""});
+    auto Describe = [&services](const std::vector<std::string> &domains) {
+        std::string text;
+        for (const dash::live_services::Service &service : services)
+            text += !OffersRegistration(service) ? '-' : IsRegistered(service, domains) ? 'U' : 'R';
+        return text;
+    };
+    Check("no account: REGISTER everywhere but at Default and a service without a domain", Describe({}), "-RRR-");
+    Check("an account: UNREGISTER there, whatever the case of its domain", Describe({"Insignia.LIVE"}), "-RUR-");
+    Check("two accounts", Describe({"xb.live", "team-assembly.com"}), "-URU-");
+    Check("the question before a registration names the service", FormatRegisterQuestion("Insignia"), "REGISTER THIS CONSOLE WITH INSIGNIA?");
+    auto DescribePressable = [&services](int active) {
+        std::string text;
+        for (int row = 0; row < static_cast<int>(services.size()); row++)
+            text += CanPressRegistration(services, row, active) ? '1' : '0';
+        return text;
+    };
+    Check("only the active service's button can be pressed; Default, a service without a domain and no active service have none",
+          DescribePressable(2) + " " + DescribePressable(3) + " " + DescribePressable(0) + " " + DescribePressable(4) + " " + DescribePressable(-1),
+          "00100 00010 00000 00000 00000");
+    Check("the question before a login that logs another gamertag out", FormatLoginQuestion("Insignia", "TestPilot"), "LOG IN TO INSIGNIA USING TESTPILOT?");
+    Check("which names the gamertag that is logged out for it", FormatLoginDetail("WingMate"), "LOGS OUT WINGMATE.");
+    Check("the line at the top right", FormatLoginLine("TestPilot", "XODK Live"), "(TestPilot@XODK Live)");
+    Check("the question before UNREGISTER names it", FormatUnregisterQuestion("Insignia"), "UNREGISTER FROM INSIGNIA?");
+    Check("the alert says that the gamertags go too, and how many", FormatUnregisterAlert(2),
+          "ALL GAMERTAGS FOR THIS SERVICE WILL ALSO BE DELETED (2).");
+    Check("and nothing when there are none", FormatUnregisterAlert(0), "");
+    Check("the log's line", DescribeUnregistered("Insignia", 0) + "|" + DescribeUnregistered("Insignia", 1) + "|" + DescribeUnregistered("Insignia", 2),
+          "console unregistered from Insignia|console unregistered from Insignia, 1 gamertag deleted|"
+          "console unregistered from Insignia, 2 gamertags deleted");
+}
+
 // ADD and RECOVER stand under the list, DELETE in the profile dialog; all act for the highlighted service, only
 // while it is the active one. ADD and RECOVER are for the service with XODK's domain alone; another service's own
 // dashboard or site does them.
@@ -1396,13 +1435,13 @@ void CheckProfileDetails()
         {{"No Domain", "192.0.2.1", "0.0.0.0", ""}, {"Example Live", "192.0.2.2", "0.0.0.0", "EXAMPLE.net"}}, true);
     Check("the facts of a profile, its gamertag as stored", DescribeFacts(profile, services),
           "GAMERTAG  Test Pilot\nUSER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nSERVICE  EXAMPLE LIVE\nREALM  EXAMPLE.NET\nPASS CODE  SET\n"
-          "ACCOUNT SLOT  3 OF 8\nLAST SIGN-IN  2024-02-29 13:02 UTC\nRECORD  VALID");
+          "ACCOUNT SLOT  3 OF 8\nLAST LOGIN  2024-02-29 13:02 UTC\nRECORD  VALID");
     profile.requiresPasscode = false;
     profile.lastSignInTime = 0;
     profile.slot = 7;
     Check("without a pass code and a sign-in, of no service in the table", DescribeFacts(profile, {}),
           "GAMERTAG  Test Pilot\nUSER ID  0009000000000ABC\nDOMAIN  EXAMPLE.NET\nREALM  EXAMPLE.NET\nPASS CODE  NONE\nACCOUNT SLOT  8 OF 8\n"
-          "LAST SIGN-IN  NEVER\nRECORD  VALID");
+          "LAST LOGIN  NEVER\nRECORD  VALID");
     profile.verified = false;
     Check("a profile whose record could not be read", DescribeFacts(profile, services),
           "GAMERTAG  Test Pilot\nUSER ID  0009000000000ABC\nRECORD  NOT VALID");
@@ -2056,7 +2095,7 @@ void CheckProfileCreationOutcomes()
     Check("a service that takes too long", Describe(Request::CREATION, Outcome::TIMED_OUT), "failure: TIMED OUT | ");
     Check("an account the console could not store is at the service", Describe(Request::CREATION, Outcome::STORAGE_FAILED),
           "failure: PROFILE NOT STORED | RECOVER IT");
-    Check("a sign-in under way", Describe(Request::CREATION, Outcome::BUSY), "failure: SIGN-IN UNDER WAY | ");
+    Check("a sign-in under way", Describe(Request::CREATION, Outcome::BUSY), "failure: LOGIN UNDER WAY | ");
     Check("a cancelled request", Describe(Request::CONSOLE_REGISTRATION, Outcome::CANCELLED), "failure: CANCELLED | ");
     Check("a reply that was not understood", Describe(Request::CREATION, Outcome::INVALID_REPLY), "failure: SERVICE REPLY NOT UNDERSTOOD | ");
     Check("anything else has no words of its own here", Describe(Request::CREATION, Outcome::FAILED), "failure: FAILED | ");
@@ -2204,15 +2243,15 @@ std::string DescribeFriendRow(const dash::live_friends::Entry &entry)
 void CheckFriendRows()
 {
     using namespace dash::live_friends;
-    Check("a friend who is offline", DescribeFriendRow(MakeFriend(1, false, false, false)), "OFFLINE: REMOVE");
-    Check("a friend who is online, in the accent", DescribeFriendRow(MakeFriend(1, true, false, false)), "ONLINE (lit): REMOVE");
+    Check("a friend who is offline", DescribeFriendRow(MakeFriend(1, false, false, false)), "OFFLINE: MESSAGE REMOVE");
+    Check("a friend who is online, in the accent", DescribeFriendRow(MakeFriend(1, true, false, false)), "ONLINE (lit): MESSAGE REMOVE");
     Entry inTitle = MakeFriend(1, true, false, false);
     inTitle.titleId = 0x4D530004;
-    Check("a friend in a title: the pattern the title's name goes into", DescribeFriendRow(inTitle), "PLAYING %s (lit): REMOVE");
+    Check("a friend in a title: the pattern the title's name goes into", DescribeFriendRow(inTitle), "PLAYING %s (lit): MESSAGE REMOVE");
     Check("which the row says", DescribeRow(inTitle).playing && !DescribeRow(MakeFriend(1, true, false, false)).playing);
     Entry stale = MakeFriend(1, false, false, false);
     stale.titleId = 0x4D530004;
-    Check("a title ID of a friend who is offline names no title", DescribeFriendRow(stale), "OFFLINE: REMOVE");
+    Check("a title ID of a friend who is offline names no title", DescribeFriendRow(stale), "OFFLINE: MESSAGE REMOVE");
     Entry asking = MakeFriend(2, true, false, true);
     asking.titleId = 0x4D530004;
     Check("a request from a user in a title stays a request", DescribeFriendRow(asking), "REQUEST RECEIVED: ACCEPT DECLINE");
@@ -2231,10 +2270,10 @@ void CheckFriendRows()
 }
 
 std::string DescribeFriendsAvailability(const std::vector<dash::live_services::Service> &services, int highlighted, int active, bool recordValid,
-                                        const dash::live_profiles::NetworkFacts &network)
+                                        const dash::live_profiles::NetworkFacts &network, bool registered = true)
 {
     dash::live_friends::Availability availability =
-        dash::live_friends::GetAvailability(services, highlighted, active, recordValid, dash::live_profiles::GetAvailability(network));
+        dash::live_friends::GetAvailability(services, highlighted, active, recordValid, registered, dash::live_profiles::GetAvailability(network));
     return availability.enabled ? "on" : "off (" + availability.reason + ")";
 }
 
@@ -2258,9 +2297,8 @@ void CheckFriendsAvailability()
     Check("the service's reason comes before the network's",
           DescribeFriendsAvailability(services, 2, 3, true, dash::live_profiles::NetworkFacts{true, false, true, false}),
           "off (ENABLE INSIGNIA TO MANAGE FRIENDS)");
-    Check("the pane opens unavailable", GetOpeningPhase(false, false) == Phase::UNAVAILABLE && GetOpeningPhase(false, true) == Phase::UNAVAILABLE);
-    Check("it opens signing in", GetOpeningPhase(true, false) == Phase::SIGNING_IN);
-    Check("a profile with a pass code is asked for it first", GetOpeningPhase(true, true) == Phase::NEEDS_PASSCODE);
+    Check("a console that is not registered with the service", DescribeFriendsAvailability(services, 2, 2, true, up, false),
+          "off (CONSOLE NOT REGISTERED WITH INSIGNIA)");
 }
 
 const char *NameCommand(dash::live_friends::Command command)
@@ -2285,12 +2323,12 @@ const char *NamePhase(dash::live_friends::Phase phase)
     switch (phase) {
     case Phase::UNAVAILABLE:
         return "unavailable";
-    case Phase::NEEDS_PASSCODE:
-        return "needs pass code";
+    case Phase::LOGGED_OUT:
+        return "logged out";
     case Phase::ENTERING_PASSCODE:
         return "entering pass code";
-    case Phase::SIGNING_IN:
-        return "signing in";
+    case Phase::LOGGING_IN:
+        return "logging in";
     case Phase::LOADING:
         return "loading";
     case Phase::READY:
@@ -2313,9 +2351,9 @@ void CheckFriendsSession()
 {
     using namespace dash::live_friends;
     using xodk::live::SignInState;
-    Check("signing in waits", DescribeStep(Phase::SIGNING_IN, SignInState::SIGNING_IN), "signing in, nothing");
-    Check("signed in: the list is watched and loads", DescribeStep(Phase::SIGNING_IN, SignInState::SIGNED_IN), "loading, watch");
-    Check("a sign-in that failed ends", DescribeStep(Phase::SIGNING_IN, SignInState::FAILED), "failed, end");
+    Check("signing in waits", DescribeStep(Phase::LOGGING_IN, SignInState::SIGNING_IN), "logging in, nothing");
+    Check("signed in: the list is watched and loads", DescribeStep(Phase::LOGGING_IN, SignInState::SIGNED_IN), "loading, watch");
+    Check("a sign-in that failed ends", DescribeStep(Phase::LOGGING_IN, SignInState::FAILED), "failed, end");
     Check("loading waits for the list's first change", DescribeStep(Phase::LOADING, SignInState::SIGNED_IN, false, 2999), "loading, nothing");
     Check("which shows the list", DescribeStep(Phase::LOADING, SignInState::SIGNED_IN, true, 10), "ready, read");
     Check("a list that is current already shows after the wait", DescribeStep(Phase::LOADING, SignInState::SIGNED_IN, false, LOAD_WAIT_MILLISECONDS),
@@ -2328,7 +2366,7 @@ void CheckFriendsSession()
     Check("a sign-in that is gone ends too", DescribeStep(Phase::READY, SignInState::SIGNED_OUT), "failed, end");
     bool quiet = true;
     bool held = true;
-    for (Phase phase : {Phase::UNAVAILABLE, Phase::NEEDS_PASSCODE, Phase::ENTERING_PASSCODE, Phase::FAILED}) {
+    for (Phase phase : {Phase::UNAVAILABLE, Phase::LOGGED_OUT, Phase::ENTERING_PASSCODE, Phase::FAILED}) {
         for (SignInState signIn : {SignInState::SIGNED_OUT, SignInState::SIGNING_IN, SignInState::SIGNED_IN, SignInState::FAILED}) {
             Step step = GetNextStep(phase, SessionFacts{signIn, true, LOAD_WAIT_MILLISECONDS});
             quiet = quiet && step.phase == phase && step.command == Command::NONE;
@@ -2337,15 +2375,15 @@ void CheckFriendsSession()
     }
     Check("the phases without a sign-in stay and ask nothing of Live", quiet);
     Check("and have none to sign out as the dialog closes", held);
-    Check("the three others have", HoldsSignIn(Phase::SIGNING_IN) && HoldsSignIn(Phase::LOADING) && HoldsSignIn(Phase::READY));
+    Check("the three others have", HoldsSignIn(Phase::LOGGING_IN) && HoldsSignIn(Phase::LOADING) && HoldsSignIn(Phase::READY));
     Check("the pane's lines",
-          std::string(GetPhaseLine(Phase::SIGNING_IN)) + " | " + GetPhaseLine(Phase::LOADING) + " | " + GetPhaseLine(Phase::NEEDS_PASSCODE) + " | " +
+          std::string(GetPhaseLine(Phase::LOGGING_IN)) + " | " + GetPhaseLine(Phase::LOADING) + " | " + GetPhaseLine(Phase::LOGGED_OUT) + " | " +
               GetPhaseLine(Phase::ENTERING_PASSCODE) + " | " + GetPhaseLine(Phase::READY),
-          "SIGNING IN... | LOADING FRIENDS... | PASS CODE NEEDED | ENTER PASS CODE | ");
-    Check("the pane's button", std::string(GetPaneButton(Phase::READY)) + " | " + GetPaneButton(Phase::NEEDS_PASSCODE) + " | " + GetPaneButton(Phase::FAILED),
-          "ADD FRIEND | ENTER PASS CODE | TRY AGAIN");
+          "LOGGING IN... | LOADING FRIENDS... | NOT LOGGED IN | ENTER PASS CODE | ");
+    Check("the pane's button", std::string(GetPaneButton(Phase::READY)) + " | " + GetPaneButton(Phase::FAILED), "ADD FRIEND | TRY AGAIN");
     Check("no button while it waits or cannot be used",
-          GetPaneButton(Phase::UNAVAILABLE) == nullptr && GetPaneButton(Phase::SIGNING_IN) == nullptr && GetPaneButton(Phase::LOADING) == nullptr &&
+          GetPaneButton(Phase::UNAVAILABLE) == nullptr && GetPaneButton(Phase::LOGGED_OUT) == nullptr &&
+              GetPaneButton(Phase::LOGGING_IN) == nullptr && GetPaneButton(Phase::LOADING) == nullptr &&
               GetPaneButton(Phase::ENTERING_PASSCODE) == nullptr);
     Check("the line over the button", std::string(GetStatusLine(false, Change::NONE)) + " | " + GetStatusLine(false, Change::REMOVE) + " | " +
                                           GetStatusLine(true, Change::NONE) + " | " + GetStatusLine(true, Change::ACCEPT),
@@ -2355,6 +2393,10 @@ void CheckFriendsSession()
 std::string DescribeFocus(const dash::live_friends::Focus &focus)
 {
     using dash::live_friends::Area;
+    if (focus.area == Area::STAY)
+        return "stay";
+    if (focus.area == Area::LOGIN)
+        return "login";
     if (focus.area == Area::PROFILE)
         return "delete";
     if (focus.area == Area::BUTTON)
@@ -2362,64 +2404,188 @@ std::string DescribeFocus(const dash::live_friends::Focus &focus)
     return "row " + std::to_string(focus.row) + " action " + std::to_string(focus.action);
 }
 
+// The toasts for what other users sent: once each, the several of one kind in one.
+void CheckArrivals()
+{
+    using namespace dash::live_friends;
+    const Arrival wingmate{7, "WingMate", false, 0, 0};
+    const Arrival leader{8, "RedLeader", false, 0, 0};
+    const Arrival invite{7, "WingMate", true, 100, 0x584B0001};
+    const Arrival later{7, "WingMate", true, 200, 0x584B0001};
+    std::vector<Arrival> seen;
+    auto Describe = [&seen](const std::vector<Arrival> &waiting) {
+        const std::vector<Arrival> arrived = TakeNewArrivals(seen, waiting);
+        std::string text;
+        for (const std::string &toast : FormatArrivals(arrived, std::vector<std::string>(arrived.size(), "Neon Alley")))
+            text += toast + "|";
+        return text;
+    };
+    Check("a friend request", Describe({wingmate}), "FRIEND REQUEST FROM WINGMATE|");
+    Check("is told once", Describe({wingmate}), "");
+    Check("an invitation of the same user", Describe({wingmate, invite}), "WINGMATE INVITES YOU TO PLAY NEON ALLEY|");
+    Check("a second invitation of the same user", Describe({wingmate, later}), "WINGMATE INVITES YOU TO PLAY NEON ALLEY|");
+    Check("one that was answered", Describe({}), "");
+    Check("and is sent again is new; several of a kind are counted", Describe({wingmate, leader, invite}),
+          "2 FRIEND REQUESTS|WINGMATE INVITES YOU TO PLAY NEON ALLEY|");
+}
+
 // The dialog's highlight: DELETE at the left; at the right the rows, each one's actions, and the pane's button.
 void CheckFriendsFocus()
 {
     using namespace dash::live_friends;
     using dash::live_profiles::Direction;
-    // A request received (two actions), a friend, a request sent.
-    const std::array<Entry, 3> friends{MakeFriend(10, false, false, true), MakeFriend(11, true, false, false), MakeFriend(12, false, true, false)};
+    // A request received (two actions), a request sent (one), a friend (two).
+    const std::array<Entry, 3> friends{MakeFriend(10, false, false, true), MakeFriend(12, false, true, false), MakeFriend(11, true, false, false)};
     Focus focus;
     Check("the highlight starts on DELETE", DescribeFocus(focus), "delete");
-    MoveFocus(focus, Direction::UP, friends, true);
-    MoveFocus(focus, Direction::DOWN, friends, true);
-    MoveFocus(focus, Direction::LEFT, friends, true);
-    Check("which up, down and left leave it on", DescribeFocus(focus), "delete");
-    MoveFocus(focus, Direction::RIGHT, friends, true);
+    MoveFocus(focus, Direction::UP, friends, true, true);
+    MoveFocus(focus, Direction::DOWN, friends, true, true);
+    MoveFocus(focus, Direction::LEFT, friends, true, false);
+    Check("which up and down leave it on, and left while LOG IN cannot be pressed", DescribeFocus(focus), "delete");
+    MoveFocus(focus, Direction::LEFT, friends, true, true);
+    Check("left goes to LOG IN", DescribeFocus(focus), "login");
+    MoveFocus(focus, Direction::LEFT, friends, true, true);
+    Check("where left stays", DescribeFocus(focus), "login");
+    MoveFocus(focus, Direction::RIGHT, friends, true, true);
+    Check("and right comes back to DELETE", DescribeFocus(focus), "delete");
+    MoveFocus(focus, Direction::RIGHT, friends, true, true);
     Check("right goes to the first row's first action", DescribeFocus(focus), "row 0 action 0");
-    MoveFocus(focus, Direction::RIGHT, friends, true);
+    MoveFocus(focus, Direction::RIGHT, friends, true, true);
     Check("right goes along a row's actions", DescribeFocus(focus), "row 0 action 1");
-    MoveFocus(focus, Direction::RIGHT, friends, true);
+    MoveFocus(focus, Direction::RIGHT, friends, true, true);
     Check("and stays on the last", DescribeFocus(focus), "row 0 action 1");
-    MoveFocus(focus, Direction::DOWN, friends, true);
+    MoveFocus(focus, Direction::DOWN, friends, true, true);
     Check("down to a row with one action lands on it", DescribeFocus(focus), "row 1 action 0");
-    MoveFocus(focus, Direction::LEFT, friends, true);
+    MoveFocus(focus, Direction::LEFT, friends, true, true);
     Check("left from a row's first action goes to DELETE", DescribeFocus(focus), "delete");
-    MoveFocus(focus, Direction::RIGHT, friends, true);
+    MoveFocus(focus, Direction::RIGHT, friends, true, true);
     Check("and right comes back to the row it left", DescribeFocus(focus), "row 1 action 0");
-    MoveFocus(focus, Direction::DOWN, friends, true);
-    MoveFocus(focus, Direction::DOWN, friends, true);
+    MoveFocus(focus, Direction::DOWN, friends, true, true);
+    MoveFocus(focus, Direction::DOWN, friends, true, true);
     Check("down from the last row goes to the button", DescribeFocus(focus), "button");
-    MoveFocus(focus, Direction::DOWN, friends, true);
-    MoveFocus(focus, Direction::RIGHT, friends, true);
+    MoveFocus(focus, Direction::DOWN, friends, true, true);
+    MoveFocus(focus, Direction::RIGHT, friends, true, true);
     Check("where down and right stay", DescribeFocus(focus), "button");
-    MoveFocus(focus, Direction::UP, friends, true);
+    MoveFocus(focus, Direction::UP, friends, true, true);
     Check("up goes back to the last row", DescribeFocus(focus), "row 2 action 0");
-    MoveFocus(focus, Direction::UP, friends, true);
-    MoveFocus(focus, Direction::UP, friends, true);
-    MoveFocus(focus, Direction::UP, friends, true);
+    MoveFocus(focus, Direction::UP, friends, true, true);
+    MoveFocus(focus, Direction::UP, friends, true, true);
+    MoveFocus(focus, Direction::UP, friends, true, true);
     Check("up on the first row stays", DescribeFocus(focus), "row 0 action 0");
     Focus onButton{Area::BUTTON, 0, 0};
-    MoveFocus(onButton, Direction::LEFT, friends, true);
+    MoveFocus(onButton, Direction::LEFT, friends, true, true);
     Check("left from the button goes to DELETE", DescribeFocus(onButton), "delete");
     Focus empty;
-    MoveFocus(empty, Direction::RIGHT, {}, true);
+    MoveFocus(empty, Direction::RIGHT, {}, true, true);
     Check("an empty list: right goes to the button", DescribeFocus(empty), "button");
-    MoveFocus(empty, Direction::UP, {}, true);
+    MoveFocus(empty, Direction::UP, {}, true, true);
     Check("and up stays on it", DescribeFocus(empty), "button");
     Focus alone;
-    MoveFocus(alone, Direction::RIGHT, {}, false);
+    MoveFocus(alone, Direction::RIGHT, {}, false, true);
     Check("a pane with nothing to press keeps the highlight on DELETE", DescribeFocus(alone), "delete");
-    Check("a pane that lost its button and its rows gives the highlight back", DescribeFocus(ClampFocus(Focus{Area::BUTTON, 0, 0}, {}, false)), "delete");
-    Check("a row that is gone leaves the highlight on the button", DescribeFocus(ClampFocus(Focus{Area::ROW, 2, 0}, {}, true)), "button");
+    Check("a pane that lost its button and its rows gives the highlight back",
+          DescribeFocus(ClampFocus(Focus{Area::BUTTON, 0, 0}, {}, false, false)), "delete");
+    Check("a row that is gone leaves the highlight on the button", DescribeFocus(ClampFocus(Focus{Area::ROW, 2, 0}, {}, true, false)), "button");
     // The list read again: the request received was accepted and sorts after the friend who is online.
     const std::array<Entry, 3> changed{MakeFriend(11, true, false, false), MakeFriend(10, false, false, false), MakeFriend(12, false, true, false)};
     Check("the highlight follows its user to another row, onto an action the row has",
-          DescribeFocus(KeepFocus(Focus{Area::ROW, 0, 1}, 10, changed, true)), "row 1 action 0");
-    Check("a user who left the list leaves the highlight on the row's place", DescribeFocus(KeepFocus(Focus{Area::ROW, 2, 0}, 99, changed, true)),
+          DescribeFocus(KeepFocus(Focus{Area::ROW, 0, 1}, 12, changed, true, true)), "row 2 action 0");
+    Check("a user who left the list leaves the highlight on the row's place", DescribeFocus(KeepFocus(Focus{Area::ROW, 2, 0}, 99, changed, true, true)),
           "row 2 action 0");
     Check("a list that became shorter keeps the highlight inside it",
-          DescribeFocus(KeepFocus(Focus{Area::ROW, 2, 0}, 99, std::span<const Entry>(changed.data(), 1), true)), "row 0 action 0");
+          DescribeFocus(KeepFocus(Focus{Area::ROW, 2, 0}, 99, std::span<const Entry>(changed.data(), 1), true, true)), "row 0 action 0");
+    Focus inbox{Area::ROW, 0, 1};
+    MoveFocus(inbox, Direction::DOWN, PaneRows::OfConversations(2), true, true);
+    Check("the INBOX tab's rows are one thing to press each", DescribeFocus(inbox), "row 1 action 0");
+    MoveFocus(inbox, Direction::RIGHT, PaneRows::OfConversations(2), true, true);
+    MoveFocus(inbox, Direction::DOWN, PaneRows::OfConversations(2), true, true);
+    Check("with the pane's button under them", DescribeFocus(inbox), "button");
+    Check("a dialog that lost its friends gives the highlight to LOG IN", DescribeFocus(ClampFocus(Focus{Area::ROW, 2, 0}, {}, false, true)), "login");
+}
+
+// STAY LOGGED IN, over LOG IN and DELETE: when it can be pressed and how the highlight gets there.
+void CheckStayFocus()
+{
+    using namespace dash::live_friends;
+    using dash::live_profiles::Direction;
+    Check("STAY LOGGED IN can be ticked while LOG IN can be pressed", CanStay(false, true, false) && !CanStay(false, false, false));
+    Check("not for a profile with a pass code", !CanStay(false, true, true));
+    Check("a ticked one can always be unticked", CanStay(true, false, false) && CanStay(true, false, true));
+    const std::array<Entry, 1> friends{MakeFriend(11, true, false, false)};
+    Focus focus{Area::LOGIN, 0, 0};
+    MoveFocus(focus, Direction::UP, friends, true, true, false);
+    Check("up from LOG IN stays while the box cannot be pressed", DescribeFocus(focus), "login");
+    MoveFocus(focus, Direction::UP, friends, true, true, true);
+    Check("else it goes to the box", DescribeFocus(focus), "stay");
+    MoveFocus(focus, Direction::LEFT, friends, true, true, true);
+    MoveFocus(focus, Direction::UP, friends, true, true, true);
+    Check("where left and up stay", DescribeFocus(focus), "stay");
+    MoveFocus(focus, Direction::DOWN, friends, true, true, true);
+    Check("down goes to LOG IN", DescribeFocus(focus), "login");
+    focus.area = Area::PROFILE;
+    MoveFocus(focus, Direction::UP, friends, true, true, true);
+    Check("up from DELETE goes to the box", DescribeFocus(focus), "stay");
+    Check("a list read again leaves the highlight on it", DescribeFocus(KeepFocus(focus, 0, friends, true, true, true)), "stay");
+    MoveFocus(focus, Direction::RIGHT, friends, true, true, true);
+    Check("right goes to the friends", DescribeFocus(focus), "row 0 action 0");
+    focus.area = Area::STAY;
+    MoveFocus(focus, Direction::DOWN, {}, false, false, true);
+    Check("down goes to DELETE while LOG IN cannot be pressed", DescribeFocus(focus), "delete");
+    Check("a box that can no longer be pressed gives the highlight to LOG IN",
+          DescribeFocus(ClampFocus(Focus{Area::STAY, 0, 0}, {}, false, true, false)), "login");
+}
+
+// The gamertag that is logged in as the dash starts.
+void CheckLoginAtStart()
+{
+    using namespace dash::live_profiles;
+    Profile pilot;
+    pilot.id = 1;
+    pilot.gamertag = "TestPilot";
+    pilot.domain = "example.net";
+    Profile wingmate = pilot;
+    wingmate.id = 2;
+    wingmate.gamertag = "WingMate";
+    wingmate.requiresPasscode = true;
+    Profile other = pilot;
+    other.id = 3;
+    other.domain = "example.org";
+    const std::vector<Profile> profiles{pilot, wingmate, other};
+    std::vector<dash::live_services::Service> services(2);
+    services[0].label = "First";
+    services[0].primaryDns = "192.0.2.10";
+    services[0].domain = "example.net";
+    services[1].label = "Second";
+    services[1].primaryDns = "192.0.2.11";
+    services[1].domain = "example.org";
+    const std::vector<std::string> both{"testpilot@EXAMPLE.net", "TestPilot@example.org"};
+    Check("the settings name a gamertag with its domain", FormatAddress(pilot), "TestPilot@example.net");
+    Check("the active service's gamertag is logged in, letters in any case", FindLoginAtStart(profiles, services, 0, both) == 0);
+    Check("another service active, that one's", FindLoginAtStart(profiles, services, 1, both) == 2);
+    Check("none while no service is active", FindLoginAtStart(profiles, services, -1, both) == -1);
+    Check("none for a service without one", FindLoginAtStart(profiles, services, 1, {"TestPilot@example.net"}) == -1);
+    Check("none with a pass code", FindLoginAtStart(profiles, services, 0, {"WingMate@example.net"}) == -1);
+    Check("none that is not on the console", FindLoginAtStart(profiles, services, 0, {"Bandit@example.net"}) == -1);
+    auto Join = [](const std::vector<std::string> &addresses) {
+        std::string text;
+        for (const std::string &address : addresses)
+            text += address + "|";
+        return text;
+    };
+    Check("a tick moves within the service alone", Join(ChangeStay(both, wingmate, true)), "TestPilot@example.org|WingMate@example.net|");
+    Check("unticking takes the service's one", Join(ChangeStay(both, pilot, false)), "TestPilot@example.org|");
+    Check("the first tick", Join(ChangeStay({}, pilot, true)), "TestPilot@example.net|");
+    Check("a ticked box", StaysLoggedIn(both, pilot) && StaysLoggedIn(both, other) && !StaysLoggedIn(both, wingmate));
+    Check("a deleted gamertag's is dropped", Join(DropDeletedStays(both, {other})), "TestPilot@example.org|");
+    Check("the toasts", FormatLoggedIn("TestPilot") + "|" + FormatLoggedOut("TestPilot") + "|" + FormatLoginFailed("TestPilot"),
+          "TESTPILOT LOGGED IN|TESTPILOT LOGGED OUT|TESTPILOT LOGIN FAILED");
+    auto ReadSetting = [&Join](const std::string &text) {
+        return Join(dash::settings::Parse(xodk::runtime::files::ini::Document::ParseText(text)).stayLoggedIn);
+    };
+    Check("stay_logged_in is read", ReadSetting("stay_logged_in = TestPilot@example.net\n"), "TestPilot@example.net|");
+    Check("one a service, a gamertag with a space, empty places left out", ReadSetting("stay_logged_in = Test Pilot@example.net , ,WingMate@example.org,\n"),
+          "Test Pilot@example.net|WingMate@example.org|");
+    Check("a file without it logs none in", ReadSetting("title_folder1 = E:\\A\n"), "");
 }
 
 std::string DescribeFriendsFailure(dash::live_friends::Change change, xodk::live::Result result, uint32_t serviceCode = 0)
@@ -2458,7 +2624,7 @@ void CheckFriendsFailures()
     Check("no network", DescribeFriendsFailure(Change::NONE, Result::NO_NETWORK), "NO NETWORK");
     Check("a wrong pass code", DescribeFriendsFailure(Change::NONE, Result::WRONG_PASSCODE), "WRONG PASS CODE");
     Check("a profile the service refuses", DescribeFriendsFailure(Change::NONE, Result::USER_REFUSED), "PROFILE REFUSED BY THE SERVICE");
-    Check("a profile signed in on another console", DescribeFriendsFailure(Change::NONE, Result::SIGNED_IN_ELSEWHERE), "SIGNED IN ON ANOTHER CONSOLE");
+    Check("a profile signed in on another console", DescribeFriendsFailure(Change::NONE, Result::SIGNED_IN_ELSEWHERE), "LOGGED IN ON ANOTHER CONSOLE");
     Check("a profile that is not stored", DescribeFriendsFailure(Change::NONE, Result::NO_ACCOUNT), "PROFILE NOT ON THIS CONSOLE");
     Check("the service's own refusal, with its code", DescribeFriendsFailure(Change::REMOVE, Result::SERVICE_FAILED, 0x80151234),
           "SERVICE REFUSED (0x80151234)");
@@ -2473,8 +2639,8 @@ void CheckFriendsFailures()
           std::string(GetFailureTitle(Change::REMOVE)) + " | " + GetFailureTitle(Change::ACCEPT) + " | " + GetFailureTitle(Change::DECLINE) + " | " +
               GetFailureTitle(Change::CANCEL) + " | " + GetFailureTitle(Change::REQUEST),
           "NOT REMOVED | NOT ACCEPTED | NOT DECLINED | NOT CANCELLED | REQUEST NOT SENT");
-    Check("the pane's failure titles", std::string(SIGN_IN_FAILED) + " | " + SIGNED_OUT + " | " + FRIENDS_NOT_LOADED,
-          "SIGN-IN FAILED | SIGNED OUT | FRIENDS NOT LOADED");
+    Check("the pane's failure titles", std::string(LOGIN_FAILED) + " | " + LOGGED_OUT + " | " + FRIENDS_NOT_LOADED,
+          "LOGIN FAILED | LOGGED OUT | FRIENDS NOT LOADED");
     // A failed sign-in shows one reason. Its figures are one line for the debug output, which is never drawn.
     using dash::live_friends::DescribeUnreadReplies;
     using dash::live_friends::FormatSignInDetails;
@@ -2567,6 +2733,12 @@ void CheckConsoleAccount()
     Check("nor is anything for Default or a service without a domain", !NeedsAccountSetup(true, "team-assembly.com", GetAccountDomain(automatic)) &&
                                                                          !NeedsAccountSetup(true, "team-assembly.com", GetAccountDomain(unnamed)));
     Check("nor with a store that could not be read", !NeedsAccountSetup(false, "", "xb.live"));
+    using dash::live_profiles::FormatConsoleAccount;
+    using dash::live_profiles::IsStoreRead;
+    Check("a store is read when it gives an account or none",
+          IsStoreRead(FormatConsoleAccount(xodk::live::Result::SUCCESS, "SN.1", "xb.live")) &&
+              IsStoreRead(FormatConsoleAccount(xodk::live::Result::NO_ACCOUNT, "", "")) &&
+              !IsStoreRead(FormatConsoleAccount(xodk::live::Result::FAILED, "", "")));
     std::string cancelling;
     for (Activity activity : {Activity::CHANGE_TAB, Activity::START_TITLE, Activity::CHANGE_NETWORK, Activity::REMOTE_LAUNCH, Activity::EXIT_DASH,
                               Activity::NETWORK_DOWN})
@@ -2605,8 +2777,7 @@ void CheckConsoleAccount()
               DescribeAccountSetup(Result::CLOCK_SKEW, "XB LIVE", "words of the SDK"),
           "console account set for XB LIVE | XB LIVE gave this console no account | XB LIVE gave this console no account | XB LIVE not reachable | "
           "console account setup for XB LIVE cancelled | console account not set for XB LIVE: words of the SDK");
-    Check("the network is waited for 30 seconds after a switch and 60 after the dash's start",
-          dash::live_profiles::ACCOUNT_SETUP_WAIT_AFTER_ENABLE_MS == 30000 && dash::live_profiles::ACCOUNT_SETUP_WAIT_AFTER_START_MS == 60000);
+    Check("the network is waited for 30 seconds", dash::live_profiles::ACCOUNT_SETUP_WAIT_MS == 30000);
     using dash::live_profiles::DescribeNotRegistered;
     Check("a service that refused the console is named at the tab's foot and in a failure's reason",
           DescribeNotRegistered(Result::CONSOLE_NOT_REGISTERED, "Xb Live"), "CONSOLE NOT REGISTERED WITH XB LIVE");
@@ -2815,13 +2986,13 @@ constexpr float TEST_CHARACTER_WIDTH = 7;
 std::string DescribeLayoutFit(float screenWidth)
 {
     using namespace dash::live_friends;
-    // The dialog as the screen places it: from 20 units down to the legend, with a title 22 units high.
-    Layout layout = PlaceDialog(screenWidth, 20, 442, 22);
+    // The dialog as the screen places it: in the room from the logo down to the legend, with a title 22 units high.
+    Layout layout = PlaceDialog(screenWidth, 108, 442, 22);
     std::string problems;
     if (layout.frame.x < 0 || layout.frame.x + layout.frame.width > screenWidth)
         problems += " frame off the screen;";
-    if (layout.frame.width < 0.9f * screenWidth || layout.frame.height < 0.85f * 480)
-        problems += " frame not most of the screen;";
+    if (layout.frame.y < 108 || layout.frame.y + layout.frame.height > 442)
+        problems += " frame over the logo or the legend;";
     if (layout.profile.x < layout.frame.x + PANE_PADDING || layout.friends.x + layout.friends.width > layout.frame.x + layout.frame.width - PANE_PADDING)
         problems += " panes outside the frame;";
     if (layout.friends.x - (layout.profile.x + layout.profile.width) != PANE_GAP)
@@ -2830,9 +3001,12 @@ std::string DescribeLayoutFit(float screenWidth)
         problems += " panes over the title or the frame's foot;";
     if (layout.friends.width <= layout.profile.width)
         problems += " friends pane not the wider one;";
-    // The left pane's widest fact value: a sign-in time, "2026-03-09 17:42 UTC".
-    if (layout.profile.width - 2 * PANE_PADDING < 20 * TEST_CHARACTER_WIDTH)
-        problems += " a sign-in time does not fit the profile pane;";
+    // The left pane's widest fact: "ACCOUNT SLOT" before "2026-03-09 17:42 UTC", whose digits take 6 units each.
+    if (layout.profile.width - 2 * PANE_PADDING < 12 * TEST_CHARACTER_WIDTH + 10 + 20 * 6)
+        problems += " a login time does not fit the profile pane;";
+    // Nine facts of 19 units under the heading, over the reason and the buttons.
+    if (layout.profile.height < 30 + 9 * 19 + 18 + 24 + PANE_PADDING)
+        problems += " the facts do not fit the profile pane;";
     if (layout.rowTextWidth < 16 * TEST_CHARACTER_WIDTH)
         problems += " REQUEST RECEIVED does not fit beside two actions;";
     if (ROW_ACTION_WIDTH - 4 < 7 * TEST_CHARACTER_WIDTH)
@@ -2915,18 +3089,17 @@ void CheckFriendTitles()
 void CheckPlayingFit()
 {
     using namespace dash::live_friends;
-    Layout narrow = PlaceDialog(640, 20, 442, 22);
-    Layout wide = PlaceDialog(854, 20, 442, 22);
+    Layout narrow = PlaceDialog(640, 108, 442, 22);
+    Layout wide = PlaceDialog(854, 108, 442, 22);
     float narrowRoom = GetRowTextWidth(narrow.friends, 1);
     float wideRoom = GetRowTextWidth(wide.friends, 1);
     Check("a row with one action has more room for text than one with two",
-          narrowRoom == 250 && wideRoom == 402 && GetRowTextWidth(narrow.friends, 2) == narrow.rowTextWidth);
+          narrowRoom == 250 && wideRoom == 250 && GetRowTextWidth(narrow.friends, 2) == narrow.rowTextWidth);
     // "PLAYING " and eight hex digits; "PLAYING " and a name of 40 characters, the longest a certificate holds.
     float unknown = (8 + 8) * TEST_CHARACTER_WIDTH;
     float longest = (8 + 40) * TEST_CHARACTER_WIDTH;
     Check("640 wide: a title's ID fits", unknown <= narrowRoom);
     Check("640 wide: a name of 27 characters fits, the longest is cut", (8 + 27) * TEST_CHARACTER_WIDTH <= narrowRoom && longest > narrowRoom);
-    Check("854 wide: the longest name fits", longest <= wideRoom);
     Check("a gamertag has its own line in either", 15 * TEST_CHARACTER_WIDTH <= narrow.rowTextWidth);
     // The heading in the large font, 18 units high against the text's 11: about 12 units a character. The longest
     // is "GAMERTAG: " and a gamertag of 15 characters; the screen gives it the frame's width less 24 units.
@@ -2983,7 +3156,7 @@ void CheckQuestionArea()
         Box over = GetQuestionArea(true, screen, tabPanel);
         Check(width + "over the profile dialog the area is the screen", over.x == 0 && over.y == 0 && over.width == screenWidth && over.height == 480);
         Check(width + "so the notice's middle is the screen's", over.x + over.width / 2 == screenWidth / 2 && over.y + over.height / 2 == 240);
-        Layout layout = PlaceDialog(screenWidth, 20, 442, 22);
+        Layout layout = PlaceDialog(screenWidth, 108, 442, 22);
         Check(width + "and the whole profile dialog is dimmed", over.x <= layout.frame.x && over.y <= layout.frame.y &&
                                                                      over.x + over.width >= layout.frame.x + layout.frame.width &&
                                                                      over.y + over.height >= layout.frame.y + layout.frame.height);
@@ -2994,21 +3167,180 @@ void CheckQuestionArea()
     }
 }
 
-// The dialog at both screen widths: most of the screen, its panes inside it, and the texts with room.
+// The dialog at both screen widths: the same size in the middle, its panes inside it, and the texts with room.
 void CheckProfileDialogLayout()
 {
     using namespace dash::live_friends;
-    Layout narrow = PlaceDialog(640, 20, 442, 22);
-    Check("640 wide: the dialog", narrow.frame.x == 12 && narrow.frame.width == 616 && narrow.frame.y == 20 && narrow.frame.height == 422);
+    Layout narrow = PlaceDialog(640, 108, 442, 22);
+    Check("640 wide: the dialog", narrow.frame.x == 12 && narrow.frame.width == 616 && narrow.frame.y == 125 && narrow.frame.height == 300);
     Check("640 wide: the panes", narrow.profile.x == 20 && narrow.profile.width == 238 && narrow.friends.x == 264 && narrow.friends.width == 356);
     Check("640 wide: a row's text beside two actions", narrow.rowTextWidth == 180);
     Check("640 wide: everything fits", DescribeLayoutFit(640), "fits");
-    Layout wide = PlaceDialog(854, 20, 442, 22);
-    Check("854 wide: the dialog", wide.frame.x == 12 && wide.frame.width == 830);
-    Check("854 wide: the profile pane is at most 300 units", wide.profile.width == 300 && wide.friends.x == 326 && wide.friends.width == 508);
+    Layout wide = PlaceDialog(854, 108, 442, 22);
+    Check("854 wide: the dialog", wide.frame.x == 119 && wide.frame.width == 616);
+    Check("854 wide: the panes are as wide as at 640", wide.profile.width == 238 && wide.friends.x == 371 && wide.friends.width == 356);
     Check("854 wide: everything fits", DescribeLayoutFit(854), "fits");
     Check("the panes stand under the title, down to the frame's foot",
-          narrow.profile.y == 50 && narrow.profile.height == 384 && narrow.friends.y == 50 && narrow.friends.height == 384);
+          narrow.profile.y == 155 && narrow.profile.height == 262 && narrow.friends.y == 155 && narrow.friends.height == 262);
+}
+
+// --- The messages (live_messages.hpp)
+
+constexpr uint64_t MINUTE = 60ULL * 10'000'000;
+constexpr uint64_t DAY = 24 * 60 * MINUTE;
+// 30 December 2026 14:02 UTC, counted in 100 ns from 1601.
+constexpr uint64_t AFTERNOON = 13'443'112'920ULL * 10'000'000;
+
+dash::live_messages::Line MakeLine(uint64_t user, const char *gamertag, uint64_t time, const char *text, bool own = false, bool unread = false)
+{
+    dash::live_messages::Line line;
+    line.user = user;
+    line.gamertag = gamertag;
+    line.sentTime = time;
+    line.text = text;
+    line.own = own;
+    line.unread = unread;
+    return line;
+}
+
+// What a line, its state and a time read as.
+void CheckMessageTexts()
+{
+    using namespace dash::live_messages;
+    Line line = MakeLine(1, "WingMate", AFTERNOON, "See you at 8?");
+    Check("a text reads as written", DescribeLine(line), "See you at 8?");
+    line.textState = TextState::WAITING;
+    Check("one that is not fetched yet", DescribeLine(line), "LOADING...");
+    line.textState = TextState::FAILED;
+    Check("one that could not be fetched", DescribeLine(line), "NOT LOADED");
+    line.kind = Kind::VOICE;
+    Check("a voice message", DescribeLine(line), "VOICE MESSAGE");
+    line.kind = Kind::OTHER;
+    Check("another title's message", DescribeLine(line), "MESSAGE FOR ANOTHER TITLE");
+    line.kind = Kind::INVITE;
+    line.titleName = "Neon Alley";
+    Check("an invitation", DescribeLine(line), "INVITES YOU TO PLAY NEON ALLEY");
+    line.kind = Kind::ENDED_INVITE;
+    Check("one that is over", DescribeLine(line), "INVITED YOU TO PLAY NEON ALLEY");
+    line.kind = Kind::FRIEND_REQUEST;
+    Check("a friend request", DescribeLine(line), "FRIEND REQUEST");
+    Check("a time of today", FormatTime(AFTERNOON, AFTERNOON + 3 * MINUTE, 0), "14:02");
+    Check("a time of another day", FormatTime(AFTERNOON, AFTERNOON + DAY, 0), "30 DEC 14:02");
+    Check("a time zone behind UTC", FormatTime(AFTERNOON, AFTERNOON, -5 * 60), "09:02");
+    Check("a time zone in which it is the next day", FormatTime(AFTERNOON, AFTERNOON + DAY, 10 * 60), "31 DEC 00:02");
+    Check("a leap day", FormatTime(AFTERNOON - 1035 * DAY, AFTERNOON, 0), "29 FEB 14:02");
+    Check("no time", FormatTime(0, AFTERNOON, 0), "");
+    Line own = MakeLine(1, "WingMate", AFTERNOON, "Yes", true);
+    Check("a sent message has its time under it", DescribeState(own, AFTERNOON, 0), "14:02");
+    own.delivery = Delivery::SENDING;
+    Check("one on its way", DescribeState(own, AFTERNOON, 0), "SENDING...");
+    own.delivery = Delivery::FAILED;
+    Check("one that failed", DescribeState(own, AFTERNOON, 0), "NOT SENT");
+    Check("the toast for one message", FormatArrivals({"WingMate"}), "MESSAGE FROM WINGMATE");
+    Check("for two of one user", FormatArrivals({"WingMate", "WingMate"}), "2 MESSAGES FROM WINGMATE");
+    Check("for two users'", FormatArrivals({"WingMate", "RedLeader"}), "2 MESSAGES");
+    Check("for none", FormatArrivals({}), "");
+    Check("recipients the service refused", FormatRefused({"WingMate", "RedLeader"}), "NOT SENT TO WINGMATE, REDLEADER");
+}
+
+// The INBOX tab's rows and a chat's lines from one list of lines.
+void CheckInbox()
+{
+    using namespace dash::live_messages;
+    const std::vector<Line> lines{MakeLine(2, "RedLeader", AFTERNOON + 2 * MINUTE, "Two\nlines", false, true),
+                                  MakeLine(1, "WingMate", AFTERNOON, "Hello", false, true),
+                                  MakeLine(1, "WingMate", AFTERNOON + 3 * MINUTE, "Hi", true), MakeLine(1, "WingMate", AFTERNOON + MINUTE, "There?")};
+    std::string rows;
+    for (const Conversation &row : ListConversations(lines))
+        rows += row.gamertag + ": " + row.preview + " (" + std::to_string(row.unreadCount) + ")|";
+    Check("a row a user, the newest first, with its last line", rows, "WingMate: YOU: Hi (1)|RedLeader: Two lines (1)|");
+    std::string chat;
+    for (size_t index : ListChat(lines, 1))
+        chat += lines[index].text + "|";
+    Check("a chat has the user's lines, the oldest first", chat, "Hello|There?|Hi|");
+    Check("the tab counts the unread", FormatInboxTab(CountUnread(lines)), "INBOX (2)");
+    Check("and names none", FormatInboxTab(0), "INBOX");
+    Check("no lines, no rows", ListConversations({}).empty());
+}
+
+// The chat's highlight, and what its buttons do on a line.
+void CheckChatFocus()
+{
+    using namespace dash::live_messages;
+    using dash::live_profiles::Direction;
+    std::vector<Line> lines{MakeLine(1, "WingMate", 1, "a"), MakeLine(1, "WingMate", 2, "b")};
+    std::vector<size_t> chat = ListChat(lines, 1);
+    ChatFocus focus = PlaceChatFocus(lines, chat);
+    Check("a chat opens on WRITE MESSAGE", focus.row == 2);
+    MoveChatFocus(focus, Direction::DOWN, 2);
+    Check("where down stays", focus.row == 2);
+    MoveChatFocus(focus, Direction::UP, 2);
+    Check("up goes to the newest line", focus.row == 1);
+    Check("a new line leaves the highlight on its own", KeepChatFocus(focus, 2, 3).row == 1);
+    Check("WRITE MESSAGE stays under the new line", KeepChatFocus(ChatFocus{2}, 2, 3).row == 3);
+    Check("a chat that lost its lines is left on WRITE MESSAGE", KeepChatFocus(focus, 2, 0).row == 0);
+    lines[0].kind = Kind::INVITE;
+    Check("an invitation is where a chat opens", PlaceChatFocus(lines, chat).row == 0);
+    Check("A accepts it, X declines it",
+          std::string(GetLineActionLabel(GetLineAction(lines[0]))) + " " + GetRemoveLabel(lines[0]), "ACCEPT DECLINE");
+    Check("a received text can be deleted", GetLineAction(lines[1]) == LineAction::NONE && std::string(GetRemoveLabel(lines[1])) == "DELETE");
+    Line own = MakeLine(1, "WingMate", 3, "c", true);
+    own.delivery = Delivery::SENDING;
+    Check("one on its way takes nothing", GetLineAction(own) == LineAction::NONE && GetRemoveLabel(own) == nullptr);
+    own.delivery = Delivery::FAILED;
+    Check("one that failed is sent again", GetLineActionLabel(GetLineAction(own)), "SEND AGAIN");
+}
+
+// The page that writes to several friends.
+void CheckCompose()
+{
+    using namespace dash::live_messages;
+    using dash::live_profiles::Direction;
+    Compose compose = OpenCompose({Recipient{2, "wingmate"}, Recipient{3, "Bandit"}, Recipient{1, "RedLeader"}}, {});
+    Check("the friends are sorted by name", compose.recipients[0].gamertag + compose.recipients[1].gamertag + compose.recipients[2].gamertag,
+          "BanditRedLeaderwingmate");
+    Check("nobody is ticked", GetComposeProblem(compose), "NO FRIEND SELECTED");
+    Check("and the heading names nobody", FormatRecipients(compose), "TO");
+    compose.recipients[0].ticked = true;
+    Check("a message is needed", GetComposeProblem(compose), "NO MESSAGE WRITTEN");
+    compose.text = "  \n";
+    Check("of more than white space", GetComposeProblem(compose), "NO MESSAGE WRITTEN");
+    compose.text = "caf\xC3\xA9";
+    Check("then it can be sent", GetComposeProblem(compose), "");
+    Check("its length counts characters", FormatTextLength(compose.text), "4 / 255");
+    Check("one friend is named", FormatRecipients(compose), "TO BANDIT");
+    compose.recipients[2].ticked = true;
+    Check("several are counted", FormatRecipients(compose), "TO 2 FRIENDS");
+    Check("and listed", ListTicked(compose) == std::vector<uint64_t>{3, 2});
+    MoveComposeFocus(compose, Direction::DOWN);
+    MoveComposeFocus(compose, Direction::RIGHT);
+    Check("right goes to the message", compose.area == ComposeArea::TEXT && compose.row == 1);
+    MoveComposeFocus(compose, Direction::DOWN);
+    Check("down to SEND", compose.area == ComposeArea::SEND);
+    MoveComposeFocus(compose, Direction::LEFT);
+    Check("left back to the row it left", compose.area == ComposeArea::RECIPIENT && compose.row == 1);
+    const std::array<uint64_t, 1> ticked{1};
+    compose = OpenCompose({Recipient{2, "wingmate"}, Recipient{1, "RedLeader"}}, ticked);
+    Check("a friend chosen before opens the page on the message", compose.area == ComposeArea::TEXT && FormatRecipients(compose) == "TO REDLEADER");
+}
+
+// The sent messages' file: what goes in comes out, and what is old or nobody's goes.
+void CheckSentMessages()
+{
+    using namespace dash::live_messages;
+    std::vector<SentMessage> sent{SentMessage{0x9000000000000001, 5, "WingMate", AFTERNOON, "Say \"hi\"\nto \xC3\xA9"},
+                                  SentMessage{2, 5, "WingMate", AFTERNOON - 8 * DAY, "old"}};
+    std::vector<SentMessage> read = ReadSent(WriteSent(sent));
+    Check("both are read back", read.size() == 2 && read[0].sender == sent[0].sender && read[0].text == sent[0].text && read[0].sentTime == AFTERNOON);
+    Check("a file that is no JSON gives nothing", ReadSent("{").empty() && ReadSent("").empty() && ReadSent("[1,{}]").empty());
+    Check("a message older than a week goes", PruneSent(sent, AFTERNOON) && sent.size() == 1);
+    Check("and nothing else", !PruneSent(sent, AFTERNOON));
+    for (size_t count = 0; count < MOST_SENT + 2; count++)
+        sent.push_back(SentMessage{2, 5, "WingMate", AFTERNOON + count, std::to_string(count)});
+    Check("a sender keeps its newest", PruneSent(sent, AFTERNOON) && sent.size() == MOST_SENT + 1 && sent[1].text == "2");
+    dash::live_profiles::Profile profile;
+    profile.id = 2;
+    Check("a deleted gamertag's go with it", DropDeletedSenders(sent, {profile}) && sent.size() == MOST_SENT);
 }
 
 int main()
@@ -3017,6 +3349,14 @@ int main()
     CheckFriendsAvailability();
     CheckFriendsSession();
     CheckFriendsFocus();
+    CheckStayFocus();
+    CheckLoginAtStart();
+    CheckArrivals();
+    CheckMessageTexts();
+    CheckInbox();
+    CheckChatFocus();
+    CheckCompose();
+    CheckSentMessages();
     CheckFriendsFailures();
     CheckProfileDialogLayout();
     CheckFriendTitles();
@@ -3039,6 +3379,7 @@ int main()
     CheckConsoleRegistration();
     CheckProfileSelection();
     CheckProfileActions();
+    CheckRegistrationButtons();
     CheckProfileDetails();
     CheckTitleFolders();
     CheckTitlePaths();

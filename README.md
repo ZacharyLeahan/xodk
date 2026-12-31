@@ -22,7 +22,7 @@
 </tr>
 <tr>
 <td valign="top"><sub>Develop, debug and profile original Xbox titles on Windows, macOS or Linux, and target xemu or console hardware, with remote deployment, debugging and profiling, and automated xemu set-up.</sub></td>
-<td valign="top"><sub>Xbox Live for homebrew titles: sign-in, matchmaking, friends, invitations and leaderboards (<a href="sdk/docs/live.md">guide</a>), with a dedicated development server, <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a>, free for developers to test on. XODK Dash switches a console between it, Insignia and <a href="https://xb.live">XB LIVE</a>, and manages friends on all three.</sub></td>
+<td valign="top"><sub>Xbox Live for homebrew titles: sign-in, matchmaking, friends, invitations, messages and leaderboards (<a href="sdk/docs/live.md">guide</a>), with a dedicated development server, <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a>, free for developers to test on. XODK Dash switches a console between it, Insignia and <a href="https://xb.live">XB LIVE</a>, and manages friends on all three.</sub></td>
 </tr>
 </table>
 
@@ -54,8 +54,8 @@
 - **Files:** saves a power cut can't break, INI, JSON and zip.
 - **Title helpers:** sound effects, on-screen text and per-pass GPU timing.
 - **Network:** sockets, TLS and HTTPS.
-- **Xbox Live:** sign-in, sessions between consoles, friends, invitations and leaderboards; for dashboards, profiles and
-  console registration ([guide](sdk/docs/live.md)).
+- **Xbox Live:** sign-in, sessions between consoles, friends, invitations, messages and leaderboards; for dashboards,
+  profiles and console registration ([guide](sdk/docs/live.md)).
 - **Disc images:** `make iso` builds a disc image of the title that xemu or an ISO launcher can mount.
 - **Title icons:** `XODK_TITLE_IMAGE` puts a picture into the XBE as its title image, which dashboards show beside the title.
 - **Performance guide:** real-console timings, plus the GPU traps xemu misses ([`PERFORMANCE.md`](sdk/PERFORMANCE.md), with an
@@ -71,7 +71,7 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
   Enable Debugger and Power Off on each
 - **Attach Debugger:** retail titles built with XDK 4721 onwards over the network (earlier ones over serial)
 - **XODK Debug Dash:** the same feel as the XDK's debug dashboard; receives and launches builds, switches the console between
-  Xbox Live services and manages their profiles and friends ([guide](sdk/tools/xodk_dash/README.md))
+  Xbox Live services and manages their profiles, friends and messages ([guide](sdk/tools/xodk_dash/README.md))
 - **gdb:** plain `gdb-multiarch` over the network or serial (`make debug`), so any gdb front end works: CLion, Emacs, scripts
 - **Screenshots:** VS Code or `xodk screenshot` (OXOS 0.6.8 or later)
 - **Virtual Controller:** VS Code or `xodk pad`, any port, buttons held for chords (a console needs OXOS 0.6.10's remote pad)

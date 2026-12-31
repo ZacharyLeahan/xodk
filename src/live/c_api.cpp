@@ -12,6 +12,8 @@
 #include <string_view>
 #include <xodk/live/friends.h>
 #include <xodk/live/friends.hpp>
+#include <xodk/live/messages.h>
+#include <xodk/live/messages.hpp>
 #include <xodk/live/live.h>
 #include <xodk/live/live.hpp>
 #include <xodk/live/profiles.h>
@@ -109,6 +111,13 @@ static_assert(sizeof(xodk_live_friend) == sizeof(Friend) && offsetof(xodk_live_f
 static_assert(offsetof(xodk_live_friend, title_id) == offsetof(Friend, titleId) && offsetof(xodk_live_friend, session) == offsetof(Friend, session));
 static_assert(offsetof(xodk_live_friend, invite_time) == offsetof(Friend, inviteTime));
 static_assert(offsetof(xodk_live_friend, state_data) == offsetof(Friend, stateData));
+static_assert(XODK_LIVE_SERVICE_MESSAGES == static_cast<int>(Service::MESSAGES));
+static_assert(XODK_LIVE_EVENT_MESSAGES_REQUEST_DONE == static_cast<int>(EventKind::MESSAGES_REQUEST_DONE));
+static_assert(XODK_LIVE_MAX_MESSAGES == MAX_MESSAGES && XODK_LIVE_MAX_MESSAGE_RECIPIENTS == MAX_MESSAGE_RECIPIENTS);
+static_assert(XODK_LIVE_MAX_MESSAGE_TEXT_UNITS == MAX_MESSAGE_TEXT_UNITS && XODK_LIVE_MESSAGE_TEXT_BYTES == MESSAGE_TEXT_BYTES);
+static_assert(XODK_LIVE_MESSAGE_OTHER == static_cast<int>(MessageKind::OTHER) && sizeof(xodk_live_message) == sizeof(Message));
+static_assert(offsetof(xodk_live_message, sender) == offsetof(Message, sender) && offsetof(xodk_live_message, title_id) == offsetof(Message, titleId));
+static_assert(offsetof(xodk_live_message, sent_time) == offsetof(Message, sentTime) && offsetof(xodk_live_message, read) == offsetof(Message, read));
 static_assert(sizeof(xodk_live_accepted_invite) == sizeof(AcceptedInvite));
 static_assert(offsetof(xodk_live_accepted_invite, accept_time) == offsetof(AcceptedInvite, acceptTime));
 static_assert(offsetof(xodk_live_accepted_invite, guest_numbers) == offsetof(AcceptedInvite, guestNumbers));
@@ -238,6 +247,16 @@ extern "C" void xodk_live_cancel_console_account_request(void)
 extern "C" xodk_live_result xodk_live_use_console_account(const char *domain)
 {
     return static_cast<xodk_live_result>(UseConsoleAccount(domain != nullptr ? std::string_view(domain) : std::string_view()));
+}
+
+extern "C" bool xodk_live_has_console_account(const char *domain)
+{
+    return HasConsoleAccount(domain != nullptr ? std::string_view(domain) : std::string_view());
+}
+
+extern "C" xodk_live_result xodk_live_delete_console_account(const char *domain)
+{
+    return static_cast<xodk_live_result>(DeleteConsoleAccount(domain != nullptr ? std::string_view(domain) : std::string_view()));
 }
 
 extern "C" xodk_live_result xodk_live_get_stored_user_details(uint64_t user, xodk_live_stored_user_details *details)
@@ -1003,4 +1022,62 @@ extern "C" const char *xodk_live_describe_console_credentials(xodk_live_console_
 extern "C" void xodk_live_get_console_credentials_status(xodk_live_console_credentials_status *status)
 {
     *std::bit_cast<ConsoleCredentialsStatus *>(status) = GetConsoleCredentialsStatus();
+}
+
+// --- Messages
+
+extern "C" xodk_live_result xodk_live_watch_messages(int port)
+{
+    return static_cast<xodk_live_result>(WatchMessages(port));
+}
+
+extern "C" void xodk_live_stop_watching_messages(int port)
+{
+    StopWatchingMessages(port);
+}
+
+extern "C" size_t xodk_live_get_messages(int port, xodk_live_message *messages, size_t capacity)
+{
+    return GetMessages(port, std::span(reinterpret_cast<Message *>(messages), capacity));
+}
+
+extern "C" xodk_live_result xodk_live_get_inbox_result(int port)
+{
+    return static_cast<xodk_live_result>(GetInboxResult(port));
+}
+
+extern "C" xodk_live_result xodk_live_send_text_message(int port, const uint64_t *recipients, size_t recipient_count, const char *text)
+{
+    const std::string_view written = text != nullptr ? std::string_view(text) : std::string_view();
+    return static_cast<xodk_live_result>(SendTextMessage(port, std::span(recipients, recipient_count), written));
+}
+
+extern "C" xodk_live_result xodk_live_get_message_send_result(int port, size_t index)
+{
+    return static_cast<xodk_live_result>(GetMessageSendResult(port, index));
+}
+
+extern "C" xodk_live_result xodk_live_start_read_message_text(int port, uint32_t message)
+{
+    return static_cast<xodk_live_result>(StartReadMessageText(port, message));
+}
+
+extern "C" bool xodk_live_get_message_text(int port, uint32_t message, char *text, size_t capacity)
+{
+    return GetMessageText(port, message, std::span(text, capacity));
+}
+
+extern "C" xodk_live_result xodk_live_mark_message_read(int port, uint32_t message)
+{
+    return static_cast<xodk_live_result>(MarkMessageRead(port, message));
+}
+
+extern "C" xodk_live_result xodk_live_delete_message(int port, uint32_t message)
+{
+    return static_cast<xodk_live_result>(DeleteMessage(port, message));
+}
+
+extern "C" xodk_live_result xodk_live_get_messages_request_result(int port)
+{
+    return static_cast<xodk_live_result>(GetMessagesRequestResult(port));
 }

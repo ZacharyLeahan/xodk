@@ -73,7 +73,9 @@ build/xbox/sounds/%.wav: sounds/%.wav
 	$(XODK)/bin/adpcm_encoder $< $@
 ```
 
-Play the `data` chunk with `Codec::ADPCM`, from contiguous memory, its size a whole number of blocks (36 bytes a channel):
+Play the `data` chunk with `Codec::ADPCM`, its start aligned to 4 bytes and its size a whole number of blocks (36 bytes a
+channel). A static voice plays it from any memory, `malloc`'s included; a stream's buffers (`QueueBuffer`) must be in
+contiguous memory (`runtime::memory::AllocateContiguous`), because a block may not cross into a page that is elsewhere:
 
 ```cpp
 const apu::Sound explosion{{blocks, bytes}, {22050, 1, 0, apu::Codec::ADPCM, apu::VoiceType::STATIC_2D}};

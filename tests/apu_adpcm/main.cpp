@@ -6,9 +6,9 @@
 // one second, mono and stereo, as the same second of PCM does; a looped one goes through all its samples; and a
 // stream's buffer of more than 65535 samples (several segments) plays to its end (its callback runs after its whole
 // length). What the voices decode is read back from the APU's output buffer: a block plays its header's sample and 63
-// of its codes, and a sound from the SDK's encoder (tools/adpcm_encoder) plays as its decoded samples do in PCM. Each
-// check prints "apu_adpcm: PASS ..." or "apu_adpcm: FAIL ..." to the debug output; INFO lines show what
-// SetPlaybackOffset does.
+// of its codes, a sound from the SDK's encoder (tools/adpcm_encoder) plays as its decoded samples do in PCM, and so does
+// one in heap memory with a block that crosses into a page elsewhere in physical memory. Each check prints
+// "apu_adpcm: PASS ..." or "apu_adpcm: FAIL ..." to the debug output; INFO lines show what SetPlaybackOffset does.
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 #include <xodk.hpp>
+#include <xodk/console/kernel.h>
 
 #include "test_status.hpp"
 #include "xbox_adpcm.h"
@@ -369,6 +370,76 @@ void TestEncodedSound()
     memory::FreeContiguous(adpcm);
 }
 
+constexpr uint32_t PAGE_BYTES = 4096;
+
+// Heap memory with a page boundary whose two pages are not neighbours in physical memory: the allocations made to find
+// it (kept until the end, so that each is another place) and the boundary's address, or null.
+struct SplitPages
+{
+    std::vector<std::vector<uint8_t>> allocations;
+    uint8_t *boundary = nullptr;
+};
+
+SplitPages FindSplitPages()
+{
+    constexpr int ATTEMPTS = 64;
+    SplitPages split;
+    for (int attempt = 0; attempt < ATTEMPTS && split.boundary == nullptr; attempt++) {
+        std::vector<uint8_t> &memory = split.allocations.emplace_back(PAGE_BYTES * 8);
+        uintptr_t first = (reinterpret_cast<uintptr_t>(memory.data()) + PAGE_BYTES - 1) & ~static_cast<uintptr_t>(PAGE_BYTES - 1);
+        for (uintptr_t page = first; page + 2 * PAGE_BYTES <= reinterpret_cast<uintptr_t>(memory.data()) + memory.size(); page += PAGE_BYTES) {
+            auto *second = reinterpret_cast<uint8_t *>(page + PAGE_BYTES);
+            if (MmGetPhysicalAddress(second) != MmGetPhysicalAddress(reinterpret_cast<void *>(page)) + PAGE_BYTES) {
+                split.boundary = second;
+                break;
+            }
+        }
+    }
+    return split;
+}
+
+// The encoded loop, mono and stereo, across a boundary between two pages that are apart in physical memory, with the
+// boundary at every place in a block where a buffer aligned to 4 bytes can have it.
+void TestSplitPages()
+{
+    constexpr size_t FRAMES = 512;
+    constexpr uint32_t BLOCKS_BEFORE = 4;
+    SplitPages split = FindSplitPages();
+    if (split.boundary == nullptr) {
+        status::Report(status::Verdict::SKIP, "apu_adpcm: SKIP ADPCM across split pages: the heap's pages are all neighbours\n");
+        return;
+    }
+    std::vector<int16_t> sound(FRAMES);
+    for (size_t frame = 0; frame < FRAMES; frame++) {
+        double turn = 2.0 * std::numbers::pi * static_cast<double>(frame) / FRAMES;
+        sound[frame] = static_cast<int16_t>(9000.0 * std::sin(3.0 * turn) + 3000.0 * std::sin(17.0 * turn));
+    }
+    for (uint8_t channels = 1; channels <= 2; channels++) {
+        std::vector<int16_t> samples;
+        for (int16_t sample : sound)
+            samples.insert(samples.end(), channels, sample);
+        adpcm_encoder::EncodedSound encoded = adpcm_encoder::Encode(samples, channels, adpcm_encoder::SoundEnd::LOOP);
+        uint32_t blockBytes = ADPCM_BLOCK_BYTES * channels;
+        double worst = 1000.0;
+        uint32_t worstPlace = 0;
+        for (uint32_t place = 0; place < blockBytes; place += 4) {
+            uint8_t *start = split.boundary - BLOCKS_BEFORE * blockBytes - place;
+            std::memcpy(start, encoded.blocks.data(), encoded.blocks.size());
+            std::vector<int> played = RecordVoice({SAMPLE_RATE, channels, 0, apu::Codec::ADPCM, apu::VoiceType::STATIC_2D}, start,
+                                                  static_cast<uint32_t>(encoded.blocks.size()));
+            double distance = played.empty() ? 0.0 : DistanceBelow(played, sound);
+            if (distance < worst) {
+                worst = distance;
+                worstPlace = place;
+            }
+        }
+        char detail[160];
+        std::snprintf(detail, sizeof(detail), "(%s, worst noise %.1f dB below the sound with the page ending %lu bytes into a block, the encoder said %.1f dB)",
+                      channels == 1 ? "mono" : "stereo", worst, static_cast<unsigned long>(worstPlace), encoded.signalToNoise);
+        Report(worst > encoded.signalToNoise - 2.0, "ADPCM across pages apart in physical memory", detail);
+    }
+}
+
 }  // namespace
 
 int main()
@@ -387,6 +458,7 @@ int main()
         if (TestOutputBuffer()) {
             TestBlockLength();
             TestEncodedSound();
+            TestSplitPages();
         }
         apu::Shutdown();
     }

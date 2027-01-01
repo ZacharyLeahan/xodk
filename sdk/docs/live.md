@@ -712,7 +712,8 @@ live::Result sending = live::SendTextMessage(port, recipients, "See you at eight
 - `GetServiceStatus(Service::MESSAGES)` says whether the service has messages; without them the calls answer
   `SERVICE_NOT_GRANTED`. A guest has no inbox (`GUEST_NOT_ALLOWED`).
 
-XODK Dash's INBOX tab ([its guide](../tools/xodk_dash/README.md)) is built on this API.
+[`samples/live/live_messages`](../samples/live/live_messages/) and XODK Dash's INBOX tab
+([its guide](../tools/xodk_dash/README.md)) are built on this API.
 
 ## Leaderboards
 
@@ -783,8 +784,9 @@ void DrawPage()
 ## For a dashboard
 
 A title signs stored users in and does nothing else to them. What follows is for a dashboard: a screen of the
-console's profiles, a switch between services, sign-up. XODK Dash's XBOX LIVE tab is built on it
-(`tools/xodk_dash/README.md`; its source is beside it).
+console's profiles, a switch between services, sign-up. [`samples/live/live_account`](../samples/live/live_account/)
+shows the registration, the console's account and the profiles on one screen; XODK Dash's XBOX LIVE tab is built on it
+all (`tools/xodk_dash/README.md`; its source is beside it).
 
 ### The stored profiles
 
@@ -998,5 +1000,10 @@ has the codes behind it, and `GetDiagnostics()` gives them with the counters:
   state, the matchmaking service, the NAT type and the events with XODK UI.
 - [`samples/live/live_session`](../samples/live/live_session/) hosts a session on one console and, on another,
   searches for it, measures the host, joins it and exchanges datagrams with it through an ordinary socket.
-- [`samples/live/live_friends`](../samples/live/live_friends/) shows the first user's friends with their states,
-  answers requests and invitations, invites a friend to a session it hosts, and writes to and reads a leaderboard.
+- [`samples/live/live_friends`](../samples/live/live_friends/) shows the first user's friends with their states, asks a
+  user by gamertag, answers requests and invitations, invites a friend to a session it hosts, takes an invitation accepted
+  in another title at start-up, and writes to and reads a leaderboard.
+- [`samples/live/live_messages`](../samples/live/live_messages/) shows the first user's inbox: messages read, answered,
+  deleted and sent to several friends with each one's result, and the friend requests and invitations that wait.
+- [`samples/live/live_account`](../samples/live/live_account/) is for a dashboard: it registers the console with a
+  service, creates, recovers and deletes gamertags, and says in words how each request ended.

@@ -20,7 +20,9 @@ network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What wor
 3. **The version is a 32-bit number, 0 when unset.** Raise it when the title's sessions or leaderboards change
    meaning; it is also part of what a cached sign-in ticket is filed under ([Which service](#which-service-and-test-builds)).
 4. **Start from the closest sample:** `samples/live/live_sign_in` (sign-in, state, events), `samples/live/live_session`
-   (host, search, measure, join, sockets), `samples/live/live_friends` (friends, invitations, a leaderboard). All three
+   (host, search, measure, join, sockets), `samples/live/live_friends` (friends, requests by gamertag, invitations, a
+   leaderboard), `samples/live/live_messages` (the inbox, sending, answering requests and invitations),
+   `samples/live/live_account` (a dashboard's part: registration, gamertags). The first four
    sign in the most recently used profile of the service the console is set to, without asking: a title adds the
    choice of the profile ([Signing in](#signing-in)).
 

@@ -195,7 +195,7 @@ words besides its indices; unchanged state costs nothing, so sorting draws by st
 - `glQueryCounter(query, GL_TIMESTAMP)`: the GPU's time when the draws before it are done; `glGetInteger64v(GL_TIMESTAMP)`:
   its time now (`gpu::GetGpuTime`, the GPU's timer in nanoseconds).
 - Read results a frame or two later: `GL_QUERY_RESULT_AVAILABLE` never waits, `GL_QUERY_RESULT` waits for the GPU.
-- Not kept in display lists.
+- In display lists: `glBeginQuery` and `glEndQuery` are kept, `glQueryCounter` is not.
 - **xemu writes a fixed time stamp:** its timer queries give 0 (the debug output says so once); its GPU timer runs, but
   measure GPU time on a console.
 - Without GL: `gpu::ReadReportTime(slot)` is a report's raw time stamp, `gpu::GetGpuTime()` the timer

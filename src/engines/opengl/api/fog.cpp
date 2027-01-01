@@ -6,6 +6,9 @@
 
 #include "engines/opengl/api/api.h"
 
+#include "engines/opengl/state/display_lists.h"
+#include <array>
+
 
 namespace xodk::graphics::gl {
 
@@ -77,6 +80,8 @@ void SetFog(GLenum pname, const GLfloat *params)
 
 extern "C" void APIENTRY glFogf(GLenum pname, GLfloat param)
 {
+    if (RecordInList([=] { glFogf(pname, param); }))
+        return;
     if (pname == GL_FOG_COLOR) {
         if (Context *context = CurrentContext())
             RecordError(*context, GL_INVALID_ENUM);
@@ -92,7 +97,12 @@ extern "C" void APIENTRY glFogi(GLenum pname, GLint param)
 
 extern "C" void APIENTRY glFogfv(GLenum pname, const GLfloat *params)
 {
-    SetFog(pname, params);
+    std::array<GLfloat, 4> copy = {params[0], 0.0f, 0.0f, 0.0f};
+    if (pname == GL_FOG_COLOR)
+        copy = {params[0], params[1], params[2], params[3]};
+    if (RecordInList([=] { glFogfv(pname, copy.data()); }))
+        return;
+    SetFog(pname, copy.data());
 }
 
 extern "C" void APIENTRY glFogiv(GLenum pname, const GLint *params)
@@ -102,7 +112,7 @@ extern "C" void APIENTRY glFogiv(GLenum pname, const GLint *params)
         for (int channel = 0; channel < 4; channel++)
             values[channel] = IntegerToColor(params[channel]);
     }
-    SetFog(pname, values);
+    glFogfv(pname, values);
 }
 
 }  // namespace xodk::graphics::gl

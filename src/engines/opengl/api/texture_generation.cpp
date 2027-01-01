@@ -8,7 +8,9 @@
 
 #include "engines/opengl/api/api.h"
 
+#include "engines/opengl/state/display_lists.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace xodk::graphics::gl {
@@ -119,6 +121,8 @@ int GetTextureGeneration(GLenum coordinate, GLenum pname, GLfloat values[4])
 
 extern "C" void APIENTRY glTexGenf(GLenum coordinate, GLenum pname, GLfloat param)
 {
+    if (RecordInList([=] { glTexGenf(coordinate, pname, param); }))
+        return;
     if (pname != GL_TEXTURE_GEN_MODE) {
         if (Context *context = CurrentContext())
             RecordError(*context, GL_INVALID_ENUM);
@@ -139,7 +143,12 @@ extern "C" void APIENTRY glTexGend(GLenum coordinate, GLenum pname, GLdouble par
 
 extern "C" void APIENTRY glTexGenfv(GLenum coordinate, GLenum pname, const GLfloat *params)
 {
-    SetTextureGeneration(coordinate, pname, params);
+    std::array<GLfloat, 4> copy = {params[0], 0.0f, 0.0f, 0.0f};
+    if (pname != GL_TEXTURE_GEN_MODE)
+        copy = {params[0], params[1], params[2], params[3]};
+    if (RecordInList([=] { glTexGenfv(coordinate, pname, copy.data()); }))
+        return;
+    SetTextureGeneration(coordinate, pname, copy.data());
 }
 
 extern "C" void APIENTRY glTexGeniv(GLenum coordinate, GLenum pname, const GLint *params)
@@ -148,7 +157,7 @@ extern "C" void APIENTRY glTexGeniv(GLenum coordinate, GLenum pname, const GLint
     GLfloat values[4] = {};
     for (int index = 0; index < count; index++)
         values[index] = static_cast<GLfloat>(params[index]);
-    SetTextureGeneration(coordinate, pname, values);
+    glTexGenfv(coordinate, pname, values);
 }
 
 extern "C" void APIENTRY glTexGendv(GLenum coordinate, GLenum pname, const GLdouble *params)
@@ -157,7 +166,7 @@ extern "C" void APIENTRY glTexGendv(GLenum coordinate, GLenum pname, const GLdou
     GLfloat values[4] = {};
     for (int index = 0; index < count; index++)
         values[index] = static_cast<GLfloat>(params[index]);
-    SetTextureGeneration(coordinate, pname, values);
+    glTexGenfv(coordinate, pname, values);
 }
 
 extern "C" void APIENTRY glGetTexGenfv(GLenum coordinate, GLenum pname, GLfloat *params)
@@ -186,6 +195,9 @@ extern "C" void APIENTRY glGetTexGendv(GLenum coordinate, GLenum pname, GLdouble
 
 extern "C" void APIENTRY glClipPlane(GLenum plane, const GLdouble *equation)
 {
+    std::array<GLdouble, 4> copy = {equation[0], equation[1], equation[2], equation[3]};
+    if (RecordInList([=] { glClipPlane(plane, copy.data()); }))
+        return;
     Context *context = CurrentContext();
     if (context == nullptr || IsInsideBeginEnd(*context))
         return;

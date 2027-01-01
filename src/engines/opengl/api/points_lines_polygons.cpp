@@ -7,7 +7,9 @@
 
 #include "engines/opengl/api/api.h"
 
+#include "engines/opengl/state/display_lists.h"
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace xodk::graphics::gl {
@@ -76,6 +78,8 @@ bool SetPointSpriteCoordinateReplace(Context &context, int unit, GLboolean repla
 
 extern "C" void APIENTRY glPointSize(GLfloat size)
 {
+    if (RecordInList([=] { glPointSize(size); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -89,6 +93,8 @@ extern "C" void APIENTRY glPointSize(GLfloat size)
 
 extern "C" void APIENTRY glPointParameterf(GLenum pname, GLfloat param)
 {
+    if (RecordInList([=] { glPointParameterf(pname, param); }))
+        return;
     if (pname == GL_POINT_DISTANCE_ATTENUATION) {
         if (Context *context = ContextForCommand())
             RecordError(*context, GL_INVALID_ENUM);
@@ -99,7 +105,12 @@ extern "C" void APIENTRY glPointParameterf(GLenum pname, GLfloat param)
 
 extern "C" void APIENTRY glPointParameterfv(GLenum pname, const GLfloat *params)
 {
-    SetPointParameter(pname, params);
+    std::array<GLfloat, 3> copy = {params[0], 0.0f, 0.0f};
+    if (pname == GL_POINT_DISTANCE_ATTENUATION)
+        copy = {params[0], params[1], params[2]};
+    if (RecordInList([=] { glPointParameterfv(pname, copy.data()); }))
+        return;
+    SetPointParameter(pname, copy.data());
 }
 
 extern "C" void APIENTRY glPointParameteri(GLenum pname, GLint param)
@@ -114,13 +125,15 @@ extern "C" void APIENTRY glPointParameteriv(GLenum pname, const GLint *params)
         values[1] = static_cast<GLfloat>(params[1]);
         values[2] = static_cast<GLfloat>(params[2]);
     }
-    SetPointParameter(pname, values);
+    glPointParameterfv(pname, values);
 }
 
 // --- Lines
 
 extern "C" void APIENTRY glLineWidth(GLfloat width)
 {
+    if (RecordInList([=] { glLineWidth(width); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -134,6 +147,8 @@ extern "C" void APIENTRY glLineWidth(GLfloat width)
 
 extern "C" void APIENTRY glLineStipple(GLint factor, GLushort pattern)
 {
+    if (RecordInList([=] { glLineStipple(factor, pattern); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -147,6 +162,8 @@ extern "C" void APIENTRY glLineStipple(GLint factor, GLushort pattern)
 
 extern "C" void APIENTRY glPolygonMode(GLenum face, GLenum mode)
 {
+    if (RecordInList([=] { glPolygonMode(face, mode); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -165,6 +182,8 @@ extern "C" void APIENTRY glPolygonMode(GLenum face, GLenum mode)
 
 extern "C" void APIENTRY glPolygonOffset(GLfloat factor, GLfloat units)
 {
+    if (RecordInList([=] { glPolygonOffset(factor, units); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -176,6 +195,10 @@ extern "C" void APIENTRY glPolygonOffset(GLfloat factor, GLfloat units)
 // The pattern is read as the default unpacking reads it (rows of four bytes, the most significant bit first).
 extern "C" void APIENTRY glPolygonStipple(const GLubyte *mask)
 {
+    std::array<GLubyte, 128> copy;
+    std::copy_n(mask, copy.size(), copy.begin());
+    if (RecordInList([=] { glPolygonStipple(copy.data()); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;

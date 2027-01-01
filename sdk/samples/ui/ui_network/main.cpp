@@ -362,7 +362,7 @@ void DrawStatusBlock(const Screen &screen, const ui::Panel &panel)
         if (lamp == ui::Lamp::WAITING)
             lines.push_back({"WAITING", theme.warning});
         else if (lamp == ui::Lamp::ON)
-            lines.push_back({ui::ShortenText(values[step], static_cast<size_t>(width / 8) - 2), theme.text});
+            lines.push_back({ui::ShortenToWidth(values[step], width - 16), theme.text});
         else if (lamp == ui::Lamp::FAILED)
             lines.push_back({screen.failure, theme.error});
         y = ui::DrawStatus(x, y, width, names[step], lamp, lines);

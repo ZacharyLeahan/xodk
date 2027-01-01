@@ -197,6 +197,7 @@ void DrawScene(float time)
 struct ShadowMap {
     GLuint texture;
     GLuint framebuffer;
+    bool complete;  // the framebuffer object can be drawn into
 };
 
 // A 24-bit depth texture and a framebuffer object that draws only into it.
@@ -219,6 +220,7 @@ ShadowMap CreateShadowMap()
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     GLenum status = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
+    map.complete = status == GL_FRAMEBUFFER_COMPLETE_EXT;
     std::printf("gl_shadow: %s the shadow map's framebuffer object is complete (0x%04X)\n", status == GL_FRAMEBUFFER_COMPLETE_EXT ? "PASS" : "FAIL",
                 status);
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
@@ -411,6 +413,8 @@ int main()
     glEnable(GL_NORMALIZE);
     glClearColor(0.1f, 0.12f, 0.16f, 1.0f);
     ShadowMap map = CreateShadowMap();
+    if (!map.complete)
+        return 1;
 
     bool running = true;
     Uint64 start = SDL_GetTicks();

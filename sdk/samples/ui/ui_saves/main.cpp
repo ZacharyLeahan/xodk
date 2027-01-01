@@ -447,8 +447,8 @@ void DrawSavesPanel(Manager &manager, ui::Panel panel)
         ui::Rect row = ui::ListRow(list, index);
         std::string size = FormatSize(entry.bytes);
         float sizeWidth = ui::MeasureText(size);
-        size_t room = static_cast<size_t>((row.w - sizeWidth - 48) / 8);
-        ui::DrawText(row.x + 16, row.y + 8, ui::ShortenText(entry.name, room), index == manager.selected ? theme.accentPale : theme.text);
+        std::string name = ui::ShortenToWidth(entry.name, row.w - sizeWidth - 48);
+        ui::DrawText(row.x + 16, row.y + 8, name, index == manager.selected ? theme.accentPale : theme.text);
         ui::DrawText(row.x + row.w - sizeWidth - 16, row.y + 8, size, theme.dimText);
     }
     ui::EndList(list);

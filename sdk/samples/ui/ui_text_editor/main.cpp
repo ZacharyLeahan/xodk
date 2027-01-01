@@ -312,8 +312,8 @@ void DrawFilesScreen(Editor &editor)
         ui::Rect row = ui::ListRow(list, index);
         std::string size = FormatSize(file.contents.size());
         float sizeWidth = ui::MeasureText(size);
-        size_t room = static_cast<size_t>((row.w - sizeWidth - 48) / 8);
-        ui::DrawText(row.x + 16, row.y + 8, ui::ShortenText(ui::UpperCase(file.path), room), index == editor.selectedFile ? theme.accentPale : theme.text);
+        std::string path = ui::ShortenToWidth(ui::UpperCase(file.path), row.w - sizeWidth - 48);
+        ui::DrawText(row.x + 16, row.y + 8, path, index == editor.selectedFile ? theme.accentPale : theme.text);
         ui::DrawText(row.x + row.w - sizeWidth - 16, row.y + 8, size, theme.dimText);
     }
     ui::EndList(list);
@@ -339,7 +339,7 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
     constexpr float NUMBER_WIDTH = 5 * 8;
     const ui::Theme &theme = ui::GetTheme();
     std::string heading = ui::UpperCase(editor.document.path) + (editor.modified ? " *" : "");
-    ui::DrawPanelHeading(panel, ui::ShortenText(heading, static_cast<size_t>(panel.width / 8) - 6));
+    ui::DrawPanelHeading(panel, ui::ShortenToWidth(heading, panel.width - 48));
     std::vector<std::string> &lines = editor.document.lines;
     if (lines.empty()) {
         ui::DrawText(panel.x + 16, panel.y + 4, "EMPTY FILE", theme.dimText);
@@ -348,7 +348,7 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
     ui::Rect area{panel.x, panel.y, panel.width, panel.bottom - panel.y};
     int count = static_cast<int>(lines.size());
     ui::ListView list = ui::BeginList(area, count, ROW_HEIGHT, editor.selectedLine, editor.lineList);
-    size_t room = static_cast<size_t>((area.w - NUMBER_WIDTH - 48) / 8);
+    float room = area.w - NUMBER_WIDTH - 48;
     for (int index = 0; index < count; index++) {
         if (!ui::IsRowVisible(list, index))
             continue;
@@ -356,7 +356,7 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
         std::string number = std::to_string(index + 1);
         ui::DrawText(row.x + 16 + NUMBER_WIDTH - 8 - ui::MeasureText(number), row.y + 4, number, theme.dimText);
         const std::string &line = lines[static_cast<size_t>(index)];
-        ui::DrawText(row.x + 16 + NUMBER_WIDTH, row.y + 4, ui::ShortenText(line, room), LineColour(line));
+        ui::DrawText(row.x + 16 + NUMBER_WIDTH, row.y + 4, ui::ShortenToWidth(line, room), LineColour(line));
     }
     ui::EndList(list);
 }

@@ -257,6 +257,7 @@ MAD result.color.primary.xyz, local, factors.z, factors.z;
 END
 )";
 
+// The vertex program, or 0 (with the reason on the debug output) when it does not assemble.
 GLuint LoadProgram()
 {
     GLuint program = 0;
@@ -265,8 +266,11 @@ GLuint LoadProgram()
     glProgramStringARB(GL_VERTEX_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB, static_cast<GLsizei>(std::strlen(LIGHTING_PROGRAM)), LIGHTING_PROGRAM);
     GLint errorPosition = -1;
     glGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &errorPosition);
-    if (errorPosition != -1)
-        std::printf("gl_per_pixel_lighting: %s\n", reinterpret_cast<const char *>(glGetString(GL_PROGRAM_ERROR_STRING_ARB)));
+    if (errorPosition != -1) {
+        std::printf("gl_per_pixel_lighting: the vertex program: %s\n", reinterpret_cast<const char *>(glGetString(GL_PROGRAM_ERROR_STRING_ARB)));
+        glDeleteProgramsARB(1, &program);
+        return 0;
+    }
     return program;
 }
 
@@ -409,6 +413,8 @@ int main()
     const GLuint textures[4] = {MakeNormalMap(), MakeColours(0.8f, 0.45f, 0.3f), MakeColours(0.55f, 0.62f, 0.75f), MakeNormalizationCubeMap()};
     const Mesh meshes[2] = {MakeTorus(), MakeFloor()};
     GLuint program = LoadProgram();
+    if (program == 0)
+        return 1;
     gl::FrameStatistics *statistics = gl::CreateFrameStatistics({.reportSeconds = 1.0f, .name = "gl_per_pixel_lighting"});
 
     // The state stays for the whole title: unit 0 the normal map, 1 the colours, 2 the normalization cube map.

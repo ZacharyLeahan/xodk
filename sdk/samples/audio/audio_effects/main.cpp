@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // Audio effects: the APU's DSP effects on a title's sound. Music streams through SDL_mixer (OGG Vorbis from the disc);
-// four sound effects, synthesised at start-up, play on the APU's own voices and send to the I3DL2 reverb. Pick a reverb
-// environment, an effect on the whole mix (the master chain) and the effects' reverb send, and hear the difference; the
+// four sound effects, synthesised at start-up, play on a pool of the APU's voices and send to the I3DL2 reverb. Pick a
+// reverb environment, an effect on the whole mix (the master chain) and the effects' reverb send, and hear the difference; the
 // screen shows the DSP's load (its cycles a frame against its budget) and the speaker mode.
 //
 // A, B, X and Y play the effects; the D-pad up and down picks a row, left and right changes it; START changes the
@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 #include <xodk.hpp>
+#include <xodk/audio/voice_pool.hpp>
 
 namespace apu = xodk::audio::apu;
 namespace gamepad = xodk::input::gamepad;
@@ -33,33 +34,33 @@ namespace {
 
 constexpr const char *MUSIC_PATH = "D:\\music\\cyberpunk_moonlight_sonata.ogg";
 constexpr uint32_t SOUND_RATE = 22050;
-constexpr int VOICES_PER_SOUND = 3;
+// The sounds that play at once; the pool stops the oldest one for the next.
+constexpr uint32_t POOL_VOICES = 12;
 constexpr float TAU = 2.0f * std::numbers::pi_v<float>;
 
-// --- The sound effects (the APU's voices)
+// --- The sound effects (a pool of the APU's voices)
 
-// A sound synthesised from a function of time in seconds: 16-bit mono PCM, and the voices that play it.
-struct Sound {
+// A sound synthesised from a function of time in seconds: 16-bit mono PCM, and what the pool plays.
+struct SoundEffect {
     const char *name;
     std::vector<int16_t> samples;
-    apu::Buffer buffer;
-    std::array<apu::Voice, VOICES_PER_SOUND> voices;
-    bool ready = false;
+    apu::Sound sound{};
 };
 
 template <typename SampleFunction>
-void Synthesise(Sound &sound, float seconds, SampleFunction sampleAt)
+void Synthesise(SoundEffect &effect, float seconds, SampleFunction sampleAt)
 {
-    sound.samples.resize(static_cast<size_t>(seconds * SOUND_RATE));
-    for (size_t index = 0; index < sound.samples.size(); index++) {
+    effect.samples.resize(static_cast<size_t>(seconds * SOUND_RATE));
+    for (size_t index = 0; index < effect.samples.size(); index++) {
         float value = std::clamp(sampleAt(static_cast<float>(index) / SOUND_RATE), -1.0f, 1.0f);
-        sound.samples[index] = static_cast<int16_t>(value * 32767.0f);
+        effect.samples[index] = static_cast<int16_t>(value * 32767.0f);
     }
-    sound.buffer = apu::Buffer{sound.samples.data(), static_cast<uint32_t>(sound.samples.size() * sizeof(int16_t))};
+    effect.sound.buffer = apu::Buffer{effect.samples.data(), static_cast<uint32_t>(effect.samples.size() * sizeof(int16_t))};
+    effect.sound.format = apu::Format{SOUND_RATE, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D};
 }
 
 // A: a laser's falling sweep; B: a coin's two notes; X: an explosion's decaying noise; Y: a bell's partials.
-void MakeSounds(std::array<Sound, 4> &sounds)
+void MakeSounds(std::array<SoundEffect, 4> &sounds)
 {
     std::minstd_rand noise(1);
     sounds[0].name = "Laser";
@@ -83,26 +84,6 @@ void MakeSounds(std::array<Sound, 4> &sounds)
         float tone = std::sin(TAU * 660.0f * time) + 0.5f * std::sin(TAU * 1650.0f * time) + 0.25f * std::sin(TAU * 2970.0f * time);
         return 0.35f * tone * std::exp(-time * 2.5f);
     });
-    for (Sound &sound : sounds) {
-        sound.ready = true;
-        for (apu::Voice &voice : sound.voices) {
-            sound.ready = sound.ready && apu::CreateVoice(voice, {SOUND_RATE, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D}) == apu::Result::SUCCESS
-                          && apu::SubmitBuffer(voice, sound.buffer) == apu::Result::SUCCESS;
-        }
-    }
-}
-
-// Plays the sound on one of its voices that has stopped, sent to the reverb at send.
-void Play(Sound &sound, float send)
-{
-    for (apu::Voice &voice : sound.voices) {
-        if (apu::GetVoiceState(voice) != apu::VoiceState::STOPPED)
-            continue;
-        static_cast<void>(apu::SubmitBuffer(voice, sound.buffer));
-        static_cast<void>(apu::SetVoiceSend(voice, apu::Send::REVERB, send));
-        static_cast<void>(apu::StartVoice(voice));
-        return;
-    }
 }
 
 // --- The effects' settings
@@ -203,7 +184,7 @@ constexpr float SLIDER_WIDTH = 160;
 constexpr float LINE_HEIGHT = 16;
 constexpr float HINTS_FROM_BOTTOM = 32;
 
-void Draw(const std::array<Sound, 4> &sounds, const Settings &settings, const std::string &musicLine, ui::ListState &list)
+void Draw(const std::array<SoundEffect, 4> &sounds, const Settings &settings, const std::string &musicLine, ui::ListState &list)
 {
     const ui::Theme &theme = ui::GetTheme();
     ui::Rect screen = ui::GetScreenArea();
@@ -214,7 +195,7 @@ void Draw(const std::array<Sound, 4> &sounds, const Settings &settings, const st
     const Button buttons[] = {Button::A, Button::B, Button::X, Button::Y};
     std::vector<ui::Hint> soundHints;
     for (size_t index = 0; index < sounds.size(); index++)
-        soundHints.push_back({ui::GamepadGlyph(buttons[index]), ui::UpperCase(std::string(sounds[index].name) + (sounds[index].ready ? "" : " (failed)"))});
+        soundHints.push_back({ui::GamepadGlyph(buttons[index]), ui::UpperCase(std::string(sounds[index].name))});
     ui::DrawHints(MARGIN, 52, soundHints);
 
     // The rows, the picked one under the selection bar: the named choices between arrows, the levels on sliders.
@@ -281,9 +262,8 @@ void Draw(const std::array<Sound, 4> &sounds, const Settings &settings, const st
 }
 
 // Shows what failed and its reason in a notice (closed with A), and ends the title.
-int Fail(const char *what)
+int Fail(const char *what, const std::string &reason = SDL_GetError())
 {
-    std::string reason = SDL_GetError();
     SDL_Log("audio_effects: %s%s%s", what, reason.empty() ? "" : ": ", reason.c_str());
     ui::Dialog notice;
     notice.kind = ui::DialogKind::NOTICE;
@@ -308,10 +288,14 @@ int main()
     if (mixer == nullptr)
         return Fail("Audio device");
     // SDL's audio holds the APU; the title's own voices share it.
-    if (apu::Acquire() != apu::Result::SUCCESS)
-        return Fail("APU");
+    apu::Result result = apu::Acquire();
+    if (result != apu::Result::SUCCESS)
+        return Fail("APU", apu::DescribeResult(result));
+    apu::VoicePool *pool = apu::CreateVoicePool(POOL_VOICES, apu::WhenPoolFull::STOP_OLDEST, &result);
+    if (pool == nullptr)
+        return Fail("Voices", apu::DescribeResult(result));
 
-    static std::array<Sound, 4> sounds;
+    static std::array<SoundEffect, 4> sounds;
     MakeSounds(sounds);
     Settings settings;
     ApplyReverb(settings);
@@ -342,9 +326,9 @@ int main()
             // sounds.
             ui::Direction direction = ui::GetDirection(button);
             auto sound = static_cast<size_t>(button);
-            if (sound < sounds.size() && sounds[sound].ready) {
+            if (sound < sounds.size()) {
                 if (!event.repeat)
-                    Play(sounds[sound], settings.send);
+                    Check(settings, sounds[sound].name, apu::PlaySound(pool, sounds[sound].sound, {.reverbSend = settings.send}));
             } else if (direction == ui::Direction::UP || direction == ui::Direction::DOWN) {
                 int rows = static_cast<int>(Row::COUNT);
                 int row = static_cast<int>(settings.row) + (direction == ui::Direction::DOWN ? 1 : rows - 1);
@@ -361,12 +345,7 @@ int main()
         }
         Draw(sounds, settings, musicLine, list);
     }
-    for (Sound &sound : sounds) {
-        if (!sound.ready)
-            continue;
-        for (apu::Voice &voice : sound.voices)
-            apu::DestroyVoice(voice);
-    }
+    apu::DestroyVoicePool(pool);
     if (settings.master.identifier != 0)
         static_cast<void>(apu::RemoveEffect(settings.master));
     static_cast<void>(apu::DisableReverb());

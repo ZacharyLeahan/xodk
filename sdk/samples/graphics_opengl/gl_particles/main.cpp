@@ -3,7 +3,8 @@
 
 // GL Particles: point sprites (ARB_point_sprite) for particles. A fountain throws sparks that fall, bounce on the floor
 // and cool from white to red, over a column of smoke that rises, drifts and fades. Every particle is one vertex: a
-// GL_POINTS draw from client arrays of positions and colours, each point drawn as a square the size glPointSize gives,
+// GL_POINTS draw of 16-byte vertices (a position and a 4-byte colour), written once a frame, in order, straight into a
+// stream buffer object (glMapBufferRange), each point drawn as a square the size glPointSize gives,
 // shrinking with distance (glPointParameterfv's GL_POINT_DISTANCE_ATTENUATION, between GL_POINT_SIZE_MIN and _MAX).
 // GL_COORD_REPLACE on texture unit 0 runs the texture's coordinates across each square, so a soft round dot made at
 // start-up shapes it; the NV2A replaces the coordinates of units 0 and 3 only. Sparks add their light (GL_ONE), smoke
@@ -15,7 +16,9 @@
 #include <GL/glext.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <numbers>
@@ -103,17 +106,15 @@ struct Particle {
     float lifeSeconds;
 };
 
-// One kind of particle: its live particles, how many are born a second, and the arrays its draw sends.
+// One kind of particle: its live particles and how many are born a second.
 struct Swarm {
     std::vector<Particle> particles;
     float birthsPerSecond;
     float birthsOwed;
-    std::vector<GLfloat> positions;  // three floats a particle
-    std::vector<GLfloat> colours;    // four floats a particle
 };
 
-Swarm sparks{{}, 900.0f, 0.0f, {}, {}};
-Swarm smoke{{}, 40.0f, 0.0f, {}, {}};
+Swarm sparks{{}, 900.0f, 0.0f};
+Swarm smoke{{}, 40.0f, 0.0f};
 
 Particle MakeSpark()
 {
@@ -168,50 +169,87 @@ void MoveSmoke(float seconds, float time)
     }
 }
 
-// The arrays of a swarm, its colour at each age from colourAt (red, green, blue, alpha).
-void FillArrays(Swarm &swarm, void (*colourAt)(float age, GLfloat *rgba))
+// --- Drawing them
+
+// A particle as the GPU reads it.
+struct Vertex {
+    Vector3 position;
+    std::array<GLubyte, 4> colour;  // red, green, blue, alpha
+};
+static_assert(sizeof(Vertex) == 16);
+
+// The stream buffer: each frame's vertices go after the last frame's, and it starts again at 0 when they do not fit.
+constexpr GLintptr STREAM_BYTES = 1024 * 1024;
+GLuint stream = 0;
+GLintptr streamOffset = 0;
+
+void MakeStream()
 {
-    swarm.positions.resize(swarm.particles.size() * 3);
-    swarm.colours.resize(swarm.particles.size() * 4);
-    for (size_t index = 0; index < swarm.particles.size(); index++) {
-        const Particle &particle = swarm.particles[index];
-        std::memcpy(&swarm.positions[index * 3], &particle.position, 3 * sizeof(GLfloat));
-        colourAt(particle.age, &swarm.colours[index * 4]);
-    }
+    glGenBuffers(1, &stream);
+    glBindBuffer(GL_ARRAY_BUFFER, stream);
+    glBufferData(GL_ARRAY_BUFFER, STREAM_BYTES, nullptr, GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+GLubyte ToByte(float value)
+{
+    return static_cast<GLubyte>(255.0f * std::clamp(value, 0.0f, 1.0f) + 0.5f);
 }
 
 // White-hot at birth, through yellow and orange to a dim red, fading out at the end.
-void SparkColour(float age, GLfloat *rgba)
+std::array<GLubyte, 4> SparkColour(float age)
 {
-    rgba[0] = 1.0f;
-    rgba[1] = std::clamp(1.0f - 1.2f * age, 0.15f, 1.0f);
-    rgba[2] = std::clamp(1.0f - 3.0f * age, 0.05f, 1.0f);
-    rgba[3] = std::clamp(4.0f * (1.0f - age), 0.0f, 1.0f);
+    return {255, ToByte(std::max(1.0f - 1.2f * age, 0.15f)), ToByte(std::max(1.0f - 3.0f * age, 0.05f)), ToByte(4.0f * (1.0f - age))};
 }
 
 // Grey, fading in quickly and out slowly.
-void SmokeColour(float age, GLfloat *rgba)
+std::array<GLubyte, 4> SmokeColour(float age)
 {
     float grey = 0.55f - 0.2f * age;
-    rgba[0] = grey;
-    rgba[1] = grey;
-    rgba[2] = grey + 0.03f;
-    rgba[3] = 0.35f * std::min(1.0f, 6.0f * age) * (1.0f - age);
+    return {ToByte(grey), ToByte(grey), ToByte(grey + 0.03f), ToByte(0.35f * std::min(1.0f, 6.0f * age) * (1.0f - age))};
 }
 
-// One GL_POINTS draw of a swarm at size pixels (at full-size distance).
-void DrawSwarm(const Swarm &swarm, float size)
+// Writes a swarm's vertices into the stream buffer, its colour at each age from colourAt, and draws them as GL_POINTS at size pixels
+// (at full-size distance). Mapped memory is write-combined: each vertex is made here and written whole, in order, and
+// never read back.
+void DrawSwarm(const Swarm &swarm, std::array<GLubyte, 4> (*colourAt)(float age), float size)
 {
-    if (swarm.particles.empty())
+    // What fits in the buffer; the sample's particles take a thirtieth of it.
+    size_t count = std::min(swarm.particles.size(), static_cast<size_t>(STREAM_BYTES) / sizeof(Vertex));
+    if (count == 0)
         return;
+    auto bytes = static_cast<GLsizeiptr>(count * sizeof(Vertex));
+    glBindBuffer(GL_ARRAY_BUFFER, stream);
+    // No wait for the GPU: it does not read past the last frame's vertices. Starting again at 0 gives the buffer other memory,
+    // so the draws still queued keep theirs.
+    GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT;
+    if (streamOffset + bytes > STREAM_BYTES) {
+        streamOffset = 0;
+        access = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT;
+    }
+    auto *vertices = static_cast<Vertex *>(glMapBufferRange(GL_ARRAY_BUFFER, streamOffset, bytes, access));
+    if (vertices == nullptr) {
+        // The GL error goes to the debug output with the frame statistics.
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        return;
+    }
+    for (size_t index = 0; index < count; index++) {
+        const Particle &particle = swarm.particles[index];
+        vertices[index] = Vertex{particle.position, colourAt(particle.age)};
+    }
+    glUnmapBuffer(GL_ARRAY_BUFFER);
+
     glPointSize(size);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
-    glVertexPointer(3, GL_FLOAT, 0, swarm.positions.data());
-    glColorPointer(4, GL_FLOAT, 0, swarm.colours.data());
-    glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(swarm.particles.size()));
+    glVertexPointer(3, GL_FLOAT, sizeof(Vertex), reinterpret_cast<const void *>(streamOffset + offsetof(Vertex, position)));
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vertex), reinterpret_cast<const void *>(streamOffset + offsetof(Vertex, colour)));
+    glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(count));
     glDisableClientState(GL_COLOR_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    // The next vertices start on a multiple of 128 bytes.
+    streamOffset += (bytes + 127) & ~GLintptr{127};
 }
 
 // Smoke over what is behind it, then sparks adding their light; both test depth against the floor but write none.
@@ -222,9 +260,9 @@ void DrawParticles()
     glEnable(GL_POINT_SPRITE);
     glEnable(GL_TEXTURE_2D);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    DrawSwarm(smoke, 60.0f);
+    DrawSwarm(smoke, SmokeColour, 60.0f);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-    DrawSwarm(sparks, 5.0f);
+    DrawSwarm(sparks, SparkColour, 5.0f);
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_POINT_SPRITE);
     glDisable(GL_BLEND);
@@ -316,6 +354,7 @@ int main()
         std::printf("gl_particles: no GL_ARB_point_sprite: the particles are plain squares\n");
     GLuint dot = MakeDotTexture();
     SetUpSprites(dot);
+    MakeStream();
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.02f, 0.02f, 0.04f, 1.0f);
     gl::TextFont *font = gl::CreateTextFont();
@@ -342,8 +381,6 @@ int main()
         AgeSwarm(smoke, seconds, MakeSmoke);
         MoveSparks(seconds);
         MoveSmoke(seconds, time);
-        FillArrays(sparks, SparkColour);
-        FillArrays(smoke, SmokeColour);
 
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         SetUpCamera(time);
@@ -359,6 +396,7 @@ int main()
     }
     gl::DestroyFrameStatistics(statistics);
     gl::DestroyTextFont(font);
+    glDeleteBuffers(1, &stream);
     glDeleteTextures(1, &dot);
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);

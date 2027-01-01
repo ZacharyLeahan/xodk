@@ -433,6 +433,8 @@ int main()
     if (engine == nullptr || smallFont == nullptr || largeFont == nullptr)
         return Fail("Font");
     Writer writer{TTF_CreateText(engine, smallFont, "", 0), TTF_CreateText(engine, largeFont, "", 0)};
+    if (writer.small == nullptr || writer.large == nullptr)
+        return Fail("Text");
     // The buttons and the pause menu are XODK UI's widgets over SDL's frame.
     if (!ui::OpenOverlay())
         SDL_Log("sdl_game: the widgets did not open");

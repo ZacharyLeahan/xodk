@@ -110,6 +110,8 @@ conversion in CONTROL0 applying to every texture of the draw, a texture stage ru
 
 **Speed and memory findings go into [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md)** (it ships in the SDK): every measured gain or cost
 on a console (what changed, the numbers, which title), so title developers and later agents start from what is known.
+Each point there is a numbered heading people link to (`### 5.15 ...`): a new one goes at the end of its section, and no number or
+heading changes.
 
 ## The canvas, XODK UI and the GPU's other clients
 XODK UI (`src/ui`) draws on the canvas (`src/graphics/canvas`); XODK Dash and many samples are built on both, so a change

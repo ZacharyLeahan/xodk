@@ -178,9 +178,8 @@ reflections, multisampling) wait on it more than on anything else.
     smooth motion, a varying rate for a fast action title that is near 60 most of the time.
 - **Swap interval 0** queues the frame for the next blank without waiting or tearing; with every back buffer queued the swap
   still waits.
-- **The swap's wait for the vertical blank keeps the CPU busy:** it polls the clock rather than sleeping, so a
-  lower-priority thread gets no time from it (7 of 80 stack samples in one title sat there). Give background threads
-  the main thread's priority, or sleep the main thread before the swap (section 8).
+- **OpenGL's swap sleeps until the vertical blank**, so lower-priority threads run while the main thread waits in it. A
+  frame that fills its time never waits there, and such a thread then gets nothing (section 8).
 - **One colour buffer** draws into the buffer on screen: it tears.
 - **First uses cost:** the first frame touching a new texture, program or buffer pays its upload and conversion. Touch each
   once behind the loading screen (one title's first big scene took 55 ms until it did).
@@ -589,8 +588,8 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   XBE size and start-up time ([`docs/porting.md`](docs/porting.md), "Title size"). A title calling `SDL_Init` links all SDL subsystems (about
   950 KB); at run time start only those it uses.
 - **Worker threads need the main thread to sleep:** a lower-priority loader thread got no processor time at all while the
-  main thread drew frame after frame. Sleep until shortly before the vertical blank (a few ms) while background work is
-  queued, or give the worker the same priority.
+  main thread drew frame after frame without waiting. Where the loading screen leaves no time before its swap, sleep a
+  few ms a frame while background work is queued, or give the worker the same priority.
 - **XODK UI's cost** (over a 720p OpenGL frame on a 1.6, `ui::OpenOverlay`; `canvas::GetFrameStatistics` counts the
   draws). The widgets cost CPU first: shapes and text are built on the CPU every frame. The canvas joins consecutive
   draws in one state into one draw, a string's glyphs into one pass, and the shapes come from tables, which halved the

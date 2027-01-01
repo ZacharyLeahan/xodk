@@ -32,7 +32,6 @@ constexpr float BUTTON_HEIGHT = 44;
 constexpr float BUTTON_STEP = 56;
 constexpr float BUTTONS_Y = 170;
 
-
 // What the menu shows: the selected button, whether the quit question is up, the toast.
 struct Menu {
     int selected = 0;

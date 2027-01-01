@@ -152,6 +152,13 @@ GLuint Upload(const EntryHeader &entry, const std::vector<uint8_t> &texels)
     return texture;
 }
 
+void DeleteLoaded(const std::vector<GLuint> &names)
+{
+    RunOnGraphicsThread([&names] {
+        glDeleteTextures(static_cast<GLsizei>(names.size()), names.data());
+    });
+}
+
 bool LoadFrom(SDL_IOStream *file, Textures &textures)
 {
     Header header{};
@@ -167,15 +174,22 @@ bool LoadFrom(SDL_IOStream *file, Textures &textures)
     uint64_t bytes = 0;
     if (!Read(file, &bytes, sizeof(bytes)) || SDL_SeekIO(file, sizeof(header), SDL_IO_SEEK_SET) < 0)
         return false;
+    if (header.entries > MEMBERS)
+        return false;
+    // 0 until loaded, which glDeleteTextures ignores: a cut-off file leaves no textures made.
     std::vector<GLuint> names(header.entries);
     std::vector<uint8_t> texels;
     for (uint32_t index = 0; index < header.entries; index++) {
         EntryHeader entry{};
-        if (!Read(file, &entry, sizeof(entry)) || entry.size > 16u * 1024u * 1024u)
+        if (!Read(file, &entry, sizeof(entry)) || entry.size > 16u * 1024u * 1024u) {
+            DeleteLoaded(names);
             return false;
+        }
         texels.resize(static_cast<size_t>(entry.size));
-        if (!Read(file, texels.data(), texels.size()))
+        if (!Read(file, texels.data(), texels.size())) {
+            DeleteLoaded(names);
             return false;
+        }
         names[index] = Upload(entry, texels);
     }
     std::array<GLuint *, MEMBERS> members = TextureMembers(textures);

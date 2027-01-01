@@ -14,7 +14,7 @@
 // made on a loading thread (loading.hpp) and the rest between its frames, then fades into the alley.
 //
 // The pad: the left stick flies (the right trigger speeds moving and turning up, to 4 times when fully pressed), the right stick looks
-// (pushed up it looks down, unless the options say otherwise); A cycles the render modes (a toast names each), B pauses
+// (pushed up it looks down, unless the options say otherwise); A and X step through the render modes (a toast names each), B pauses
 // the animation, D-pad right calls a lightning strike, START opens the options (saved with xodk::console::saves; drawn
 // with XODK UI's widgets over the OpenGL frame, ui::OpenOverlay), BACK ends the title. The options' video mode switches
 // between 480p, 720p and 1080i (those the console offers) by making the window, the GL context and everything in it

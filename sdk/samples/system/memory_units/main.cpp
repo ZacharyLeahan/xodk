@@ -7,7 +7,7 @@
 // run only when a button asks for them.
 //
 // Controls: D-pad up and down choose, A opens a unit, a folder or a file, B goes back up, X writes a save on the open
-// unit, Y pressed twice formats a unit that is not formatted.
+// unit, Y pressed twice formats a unit that is not formatted (any other button in between cancels).
 
 #include <algorithm>
 #include <cstdint>
@@ -182,6 +182,10 @@ void GoUp(State &state)
 
 void OnButton(State &state, gamepad::Button button)
 {
+    if (state.formatUnit != 0 && button != gamepad::Button::Y) {
+        state.formatUnit = 0;
+        Say(state, {});
+    }
     size_t rows = state.openUnit == 0 ? state.units.size() : state.entries.size();
     if (button == gamepad::Button::DPAD_UP && state.chosen > 0) {
         state.chosen--;

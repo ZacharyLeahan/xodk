@@ -7,7 +7,8 @@
 
 // HTTP Server: starts the network (DHCP, or the console's own settings), shows the address, and serves a page on port 80
 // with the console's time, to any number of clients from one thread: it waits on the listener and every client's
-// socket at once and serves whichever is ready, so a slow client holds up nobody. GET /quit reboots the console.
+// socket at once and serves whichever is ready, so a client slow to send holds up nobody. A client that takes nothing for
+// two seconds, or whose request is too long, is dropped. GET /quit reboots the console.
 
 #include <array>
 #include <chrono>
@@ -22,6 +23,10 @@ using namespace xodk;
 using debug::screen::Print;
 
 namespace {
+
+// The longest request kept, and how long a client may take to accept its answer.
+constexpr size_t MAXIMUM_REQUEST_BYTES = 8192;
+constexpr std::chrono::milliseconds SEND_TIMEOUT{2000};
 
 constexpr std::string_view QUIT_PAGE = "<html><head><title>Restarting...</title></head><body>Restarting...</body></html>";
 
@@ -54,13 +59,16 @@ bool ServeClient(Client &client)
     if (network::Receive(client.connection, buffer, &received, std::chrono::milliseconds::zero()) != network::Result::SUCCESS)
         return false;
     client.request.append(reinterpret_cast<const char *>(buffer.data()), received);
+    if (client.request.size() > MAXIMUM_REQUEST_BYTES)
+        return false;
     if (!client.request.ends_with("\r\n\r\n"))
         return true;
     std::string_view firstLine(client.request.data(), client.request.find("\r\n"));
     Print("%s: %.*s\n", network::FormatAddress(client.peer.address).c_str(), static_cast<int>(firstLine.size()), firstLine.data());
     bool quit = client.request.starts_with("GET /quit");
     client.request.clear();
-    bool sent = network::Send(client.connection, Response(quit ? std::string(QUIT_PAGE) : IndexPage())) == network::Result::SUCCESS;
+    std::string response = Response(quit ? std::string(QUIT_PAGE) : IndexPage());
+    bool sent = network::Send(client.connection, response, nullptr, SEND_TIMEOUT) == network::Result::SUCCESS;
     if (quit) {
         network::Close(client.connection);
         title::Reboot();

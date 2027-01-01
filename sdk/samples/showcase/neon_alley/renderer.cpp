@@ -1353,8 +1353,7 @@ int RenderFrame(const Scene &scene, const Textures &textures, const Programs &pr
     bool atmosphere = HasFeature(frame.mode, BreakdownMode::ATMOSPHERE);
     bool weather = HasFeature(frame.mode, BreakdownMode::WEATHER);
 
-    // Passes 1 and 2 into their framebuffer objects: the sky's shadow map once, the lamp's every frame (with the lamp
-    // where this frame has it, so shadows move smoothly), the reflection every third frame.
+    // Passes 1 and 2 into their framebuffer objects: the sky's shadow map once, the lamp's as its bulb moves, the reflection every third frame.
     if (frame.mode != BreakdownMode::WIREFRAME) {
         if (!passes.sky.drawn)
             RenderShadowMap(passes.sky, MakeSkyView(), false, scene, textures, programs, frame);

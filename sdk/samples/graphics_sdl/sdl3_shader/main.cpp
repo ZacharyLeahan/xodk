@@ -227,7 +227,8 @@ int main()
     bool assembled = program.Assemble(VERTEX_PROGRAM) == shader::AssembleResult::SUCCESS && pixels.Assemble(PIXEL_SHADER) == shader::AssembleResult::SUCCESS;
     if (!assembled)
         std::printf("sdl3_shader: %s %s\n", program.GetDiagnostic().message, pixels.GetDiagnostic().message);
-    Report(assembled && program.Load(), "the shaders assemble and load");
+    assembled = assembled && program.Load();
+    Report(assembled, "the shaders assemble and load");
 
     std::vector<FlagVertex> flag = MakeFlag();
     auto *vertices = static_cast<FlagVertex *>(gpu::AllocateMemory(flag.size() * sizeof(FlagVertex)));

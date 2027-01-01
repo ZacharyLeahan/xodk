@@ -75,7 +75,6 @@ struct CompressedTexture {
     size_t uncompressedBytes = 0;  // the same texture as A8R8G8B8, every level
 };
 
-
 // The compressed image as a new texture of target (GL_TEXTURE_2D or GL_TEXTURE_CUBE_MAP), filtered trilinearly.
 CompressedTexture MakeTexture(const image::CompressedImage &compressed, GLenum target, GLenum wrap, std::string label)
 {

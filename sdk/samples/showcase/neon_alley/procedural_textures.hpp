@@ -5,7 +5,7 @@
 // cobblestones and their puddle mask, the bricks, the metal and concrete of the props, their normal maps, the raindrop
 // ripples, the normalization cube map, the neon signs (SDL_ttf's glyphs and stroked tube paths, with a glow), the
 // banners' weathered prints, the lamp's halo and a steam puff.
-// Every texture is RGBA8 with power-of-two sides.
+// Each has power-of-two sides and is RGBA8, DXT5, alpha only or signed offsets.
 
 #pragma once
 

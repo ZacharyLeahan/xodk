@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// gpu_overdraw: twelve full-screen alpha-blended haze layers over a row of towers, so every pixel is written
-// thirteen times per frame. GPU frame capture (--frame) shows the twelve layers as the most expensive draws,
-// each writing the whole render target, at an overdraw of about 12x; frame replay (--pictures) shows each
+// gpu_overdraw: 38 full-screen alpha-blended haze layers over a row of towers, so every pixel is written
+// 39 times per frame. GPU frame capture (--frame) shows the 38 layers as the most expensive draws,
+// each writing the whole render target, at an overdraw of about 38x; frame replay (--pictures) shows each
 // layer changing the image only slightly.
-// Fix: "Merge layers", one layer with the combined opacity of the twelve.
+// Fix: "Merge layers", one layer with the combined opacity of the 38.
 // See README.md for the walkthrough.
 // Controls: D-pad up/down selects a fix, A or left/right toggles it, BACK exits.
 
@@ -143,7 +143,7 @@ void DrawHazeLayer(int layer, float time, float alpha)
     glEnd();
 }
 
-// Draws the haze: twelve layers, or with "Merge layers" one layer of the same combined opacity.
+// Draws the haze: HAZE_LAYERS layers, or with "Merge layers" one layer of the same combined opacity.
 void DrawHaze(GLuint noise, float time)
 {
     glMatrixMode(GL_PROJECTION);

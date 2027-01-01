@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The alley's geometry, camera and lamp (scene.hpp). The street (48 x 160 quads) and the walls are each one
+// The alley's geometry, camera and lamp (scene.hpp). The street (24 x 80 quads) and the walls are each one
 // triangle strip in a static vertex buffer, rows joined by degenerate triangles, so each draws with one glDrawArrays;
 // the props are boxes and prisms compiled into display lists with the same attributes, so the same programs draw them.
 

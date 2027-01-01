@@ -110,12 +110,13 @@ constexpr float AMBIENT_LIGHT = 0.4f;
 
 constexpr uint32_t BACKGROUND = 0xFF303848;  // a dark slate blue
 
-// A copy of data in memory the GPU reads.
+// A copy of data in memory the GPU reads; null when there is none.
 template <typename Data>
 void *CopyForGpu(const Data &data)
 {
     void *copy = gpu::AllocateMemory(sizeof(data));
-    memcpy(copy, &data, sizeof(data));
+    if (copy != nullptr)
+        memcpy(copy, &data, sizeof(data));
     return copy;
 }
 
@@ -130,8 +131,10 @@ bool LoadShaders(shader::VertexProgram &program, shader::PixelSetup &pixels)
         std::printf("gpu_mesh: pixel shader: %s\n", pixels.GetDiagnostic().message);
         return false;
     }
-    if (!program.Load())
+    if (!program.Load()) {
+        std::printf("gpu_mesh: the vertex program did not load\n");
         return false;
+    }
     program.Bind();
     pixels.Bind();
     return true;
@@ -242,6 +245,10 @@ int main()
     std::printf("gpu_mesh: shaders assembled (%u vertex program slots)\n", program.GetSlotCount());
     const void *texture = CopyForGpu(texture_rgba);
     const auto *gpuVertices = static_cast<const Vertex *>(CopyForGpu(vertices));
+    if (texture == nullptr || gpuVertices == nullptr) {
+        std::printf("gpu_mesh: no memory for the model\n");
+        return 1;
+    }
     // Two 16-bit indices to a word.
     constexpr uint32_t INDEX_COUNT = sizeof(indices) / sizeof(indices[0]) * 2;
 

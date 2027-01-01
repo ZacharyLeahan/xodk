@@ -235,7 +235,6 @@ void OpenFirstDrive(Browser &browser)
 
 // --- Input
 
-void Draw(Browser &browser);
 void DrawDrivesPanel(const Browser &browser);
 void DrawTreePanel(Browser &browser);
 

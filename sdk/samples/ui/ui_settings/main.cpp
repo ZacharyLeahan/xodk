@@ -198,8 +198,8 @@ void DrawButtons(const Screen &screen, const ui::Panel &panel)
     ui::DrawBoxButton(buttons[1], "RESET", screen.onButtons && screen.button == 1);
 }
 
-// The legend: the keyboard's while typing, else what the selected row takes.
-// The hints in a list kept between frames: it allocates nothing once grown.
+// The legend: the keyboard's while typing, else what the selected row takes. The list is kept between frames: it allocates nothing
+// once grown.
 const std::vector<ui::Hint> &FindHints(const Screen &screen)
 {
     static std::vector<ui::Hint> hints;

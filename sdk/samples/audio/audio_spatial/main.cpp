@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <xodk.hpp>
 #include <random>
+#include <vector>
 
 using namespace xodk;
 namespace apu = xodk::audio::apu;
@@ -24,6 +25,9 @@ namespace {
 constexpr uint32_t SAMPLE_RATE = 48000;
 constexpr uint32_t NOISE_SAMPLES = 24000;
 constexpr int16_t STICK_DEAD_ZONE = 6000;
+// The elevations the HRTF filters were measured for.
+constexpr float LOWEST_ELEVATION = -40.0f;
+constexpr float HIGHEST_ELEVATION = 90.0f;
 
 // Where the sound is, and the HRTF entry the next change goes to.
 struct Position {
@@ -39,7 +43,7 @@ void Place(apu::Voice &voice, Position &position)
         position.azimuth -= 360.0f;
     if (position.azimuth < -180.0f)
         position.azimuth += 360.0f;
-    position.elevation = std::clamp(position.elevation, -90.0f, 90.0f);
+    position.elevation = std::clamp(position.elevation, LOWEST_ELEVATION, HIGHEST_ELEVATION);
     if (apu::SetHrtfFilterFromAngles(position.nextEntry, position.azimuth, position.elevation) == apu::Result::SUCCESS)
         static_cast<void>(apu::SetHrtfTarget(voice, static_cast<uint16_t>(position.nextEntry)));
     position.nextEntry ^= 1;
@@ -129,22 +133,17 @@ int main()
         return 1;
     }
 
-    // A looping buffer of white noise, mono 16-bit, in contiguous memory the APU reads.
-    auto *noise = static_cast<int16_t *>(runtime::memory::AllocateContiguous(NOISE_SAMPLES * sizeof(int16_t)));
-    if (noise == nullptr) {
-        Print("Out of memory for the noise\n");
-        apu::Shutdown();
-        return 1;
-    }
+    // A looping buffer of white noise, mono 16-bit. A static voice plays it from any memory.
+    std::vector<int16_t> noise(NOISE_SAMPLES);
     std::minstd_rand generator;
     std::uniform_int_distribution<int> sample(-32768, 32767);
-    std::generate_n(noise, NOISE_SAMPLES, [&] {
+    std::generate(noise.begin(), noise.end(), [&] {
         return static_cast<int16_t>(sample(generator));
     });
     apu::Voice voice;
-    apu::Buffer buffer{noise, NOISE_SAMPLES * sizeof(int16_t)};
+    apu::Buffer buffer{noise.data(), NOISE_SAMPLES * sizeof(int16_t)};
     bool ready = apu::CreateVoice(voice, {SAMPLE_RATE, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_3D}) == apu::Result::SUCCESS
-                 && apu::SetMasterGain(voice, 1.5f) == apu::Result::SUCCESS && apu::SetLooping(voice, true) == apu::Result::SUCCESS
+                 && apu::SetMasterGain(voice, 1.0f) == apu::Result::SUCCESS && apu::SetLooping(voice, true) == apu::Result::SUCCESS
                  && apu::SubmitBuffer(voice, buffer) == apu::Result::SUCCESS;
     if (!ready) {
         Print("The 3D voice could not be set up\n");
@@ -181,7 +180,6 @@ int main()
     }
 
     apu::DestroyVoice(voice);
-    runtime::memory::FreeContiguous(noise);
     apu::Shutdown();
     if (gamepad != nullptr)
         SDL_CloseGamepad(gamepad);

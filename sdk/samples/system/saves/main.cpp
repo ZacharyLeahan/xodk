@@ -3,9 +3,9 @@
 
 // Saves: a player profile kept in saves the dashboard knows (xodk::console::saves). Each save is a folder in
 // E:\UDATA\<title ID>\ with a SaveMeta.xbx that names it, so the dashboard's memory screen lists it under the title's
-// name and can delete it. The profile (a player name, a level and a score) is written into the save's folder as a
-// small text file with C stdio, and read back the same way. The screen is XODK UI's widgets (ui::Open), read with
-// gamepad button events: no SDL.
+// name and can delete it. The profile (a player name, a level and a score) is a small text file in the save's folder:
+// runtime::files::safe_save replaces it whole, so a power cut leaves the old profile or the new one, and C stdio reads
+// it. The screen is XODK UI's widgets (ui::Open), read with gamepad button events: no SDL.
 //
 // D-pad up and down choose a save, left and right change the score, WHITE and BLACK the level, START the player name.
 // X makes a new save of the profile, Y writes it over the chosen save, A loads the chosen save, B deletes it (after
@@ -22,6 +22,7 @@ using namespace xodk::console;
 namespace {
 
 namespace gamepad = xodk::input::gamepad;
+namespace safe_save = xodk::runtime::files::safe_save;
 namespace ui = xodk::ui;
 using gamepad::Button;
 
@@ -51,11 +52,8 @@ struct Profile {
 // Writes the profile into the save's folder, one "key=value" line each.
 bool WriteProfile(const std::string &folder, const Profile &profile)
 {
-    std::FILE *file = std::fopen((folder + PROFILE_FILE).c_str(), "w");
-    if (file == nullptr)
-        return false;
-    bool written = std::fprintf(file, "player=%s\nlevel=%d\nscore=%d\n", profile.player.c_str(), profile.level, profile.score) > 0;
-    return std::fclose(file) == 0 && written;
+    std::string contents = "player=" + profile.player + "\nlevel=" + std::to_string(profile.level) + "\nscore=" + std::to_string(profile.score) + "\n";
+    return safe_save::ReplaceFileContents((folder + PROFILE_FILE).c_str(), contents) == safe_save::Result::SUCCESS;
 }
 
 bool ReadProfile(const std::string &folder, Profile *profile)
@@ -91,7 +89,6 @@ std::string NewSaveName(const std::vector<saves::Save> &list)
             return name;
     }
 }
-
 
 // --- The screen
 

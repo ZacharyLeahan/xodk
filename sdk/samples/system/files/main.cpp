@@ -87,7 +87,11 @@ void WriteAndReadBack()
             std::fclose(note);
         return;
     }
-    std::fclose(note);
+    // What stdio still held is written here, so a full disk shows up in the result.
+    if (std::fclose(note) != 0) {
+        Print("Could not write %s\n", notePath);
+        return;
+    }
     char line[64] = {};
     note = std::fopen(notePath, "r");
     if (note != nullptr && std::fgets(line, sizeof(line), note) != nullptr)

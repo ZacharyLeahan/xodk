@@ -52,7 +52,7 @@ constexpr ExampleFile EXAMPLE_FILES[] = {
                      "pause=START\n"},
     {"server.ini", "; Where the scores are sent\n"
                    "[server]\n"
-                   "address=192.168.0.10\n"
+                   "address=192.0.2.10\n"
                    "port=8080\n"
                    "name=Living room\n"
                    "\n"

@@ -7,7 +7,7 @@
 // a mode from the list and switch to it, and switch between 32-bit colour (A8R8G8B8 with Z24S8 depth) and 16-bit
 // (R5G6B5 with Z16): each switch makes the window and the OpenGL context again. On screen: the framebuffers' memory
 // (xodk::graphics::gpu::GetFramebufferBytes), the frame time, and the time the GPU takes to draw the frame, which
-// includes twelve blended full-screen layers, the kind of work 16-bit colour speeds up (sdk/docs/opengl.md). The text,
+// includes twelve blended layers over most of the screen, the kind of work 16-bit colour speeds up (sdk/docs/opengl.md). The text,
 // the list of modes and the buttons are XODK UI's widgets drawn over the OpenGL frame (ui::OpenOverlay), closed before
 // each switch and opened again over the new mode.
 //
@@ -175,7 +175,7 @@ void DrawScene(float sceneWidth, float time)
         FillCircle(x, 352.0f + 8.0f * std::sin(time + static_cast<float>(index)), 44.0f);
     }
 
-    // The blending load: full-screen layers, each adding a little light.
+    // The blending load: layers over the upper five eighths of the screen, each adding a little light.
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
     for (int layer = 0; layer < BLENDED_LAYERS; layer++) {
@@ -270,6 +270,7 @@ int main()
     if (modes.empty())
         return Fail("No video modes");
     int chosen = 0;
+    int current = 0;  // the mode on screen
     Graphics graphics;
     if (!Open(graphics, modes[0], false))
         return Fail("Window or context");
@@ -299,6 +300,8 @@ int main()
             else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
                 chosen = (chosen + 1) % static_cast<int>(modes.size());
             reopen = reopen || event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST;
+            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)
+                current = chosen;
             if (event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST)
                 sixteenBit = !sixteenBit;
             if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
@@ -307,8 +310,9 @@ int main()
         if (reopen) {
             // A mode the console cannot make (no memory for its buffers) falls back to the first one.
             error.clear();
-            if (!Open(graphics, modes[static_cast<size_t>(chosen)], sixteenBit)) {
+            if (!Open(graphics, modes[static_cast<size_t>(current)], sixteenBit)) {
                 error = "Could not switch: " + std::string(SDL_GetError());
+                current = 0;
                 if (!Open(graphics, modes[0], false))
                     return Fail("Window or context");
             }

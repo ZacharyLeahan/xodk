@@ -3,7 +3,8 @@
 
 // GL Shadow: shadow mapping with OpenGL 1.5's framebuffer objects and depth textures (EXT_framebuffer_object,
 // ARB_depth_texture, ARB_shadow). A torus and four pillars stand on a floor; a spot-like light circles above them and
-// they cast shadows on the floor and on each other. Each frame takes three passes:
+// they cast shadows on the floor and on each other. The shapes never change, so they are display lists, whose vertices
+// stay in GPU memory. Each frame takes three passes:
 //   1. The shadow map: the scene's depth seen from the light, drawn into a 512 x 512 depth texture through a framebuffer
 //      object with no colour buffer (glDrawBuffer(GL_NONE)). glPolygonOffset pushes the depths back a little, so a
 //      surface does not shadow itself where its depth and the map's are the same ("shadow acne").
@@ -52,6 +53,11 @@ constexpr float TORUS_HEIGHT = 0.6f;
 std::vector<GLfloat> torusPositions;
 std::vector<GLfloat> torusNormals;
 
+// The shapes' display lists; their materials are set before each call.
+GLuint floorShape = 0;
+GLuint pillarShapes = 0;
+GLuint torusShape = 0;
+
 void AddTorusVertex(float u, float v)
 {
     Vector3 centre{RING_RADIUS * std::cos(u), 0.0f, RING_RADIUS * std::sin(u)};
@@ -87,7 +93,7 @@ void SetMaterial(float red, float green, float blue)
 }
 
 // A box from (x0, 0, z0) to (x1, height, z1) above the floor, its faces counter-clockwise from outside.
-void DrawBox(float x0, float z0, float x1, float z1, float height)
+void AddBox(float x0, float z0, float x1, float z1, float height)
 {
     float y0 = FLOOR_HEIGHT;
     float y1 = FLOOR_HEIGHT + height;
@@ -121,12 +127,11 @@ void DrawBox(float x0, float z0, float x1, float z1, float height)
 }
 
 // The floor as a grid of quads facing up (lighting is computed at the vertices).
-void DrawFloor()
+void AddFloor()
 {
     constexpr int CELLS = 20;
     constexpr float SIZE = 14.0f;
     constexpr float CELL = SIZE / CELLS;
-    SetMaterial(0.75f, 0.72f, 0.65f);
     glNormal3f(0.0f, 1.0f, 0.0f);
     glBegin(GL_QUADS);
     for (int row = 0; row < CELLS; row++) {
@@ -142,27 +147,48 @@ void DrawFloor()
     glEnd();
 }
 
-// The scene in model coordinates, on top of the model-view matrix of the pass.
-void DrawScene(float time)
+// Compiles the display lists. Every pass of every frame draws them, without the CPU touching a vertex again.
+void CompileShapes()
 {
-    DrawFloor();
-    SetMaterial(0.9f, 0.35f, 0.2f);
+    floorShape = glGenLists(1);
+    glNewList(floorShape, GL_COMPILE);
+    AddFloor();
+    glEndList();
+
+    pillarShapes = glGenLists(1);
+    glNewList(pillarShapes, GL_COMPILE);
     for (int pillar = 0; pillar < 4; pillar++) {
         float x = pillar % 2 == 0 ? -3.0f : 3.0f;
         float z = pillar < 2 ? -3.0f : 3.0f;
-        DrawBox(x - 0.3f, z - 0.3f, x + 0.3f, z + 0.3f, 2.2f);
+        AddBox(x - 0.3f, z - 0.3f, x + 0.3f, z + 0.3f, 2.2f);
     }
-    SetMaterial(0.25f, 0.5f, 0.95f);
-    glPushMatrix();
-    glTranslatef(0.0f, TORUS_HEIGHT, 0.0f);
-    glRotatef(time * 30.0f, 0.2f, 1.0f, 0.1f);
+    glEndList();
+
+    BuildTorus();
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_NORMAL_ARRAY);
     glVertexPointer(3, GL_FLOAT, 0, torusPositions.data());
     glNormalPointer(GL_FLOAT, 0, torusNormals.data());
+    torusShape = glGenLists(1);
+    glNewList(torusShape, GL_COMPILE);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(torusPositions.size() / 3));
+    glEndList();
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
+}
+
+// The scene in model coordinates, on top of the model-view matrix of the pass.
+void DrawScene(float time)
+{
+    SetMaterial(0.75f, 0.72f, 0.65f);
+    glCallList(floorShape);
+    SetMaterial(0.9f, 0.35f, 0.2f);
+    glCallList(pillarShapes);
+    SetMaterial(0.25f, 0.5f, 0.95f);
+    glPushMatrix();
+    glTranslatef(0.0f, TORUS_HEIGHT, 0.0f);
+    glRotatef(time * 30.0f, 0.2f, 1.0f, 0.1f);
+    glCallList(torusShape);
     glPopMatrix();
 }
 
@@ -377,7 +403,7 @@ int main()
         return 1;
     }
     SDL_GL_SetSwapInterval(1);
-    BuildTorus();
+    CompileShapes();
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glEnable(GL_LIGHTING);
@@ -417,6 +443,9 @@ int main()
             framesThisSecond = 0;
         }
     }
+    glDeleteLists(floorShape, 1);
+    glDeleteLists(pillarShapes, 1);
+    glDeleteLists(torusShape, 1);
     glDeleteFramebuffersEXT(1, &map.framebuffer);
     glDeleteTextures(1, &map.texture);
     SDL_GL_DestroyContext(context);

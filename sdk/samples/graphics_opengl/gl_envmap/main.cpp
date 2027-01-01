@@ -121,6 +121,7 @@ GLuint MakeEnvironmentCube()
 // The torus's triangles: positions and normals, three floats each.
 std::vector<GLfloat> torusPositions;
 std::vector<GLfloat> torusNormals;
+GLuint torusShape = 0;  // their display list: the shape never changes, so its vertices stay in GPU memory
 
 void BuildTorus()
 {
@@ -147,6 +148,16 @@ void BuildTorus()
             add(u1, v0);
         }
     }
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, torusPositions.data());
+    glNormalPointer(GL_FLOAT, 0, torusNormals.data());
+    torusShape = glGenLists(1);
+    glNewList(torusShape, GL_COMPILE);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(torusPositions.size() / 3));
+    glEndList();
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
 }
 
 // The sky: one quad over the whole screen, two units in front of the camera, with the same GL_REFLECTION_MAP texture
@@ -206,13 +217,7 @@ void DrawTorus(float yaw, float pitch, float spin)
     glEnable(GL_TEXTURE_GEN_S);
     glEnable(GL_TEXTURE_GEN_T);
     glEnable(GL_TEXTURE_GEN_R);
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glEnableClientState(GL_NORMAL_ARRAY);
-    glVertexPointer(3, GL_FLOAT, 0, torusPositions.data());
-    glNormalPointer(GL_FLOAT, 0, torusNormals.data());
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(torusPositions.size() / 3));
-    glDisableClientState(GL_NORMAL_ARRAY);
-    glDisableClientState(GL_VERTEX_ARRAY);
+    glCallList(torusShape);
     glDisable(GL_TEXTURE_GEN_S);
     glDisable(GL_TEXTURE_GEN_T);
     glDisable(GL_TEXTURE_GEN_R);
@@ -429,10 +434,12 @@ int main()
         DrawTorus(yaw, pitch, static_cast<float>(now) * 0.03f);
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 
-        // The post-process, then the screen.
-        BrightPass(scene, glow);
-        BlurPass(glow, blurred, 1.5f / GLOW_SIZE, 0.0f);
-        BlurPass(blurred, glow, 0.0f, 1.5f / GLOW_SIZE);
+        // The post-process, when its light is shown, then the screen.
+        if (bloom || glowOnly) {
+            BrightPass(scene, glow);
+            BlurPass(glow, blurred, 1.5f / GLOW_SIZE, 0.0f);
+            BlurPass(blurred, glow, 0.0f, 1.5f / GLOW_SIZE);
+        }
         Compose(scene, glow, bloom, glowOnly);
         glEnable(GL_DEPTH_TEST);
         SDL_GL_SwapWindow(window);

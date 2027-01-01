@@ -176,7 +176,7 @@ int main()
     image::Image waves;
     bool loaded = image::Load("D:\\media\\xodk.png", &picture) == image::LoadResult::SUCCESS
                   && image::Load("D:\\media\\waves.png", &waves) == image::LoadResult::SUCCESS && picture.width == TEXTURE_SIZE
-                  && waves.width == TEXTURE_SIZE;
+                  && picture.height == TEXTURE_SIZE && waves.width == TEXTURE_SIZE && waves.height == TEXTURE_SIZE;
     void *pictureTexture = loaded ? image::CreateTexture(picture, image::TextureLayout::SWIZZLED) : nullptr;
     void *rippleMap = loaded ? CreateRippleMap(waves) : nullptr;
     auto *vertices = static_cast<Vertex *>(gpu::AllocateMemory(sizeof(QUAD)));

@@ -17,6 +17,6 @@ The memory unit driver is registered (`memory_units::Start`) after `input::usb::
 hub walk finds the units already plugged in. The calls that talk to a unit wait for its answers, so they run only when a
 button asks for them, never every frame.
 
-Controls: D-pad up and down choose, A opens a unit, a folder or a file, B goes back up, X writes a save, Y
-formats an unformatted unit. The screenshot is from xemu, with
-the test unit of `tests/memory_units` in front port 2 (xemu has no controller slot to report).
+**Controls:** D-pad up and down choose, A opens a unit, a folder or a file, B goes back up, X writes a save, Y
+pressed twice formats an unformatted unit (any other button in between cancels). The screenshot is from xemu, with the
+test unit of `tests/memory_units` in front port 2 (xemu has no controller slot to report).

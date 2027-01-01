@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The render targets and queries of the passes that need framebuffer objects, depth textures and queries: the lamp's shadow map and the sky's (cast
-// by the lightning), each a 512 x 512 24-bit depth texture (ARB_shadow) in a depth-only framebuffer object; the
-// planar reflection, a 256 x 128 colour texture with its depth buffer (power-of-two sides keep it swizzled, so the
-// offset texture stage reads it at 0-1 coordinates); and the occlusion queries of the halos. With reduced effects
-// (1080i, whose framebuffers take 25 MB of the 64) the shadow maps are 256 x 256 and there is no reflection.
+// The render targets and queries of the passes that need framebuffer objects, depth textures and queries: the lamp's
+// shadow map and the sky's (cast by the lightning), each a 256 x 256 24-bit depth texture (ARB_shadow) in a depth-only
+// framebuffer object; the planar reflection, a 256 x 128 colour texture with its depth buffer (power-of-two sides keep
+// it swizzled, so the offset texture stage reads it at 0-1 coordinates); and the occlusion queries of the halos. With
+// reduced effects (1080i, whose framebuffers take 25 MB of the 64) there is no reflection.
 
 #pragma once
 

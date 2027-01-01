@@ -3,7 +3,7 @@
 
 // audio_thread: a chord synthesized on SDL's audio thread from 80 sine partials, each evaluated with sinf
 // and its phase wrapped with fmodf for every output sample. The callback needs more than a frame's worth of CPU,
-// starving the main thread on a console and breaking up the sound.
+// which breaks up the sound.
 // The on-screen meter shows the audio thread's frame-time equivalent over the frame budget.
 // The profiler shows it as SDL's "audio: SDL mix" span on the audio thread, and CPU samples (--samples)
 // attribute the time to Synthesize.

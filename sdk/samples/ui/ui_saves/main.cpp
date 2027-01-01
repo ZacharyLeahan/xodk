@@ -26,9 +26,9 @@ namespace ui = xodk::ui;
 using gamepad::Button;
 
 // The logical screen: 854 x 480 units, stretched over 720p or 480p.
-constexpr ui::Rect STORAGE_PANEL{20, 96, 240, 340};  // where the storage panel is drawn
 constexpr float WIDTH = 854;
 constexpr float HEIGHT = 480;
+constexpr ui::Rect STORAGE_PANEL{20, 96, 240, 340};  // where the storage panel is drawn
 constexpr float HINTS_Y = HEIGHT - 32;
 constexpr float ROW_HEIGHT = 24;
 

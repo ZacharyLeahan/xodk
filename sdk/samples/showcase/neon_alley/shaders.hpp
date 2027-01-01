@@ -80,10 +80,10 @@ struct BumpLighting {
 //   final:   fog x spare 0 + (1 - fog) x fog colour
 void SetUpBumpCombiners(const BumpLighting &lighting, bool shadowed);
 
-// Pass 4's texture shader and combiners for VP_STREET_PUDDLE: unit 0 the cobbles, unit 2 the signed ripple
+// Pass 4's texture shader and combiners for VP_STREET_PUDDLE: unit 0 the puddle mask, unit 2 the signed ripple
 // offsets (DSDT), unit 3 the reflection read at its coordinates offset by rippleStrength x the ripples; the result is
-// the reflection fading with the fog, weighted (in two stages) by wetness x (0.95 + 0.65 x (1 - |N.V|)^4) + pooling / 2
-// + 0.6 x wetness: the pools are mirrors.
+// the reflection fading with the fog, weighted (in two stages) by wetness x (0.95 + 0.65 x (1 - |N.V|)^4) + pooling / 2:
+// the pools are mirrors.
 void SetUpPuddleShaders(GLuint mask, GLuint ripples, GLuint reflection, float rippleStrength);
 
 // Turns off the register combiners (and their per-stage constants) and the vertex program, and every texture unit's

@@ -62,9 +62,9 @@ what to trade.
 - **Video out:** 480i/480p at 640 x 480 or 720 x 480, 720p, 1080i, in 32-bit or 16-bit colour.
 - **Storage:** `D:` is the title's folder or disc, `E:` the hard disk; FATX names at most 42 ASCII characters. Memory units
   are listed and mounted with `<xodk/console/memory_units.hpp>` (after `input::usb::Start` and `memory_units::Start`); a mounted
-  one has a drive letter, H: to O:, for `fopen` and `saves::OpenSave`. A title sees no unit while OXOS's `oxos_usb` extension
-  runs (it holds the USB host for the remote pad): turn it off to test with one (`bin/xodk console extension oxos_usb off
-  --reboot`).
+  one has a drive letter, H: to O:, for `fopen` and `saves::OpenSave`. While OXOS's `oxos_usb` extension runs, a title sees
+  units only through version 1.0.3 or later; with an older one, turn it off to test with a unit (`bin/xodk console extension
+  oxos_usb off --reboot`).
 
 A title that works with this hardware runs at 60 fps with rich effects: one 3D title lit per pixel, shadowed,
 reflected, misted and bloomed took 11 to 13 ms of GPU time a frame at 720p (`docs/effects.md`). One that treats the

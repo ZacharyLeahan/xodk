@@ -839,5 +839,7 @@ on a 1.6 with an inexpensive 2 GB USB stick (units differ, the order of the resu
   it goes through the file cache, 4 KB at a time. `malloc` and `std::vector` are aligned; a `static uint8_t` array may not be:
   declare it `alignas(4)`.
 - **Mounting took 0.7 s** on that stick (the kernel reads the whole cluster table, 0.5 MB for 2 GB), formatting 1.5 s.
+- **OXOS's `oxos_usb` extension slows units down** (1.0.3, the same stick): mounting took 2.0 s in place of 0.7 s, reading
+  2 MB of raw sectors 3.6 s in place of 2.2 s. Turn it off before timing a save.
 - **Do it on a thread, or behind a "saving" screen.** The kernel may serve one file call at a time: while a unit is written, file
   calls on the hard disk can wait too, and so can starting another title.

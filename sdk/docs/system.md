@@ -266,7 +266,8 @@ memory_units::AccessResult unmounted = memory_units::UnmountMemoryUnit(units[0].
 - **Writes:** memory units are flash and erase whole blocks, 8 KiB on Microsoft's unit. Every write that makes
   a file longer also writes the cluster table and the folder: write a save with one `fwrite`, from a buffer aligned to 4 bytes
   ([`PERFORMANCE.md`](../PERFORMANCE.md), section 12, has the times).
-- **OXOS's `oxos_usb` extension** holds the USB host, and a title finds no unit while it runs: turn it off on a console used
-  to test memory units (`bin/xodk console extension oxos_usb off --reboot`).
+- **OXOS's `oxos_usb` extension** holds the USB host and, from version 1.0.3, passes memory units on to the title, more
+  slowly than the title reaches them itself ([`PERFORMANCE.md`](../PERFORMANCE.md), section 12). With an older version a title
+  finds no unit: turn the extension off (`bin/xodk console extension oxos_usb off --reboot`).
 
 Sample: `samples/system/memory_units`.

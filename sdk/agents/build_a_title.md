@@ -277,6 +277,7 @@ Each sample in [`samples/`](../samples/README.md) is a complete title with a REA
 | profiler walk-throughs: CPU hot spots, draw call overhead, overdraw, NV2A pipeline cost, worker threads, file I/O hitches, leaks, cache misses with hardware counters | `perf_profiler/cpu_hot_function`, `draw_calls`, `gpu_overdraw`, `nv2a_pipeline`, `audio_thread`, `file_stalls`, `memory`, `cache_misses` |
 | video on a mesh | `media/video_on_mesh` |
 | 3D sound, effects, music | `audio/audio_spatial`, `audio_effects`, `audio_midi` |
+| sound effects on a voice pool, encoded as Xbox ADPCM by the build | `audio/sound_effects` |
 | loading on a thread, saves, files, memory units | `system/threads`, `system/saves`, `system/files`, `system/memory_units` |
 | controllers, text input | `input/gamepad`, `input/text_input` |
 | every widget on one screen (no SDL or OpenGL) | `ui/ui_gallery` |

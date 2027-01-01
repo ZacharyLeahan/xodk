@@ -82,7 +82,8 @@ contiguous memory (`runtime::memory::AllocateContiguous`), because a block may n
 const apu::Sound explosion{{blocks, bytes}, {22050, 1, 0, apu::Codec::ADPCM, apu::VoiceType::STATIC_2D}};
 ```
 
-- SDL's WAV loader does not read format 0x0069; `samples/audio/audio_stream` reads the chunks itself.
+- SDL's WAV loader does not read format 0x0069; `samples/audio/sound_effects` (effects on a voice pool, encoded by its Makefile) and
+  `samples/audio/audio_stream` (a stream) read the chunks themselves.
 - PC players that treat the format as plain IMA ADPCM (ffmpeg does) play 65 samples a block, 1.5% slow.
 - Encode every effect, and give `--loop` only to those that loop: the build needs a list of them. Music stays Ogg or PCM on
   a stream.

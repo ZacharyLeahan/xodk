@@ -117,7 +117,7 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 <tr>
 <td align="left" valign="top" width="33%"><a href="audio/audio_stream/"><img src="audio/audio_stream/screenshot.png" alt="audio_stream" width="300" height="225"></a><br><b><a href="audio/audio_stream/">audio_stream</a></b><br><sub>an ADPCM stream on an APU voice</sub></td>
 <td align="left" valign="top" width="33%"><a href="audio/audio_synth/"><img src="audio/audio_synth/screenshot.png" alt="audio_synth" width="300" height="225"></a><br><b><a href="audio/audio_synth/">audio_synth</a></b><br><sub>a polyphonic synth on hardware voices and their envelopes</sub></td>
-<td width="33%"><img src="../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="audio/sound_effects/"><img src="audio/sound_effects/screenshot.png" alt="sound_effects" width="300" height="225"></a><br><b><a href="audio/sound_effects/">sound_effects</a></b><br><sub>one-shot and looping effects in Xbox ADPCM on a voice pool</sub></td>
 </tr>
 </table>
 

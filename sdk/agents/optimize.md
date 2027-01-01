@@ -77,7 +77,8 @@ and find structural problems, then verify on a console.
    read the feature page in `findings.md` and take the confirming capture (`--draws`, `--frame`, `--for counters`,
    `--for memory`, `whatif`) before changing anything.
 6. **Choose the fix** from `findings.md`, cheapest first: a constant or a loop bound, a cached value, a buffer
-   object, a state sort, a texture format, a shorter program, a narrower lock, a preload. Prefer the measured
+   object, a state sort, a texture format, a shorter program, a narrower lock, a preload. In a CPU-bound frame, first ask
+   whether the hardware can do the work (the table in `PERFORMANCE.md` section 8). Prefer the measured
    recipes in `PERFORMANCE.md`. If the fix changes what the player sees, ask the person first.
 7. **Change one thing.** Rebuild, start the same scene, capture `after.xprof` with the same preset and options.
    Keep the screenshot comparison.
@@ -170,12 +171,13 @@ counters (`cache_misses`, `branch_mispredictions`, `float_assists`, `partial_reg
 
 | Symptom | First place to look in PERFORMANCE.md | Samples |
 |---|---|---|
-| CPU-bound frame, one span or function | section 8; section 5 when the time is in sending draws | `perf_profiler/cpu_hot_function`, `draw_calls` |
+| CPU-bound frame, one span or function | section 8 (its table: which work goes to vertex programs, combiners or voices); section 5 when the time is in sending draws | `perf_profiler/cpu_hot_function`, `draw_calls` |
+| CPU-bound and the GPU idle, after a memory shortage | section 5: surfaces that fell back to client arrays or CPU lighting | `perf_profiler/draw_calls` |
 | Too many draws or state changes | sections 5 and 6 | `perf_profiler/draw_calls` |
 | GPU-bound frame, fill or overdraw | sections 2 and 4 | `perf_profiler/gpu_overdraw` |
 | GPU cost from combiners, vertex program or filtering | sections 4 and 7 | `perf_profiler/nv2a_pipeline` |
 | Worker thread starving the title or audio | sections 8 and 10 | `perf_profiler/audio_thread` |
-| Stutter from file reads or loading | sections 3 and 8 | `perf_profiler/file_stalls` |
+| Stutter from file reads or loading | sections 3 and 8; section 10 when the files are sounds (the pool is full: encode them as Xbox ADPCM) | `perf_profiler/file_stalls` |
 | Memory growth, fragmentation or texture memory | sections 7 and 11 | `perf_profiler/memory` |
 | Cache misses in a hot loop | sections 1 and 8 | `perf_profiler/cache_misses` |
 

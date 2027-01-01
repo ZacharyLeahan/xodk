@@ -173,7 +173,8 @@ since the last, so the number of draws and state changes matters more than the n
 - Buffer objects or display lists for anything that does not change every frame; 16-bit indices with
   `glDrawRangeElements`; vertex attributes as floats or 4-byte groups (3-byte colours are converted on the CPU every
   draw).
-- Models animated each frame: key frames in buffer objects blended in a vertex program; if the CPU writes their
+- Models animated each frame: key frames in buffer objects blended in a vertex program (0.5 to 1.3 MB a player model in
+  the Quake3 port, for 0.9 ms of CPU a frame: PERFORMANCE.md section 7); if the CPU writes their
   vertices, write them straight into a `GL_STREAM_DRAW` buffer with `glMapBufferRange` (unsynchronized, appending; the
   buffer invalidated when it wraps) and draw every pass from it: 158 to 107 µs per draw for a 1 089-vertex model on a 1.4
   (PERFORMANCE.md section 5). This pays only when the vertices are built in the mapping itself: a renderer that builds

@@ -69,7 +69,13 @@ choice is made with numbers. It is not a default, and the choice is the person's
 - **Record a run and replay it** for A/B figures: the Quake3 port's recorded demo, replayed as fast as it renders,
   repeats within 0.3 to 0.4 fps on a 1.6, where two matches against AI players never do. A frozen frame of the replay
   gives steady GPU pass times; passes compared across live play were noise. Take a screenshot after a capture too: a
-  freeze that ended during it had the capture measure the menu.
+  freeze that ended during it had the capture measure the menu. Run each build at least twice: one pair of live matches
+  gave 43 against 50 fps for a change that the replay put at 52.0 against 53.4.
+- **Count what is in the scene before quoting a figure.** A port's "19 fps with four AI players" had about seven: those of
+  the map before had stayed. Log the number of players, lights and models with the frame times.
+- **The tools slow the title while they work:** CPU sampling took frames to 32.7 ms in a title that ran faster without it,
+  and one screenshot through the debugger made a 742 ms frame on a 1.4. Read a capture's CPU samples as shares, take
+  times from the title's own counters, and leave the seconds around a screenshot out.
 - **Measure a controlled scene, not a match.** Freeze what moves on its own (bots, physics), put the thing measured in
   view, change one thing at a time, and take a screenshot through the debugger (`bin/xodk screenshot`) to prove what was
   on screen: a measurement of a model that was not in view led to a wrong conclusion once.
@@ -234,7 +240,9 @@ one 3D title lit per pixel, shadowed, reflected, misted and bloomed at 720p in 1
   and heat haze, as in `gpu_bumpenv_ripple` and the demo's puddles), dot-product lookups, cube map reflections, depth replace. A
   stage runs only while enabled; stages used only for coordinates or clip planes still need a small texture bound.
 - **Vertex programs** (`ARB_vertex_program`, `NV_vertex_program`): up to 128 instructions, 96 constants, 136 program slots
-  that stay loaded. Work moved off the CPU is free for it; a short program can also beat fixed-function lighting on the GPU.
+  that stay loaded: programs that fit in them together are switched without an upload. The NV2A's two vertex units run the
+  bound program on different vertices at once, with nothing to set. Work moved off the CPU is free for it; a short program
+  can also beat fixed-function lighting on the GPU.
 - **Fixed-function specular power is a rational curve, not `pow`:** highlights differ slightly from desktop GL. Use a vertex
   program or the combiners where the shape matters.
 - **Shadow maps** (depth textures, `ARB_shadow`): draw depths with `glPolygonOffset` (factor 1 to 2, a few units) against
@@ -428,8 +436,17 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   locked draw's copies was tried and measured slower in the Quake3 port on a 1.6 (0.8 ms a frame with the lock on):
   most of its batches had one pass, its per-stage arrays were enabled after the lock and so could not be reused (9% of
   the bytes copied were saved), and the GPU's world pass grew by 0.65 ms. Stream the vertices instead.
-- **Better still for animated models:** keep the key frames in buffer objects and blend them in a vertex program
-  (section 7), so the CPU writes nothing a frame.
+- **For animated models, key frames in buffer objects** blended in a vertex program leave the CPU only the indices to
+  send. Measure before converting an engine to it: section 7 has what it gained and what it cost in memory.
+- **Client arrays over a whole title:** in a fight with four AI players on a debug kit (171 draws a frame, about 53 µs of CPU
+  each with the profiler recording), two thirds of the draws used client arrays, 545 KB a frame. Copying them was the
+  largest part of a draw (12.1 µs, 23%), before the combiners (5.5 µs) and the vertex set-up (4.3 µs).
+- **A fallback for low memory must not leave the fast path.** The Quake3 port skipped a wall's normal map when it did not
+  fit, and the wall then went back to client arrays and lighting on the CPU: the frame became CPU-bound, with the GPU
+  idle in about 70% of the samples. One small flat normal map shared by those walls keeps their vertex program, buffer
+  and combiner set-up. With the map file freed before the vertex buffer is made, so that the buffer fits, and two small
+  CPU savings, the replayed fight went from 47.8 to 52.6 fps on a 1.4 (not timed apart). Degrade the texture, never the
+  code path, and log every surface that leaves the fast path.
 - **`glBegin`/`glEnd` costs about 3 microseconds a vertex** on a 1.6: draw anything over a few dozen vertices from arrays.
 - **Vertex attributes the NV2A reads in place:** floats, and bytes or shorts in groups of 4 (colours as 4 bytes).
   A 3-byte attribute (a `GL_UNSIGNED_BYTE` colour of size 3, say) is converted on the CPU at every draw: about 20 ms
@@ -450,6 +467,13 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   separate pages took. Its head-up display drew each digit as a texture of its own; one 512 x 128 atlas made a number
   one draw. A batch key that no longer changes the draw (a "lit by a dynamic light" flag once the lights are drawn in
   their own pass) splits batches for nothing.
+- **Batch a pass by what it reads, not by the surface's material.** A light's pass reads only the normal map, so all walls
+  that share one are one draw. With four lights added as a stress test on a debug kit, draws fell from about 200 to 115
+  a frame and the CPU's time by up to 1.5 ms, about 17 µs for each static-buffer draw saved. A scene with few lights
+  gained nothing.
+- **Take a kind's textures off their units when its batches end.** Where state is kept between batches, a texture left
+  on a unit is read by the next kind of draw: a model's highlight map stayed on the unit of the walls' light map, and walls
+  turned black from some viewpoints only. That looks like a lighting or memory fault; it is a state leak.
 - **Kept combiner set-ups outlast a clear, a render target switch and a texture shader.** Each used to make the GL build
   every set-up again at its next draw: a draw after a texture shader was turned on and off went from 42.7 to 25.9
   microseconds on a debug kit (`wirings_texture_shader` in `tests/gl_draw_cost`). A texture's parameters
@@ -501,6 +525,11 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   environment-map coordinates belong there too: in the same port one 2 300-vertex model drawn in 10 surfaces of two
   stages cost 4.5 ms of CPU a frame with them worked out on the CPU, 2.1 ms as ARB vertex programs with the same
   formulas. Dynamic lights on models go in as program parameters, with no extra draw.
+- **What key frames on the GPU gain:** with every key frame in a static buffer, a program that blends two and lights the
+  result, and only indices sent, the same port's replayed fight went from 52.0 to 53.4 fps and its CPU from 21.2 to
+  20.3 ms a frame in the busiest 5 seconds (1.4, 720p), less than the 2 to 3 ms estimated from the profile. A player model takes
+  0.5 to 1.3 MB of GPU memory. It suits a new title that keeps that one copy; a port that also keeps the engine's copy
+  (3.4 MB here) should measure first.
 - **Texture memory** is freed once the GPU has drawn the frames using it; replacing textures every frame churns the GPU heap.
 - **Render-target textures as BGRA:** `glTexImage2D(..., GL_RGBA8, ..., GL_BGRA, GL_UNSIGNED_BYTE, nullptr)`. Given as
   `GL_RGBA`, the texture is converted to the GPU's BGRA order the first time it is drawn into, reading back
@@ -519,6 +548,22 @@ title at 720p and 60 fps has about 16 ms of CPU a frame for everything, so 100 d
   28 ms) and 720p MPEG-2 in about 17 ms, so 720p video plays at 30 fps.
 - **GPU memory is write-combined:** write in order, never read back (uncached, very slow). Decode or build straight into
   GPU textures with non-temporal stores (`movntq`) rather than copying a buffer after.
+- **Hand the CPU's per-vertex, per-pixel and per-sample work to the hardware made for it.** In a CPU-bound frame, look for
+  these first:
+
+  | Work on the CPU | Where it belongs | Measured |
+  |---|---|---|
+  | models' lighting, specular, environment-map coordinates | a vertex program (section 7) | 4.5 to 2.1 ms a frame, one model of 2 300 vertices |
+  | blending key frames | a vertex program over static buffers (section 7) | 21.2 to 20.3 ms of CPU a frame, for 0.5 to 1.3 MB a model |
+  | copying vertices that do not change | static buffer objects, display lists (section 5) | 12.1 µs of a 53 µs draw |
+  | sending a surface again for each layer (detail, glow, highlight) | register combiner stages in one pass (sections 4 and 5) | part of 34.9 to 40.4 fps |
+  | light vectors, normalization, falloff | a normalization cube map and the combiners (section 4) | [`docs/effects.md`](docs/effects.md) |
+  | video's YUV to RGB | the combiners, through `xodk::media::video` (section 10) | 720p at 30 fps |
+  | mixing, resampling, positioning sounds | APU voices (section 10) | 41.4 to 44.0 fps |
+  | decompressing sound effects | the voices' Xbox ADPCM decoder (section 10) | no CPU time, 28% of the memory |
+
+  Waves, wind and scrolling texture coordinates belong in vertex programs for the same reason (their time goes in as a
+  program parameter); the gain is not measured here. Then check that nothing falls back to the CPU path (section 5).
 - **A large title's CPU time is memory latency, not arithmetic.** The Quake3 port ran at about 2.6 cycles an
   instruction with about 117 000 L2 misses a frame (1.6, `--counters cache`). An SSE version of its model vertex
   interpolation gained nothing, and culling small polygons against the frustum on the CPU was slower than sending them.
@@ -682,6 +727,14 @@ after; a probe without the allocations, 3 in 10 000 and none.
   by the voices at no CPU cost. The Quake3 port's 496 effects went from 31.6 to 8.9 MB. All of a map's effects then fit
   its 3 MB sound pool, so none is evicted and read from disk again in a fight: over two timedemo passes on a 1.4 the
   longest frame fell from 117 and 106 ms to 39 and 34 ms, the average frame rate rose from 53 to 55 fps.
+  - **How a full sound pool shows:** single long frames with file reads in them (15.5 ms of reads in a 58.8 ms frame),
+    while the average looks fine. The pool drops its oldest sounds and reads them again when they play; loading a map's
+    sounds with the map does not help when they do not all fit. Compare the map's sounds with the pool's size at load,
+    and log each eviction.
+  - **Size the pool in compressed bytes:** the same map's effects then took 2.4 of its 3.0 MB.
+  - **The noise:** the median of the 496 files was 30.9 dB below the signal, the worst 13.8 dB. The worst were short, noisy
+    sounds (impacts, sparks), where noise hides: one listener heard no difference on about 25 of them. The signal to
+    noise alone is a poor reason to keep a sound in PCM: listen to the lowest 5% and to quiet, tonal sounds.
 - **The APU's playback rate limit:** a voice's rate (sample rate x pitch) must stay below 4 x 48 kHz (192 kHz). At
   exactly 192 kHz the APU's front end traps on SET_VOICE_PITCH and the console stops (a 1.4 probe; a Doppler scale of
   about 19 on a 22 050 Hz sound did it on a 1.6). `CreateVoice`, `SetFormat`, `SetPitch` and `PlaySound` return
@@ -774,6 +827,14 @@ Measured with XODK's own start-up on OXOS (xemu; the kernel and the image differ
   free.
 - **A load fails at its peak, not in the steady state:** a decoded image's 1 MB temporary failed with 1 MB "free". Budget
   each load's largest temporary on top of what is held, and log free memory at the load's worst point, not after it.
+- **Read a large file's parts one at a time.** The Quake3 port held a whole map file while it made the light maps from it;
+  signed in to Xbox Live, one large map failed to load and another lost textures. With the light maps read one by one,
+  three large maps in a row loaded with about 4.1 MB free.
+- **Give freed assets back to the system:** the C heap keeps freed blocks for itself, where the GPU and the sound pool
+  cannot use them. `mallopt(M_MMAP_THRESHOLD, 16 * 1024)` at start gives every block of 16 KB or more a mapping of its own,
+  returned when it is freed (the default is 256 KB), and `malloc_trim(0)` after unloading a level returns the heap's free
+  end.
+- **A 16-bit window takes a 16-bit scene target:** a 32-bit one beside it took the memory of a port's menu fonts.
 - **About a megabyte each** in a 720p title: a third 16-bit colour buffer (1.76 MB), a 1 MB staging ring against 512 KB,
   one map's DXT5 normal maps, a small GPU allocation when the GPU heap is full (a whole new region), four AI players'
   data loaded during the map load (spawn them after it).

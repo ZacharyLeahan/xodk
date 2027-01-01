@@ -75,6 +75,15 @@ What the Quake3 port learned taking a PC engine's renderer to 60 fps at 720p (PE
   switching combiner setups batch by batch.
 - **A pass that uses all four texture units cannot also clip by a user clip plane** (the plane takes a unit): fall back
   to the multi-pass path for mirror and portal views.
+- **A fallback must stay on the fast path.** Under memory pressure the port skipped a wall's normal map, and the wall fell back
+  to the engine's client arrays and CPU lighting. A small flat normal map in its place keeps the GPU path (PERFORMANCE.md
+  section 5). Count the surfaces that leave it and print the count after each load.
+- **Replace the engine's mixer with APU voices and its sound files with Xbox ADPCM** in the same step: one pool voice per
+  channel, files encoded by the build, `--loop` for the sounds the code or the maps loop. Uncompressed, the port's
+  effects did not fit its pool and were read from disk during fights (PERFORMANCE.md section 10).
+- **Moving work to the GPU has an order:** static geometry into buffers, lighting and texture coordinates into vertex
+  programs, layers into combiner stages. Key frames blended on the GPU come last: they gained the port 0.9 ms of CPU a
+  frame for 3.4 MB.
 - **Settings a title saves outlive the run that set them:** a later run silently inherits them. A test or benchmark
   configuration sets every setting it depends on, one setting changed a run.
 

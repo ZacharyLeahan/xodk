@@ -3,10 +3,10 @@
 
 // Vertex programs as NV2A methods (emit/emit_vertex_program.h).
 //
-// One program is resident at a time, loaded from slot 0 when the bound program is not the one the GPU holds. Programs
-// read c0-c95 (the NV2A's constant slots 96-191): NV programs the environment parameters there, ARB programs the
-// parameters the assembler placed (state, env, local, numbers), each recomputed from the context's state at a draw that
-// follows a change and sent where it differs from what the GPU holds. The fixed-function pipeline keeps its matrices,
+// Several programs stay loaded in the GPU's program memory, one after another; a bound program that is not there is
+// loaded behind them, and the memory is started over when it does not fit. Programs read c0-c95 (the NV2A's constant
+// slots 96-191): NV programs the environment parameters there, ARB programs the parameters the assembler placed (state,
+// env, local, numbers), each recomputed from the context's state at a draw that follows a change and sent where it differs from what the GPU holds. The fixed-function pipeline keeps its matrices,
 // lights and viewport in slots 0-95, so switching back needs no constants again, only its own groups (the viewport
 // constants c-38 and c-37 that the program's viewport transform reads are written here, and the fixed-function VIEWPORT
 // group sets them back). Programs run in the privileged transform range, as fixed function must on the NV2A and as

@@ -58,8 +58,9 @@ adpcm_encoder [--loop] INPUT.wav OUTPUT.wav
 ```
 
 - **Input:** 16-bit PCM WAV, mono or stereo. **Output:** a WAV file with format tag 0x0069 at the same sample rate. It
-  prints the signal to noise; pure tones reach about 40 dB, noisy effects 16 to 28 dB. Listen to quiet, clean sounds and
-  keep them in PCM if the noise is audible.
+  prints the signal to noise: pure tones reach about 40 dB, short noisy effects 14 to 28 dB. A low figure alone is no reason
+  to keep a sound in PCM, because noise hides in noisy sounds. Listen to the lowest 5% of a title's files and to its quiet,
+  tonal sounds, and keep in PCM only those whose noise is audible.
 - **Length:** a block is 64 samples. Without `--loop`, silence fills the last block and the `fact` chunk holds the number
   of samples before it. With `--loop`, the whole sound is resampled to the nearest whole number of blocks, so nothing is
   added at the loop point; `fact` then counts all samples. This changes the pitch by at most 32 samples in the
@@ -83,6 +84,11 @@ const apu::Sound explosion{{blocks, bytes}, {22050, 1, 0, apu::Codec::ADPCM, apu
 
 - SDL's WAV loader does not read format 0x0069; `samples/audio/audio_stream` reads the chunks itself.
 - PC players that treat the format as plain IMA ADPCM (ffmpeg does) play 65 samples a block, 1.5% slow.
+- Encode every effect, and give `--loop` only to those that loop: the build needs a list of them. Music stays Ogg or PCM on
+  a stream.
+- A software mixer kept as a fallback needs a decoder of its own; size a sound pool in compressed bytes.
+- To check a sound without listening, record the output and correlate it with the source, for the compressed and the PCM
+  version alike: a low figure in both is the recording, not the encoder.
 
 ## Gain staging
 

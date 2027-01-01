@@ -58,7 +58,8 @@ what to trade.
 - **GPU:** NV2A: vertex programs, eight register combiner stages, four texture units, texture shaders, shadow maps,
   Z-cull, DXT textures. Fast at hardware work, slow at anything the CPU must do for it.
 - **Memory:** 64 MB shared by kernel, title, heap, framebuffers, textures, buffers and sound; the bus is shared.
-- **Audio:** APU hardware voices (up to 256, HRTF 3D) and DSP effects; software mixing costs CPU.
+- **Audio:** APU hardware voices (up to 256, HRTF 3D) that mix, resample and decode Xbox ADPCM, and DSP effects; software
+  mixing and decoding cost CPU.
 - **Video out:** 480i/480p at 640 x 480 or 720 x 480, 720p, 1080i, in 32-bit or 16-bit colour.
 - **Storage:** `D:` is the title's folder or disc, `E:` the hard disk; FATX names at most 42 ASCII characters. Memory units
   are listed and mounted with `<xodk/console/memory_units.hpp>` (after `input::usb::Start` and `memory_units::Start`); a mounted
@@ -88,11 +89,16 @@ Keep these from the first line of code. None of them changes the picture.
    blocks show on a picture (a smooth gradient, crisp interface art), show the person both versions and let them
    pick.
 9. **Never read GPU memory back on the CPU** in a frame (`glReadPixels`, CPU copies of render targets).
-10. **Hardware voices for sound**, not CPU mixing.
-11. **Splash first, load behind it**, with a moving meter; allocate up front; touch each texture, program and buffer
+10. **Hardware voices for sound**, not CPU mixing. Encode sound effects as Xbox ADPCM in the build (`bin/adpcm_encoder`,
+    `--loop` for the ones that loop): 28% of PCM's memory, decoded by the voices, so a level's effects stay loaded.
+11. **Per-vertex work runs in vertex programs**: lighting, specular, environment coordinates, waves and wind. The CPU sends
+    buffers and parameters, not recomputed vertices (`PERFORMANCE.md` section 8 has the table of what goes where).
+12. **A fallback keeps the fast path.** When a texture does not fit, bind a small stand-in with the same program, buffer
+    and combiners; never switch to client arrays or CPU lighting. Log each fallback.
+13. **Splash first, load behind it**, with a moving meter; allocate up front; touch each texture, program and buffer
     once behind the loading screen.
-12. **Every wait has a timeout**, and every result is checked and logged.
-13. **Write "title", not "game";** use only art, music and names the user owns or that are openly licensed.
+14. **Every wait has a timeout**, and every result is checked and logged.
+15. **Write "title", not "game";** use only art, music and names the user owns or that are openly licensed.
 
 ## Choices that change the picture: the person decides
 
@@ -127,7 +133,8 @@ Before calling a title done, check:
 4. **It reports on itself:** frame, CPU and GPU time logged once a second with each pass measured, a line for each
    slow frame, regular logging to a file.
 5. **It starts well:** a splash within a fraction of a second, loading behind it, heavy work off the main thread.
-6. **It sounds right:** music and effects balanced against each other.
+6. **It sounds right:** music and effects balanced against each other; effects as Xbox ADPCM unless the person hears the
+   difference, and the whole level's effects in memory.
 7. **It was tried as a player starts it:** `make run`, from XODK Dash, with a screenshot of every screen shown to the
    person, naming the NV2A features behind each look.
 
@@ -291,7 +298,8 @@ shipped before and after captures and a README that walks the diagnosis. Read th
 | Right in xemu, wrong or stopped on a console | the NV2A's hardware rules; xemu checks none | `PERFORMANCE.md` section 9 |
 | Bands in a 16-bit xemu screenshot | xemu does not dither; judge on a console | `PERFORMANCE.md` section 2 |
 | A load fails or memory runs out | the GPU heap's line on the debug output; `--for memory`; the console's kernel extensions, which take their memory from the title (`bin/xodk console extensions`) | `PERFORMANCE.md` section 11 |
-| Stutter with a good average | `--for hitch`; the slow-frame lines of the frame statistics | `agents/optimize.md` |
+| Stutter with a good average | `--for hitch`; the slow-frame lines of the frame statistics; sounds or textures evicted and read again | `agents/optimize.md`; `PERFORMANCE.md` section 10 |
+| Surfaces black or wrong from some viewpoints only | a texture or combiner input left on by another kind of draw | `PERFORMANCE.md` section 5 |
 | Sound crackles or drops | the audio findings of a `quick` capture; crackle on loud effects only is the mix's level | `docs/audio.md`, `PERFORMANCE.md` section 10 |
 | `profile` prints a warning or fails | the message's row | `docs/profiler/reference/messages.md` |
 | The link fails on a kernel import | the title uses an export the retail kernel lacks | `README.md`, "Rules a title is held to" |

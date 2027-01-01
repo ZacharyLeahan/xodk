@@ -678,6 +678,10 @@ after; a probe without the allocations, 3 in 10 000 and none.
   SDL_mixer on SDL's audio), not CPU mixing. The Quake3 port's software mixer took 1.8 to 2.2 ms/frame (9 to 10% of
   CPU samples) in a fight on a 1.6; with one pool voice per channel (10 to 33 busy), the same fight timedemo went from
   41.4 to 44.0 fps with the profiler recording.
+- **Encode sound effects as Xbox ADPCM** (`bin/adpcm_encoder`, [audio](docs/audio.md)): 28% of 16-bit PCM's size, decoded
+  by the voices at no CPU cost. The Quake3 port's 496 effects went from 31.6 to 8.9 MB. All of a map's effects then fit
+  its 3 MB sound pool, so none is evicted and read from disk again in a fight: over two timedemo passes on a 1.4 the
+  longest frame fell from 117 and 106 ms to 39 and 34 ms, the average frame rate rose from 53 to 55 fps.
 - **The APU's playback rate limit:** a voice's rate (sample rate x pitch) must stay below 4 x 48 kHz (192 kHz). At
   exactly 192 kHz the APU's front end traps on SET_VOICE_PITCH and the console stops (a 1.4 probe; a Doppler scale of
   about 19 on a 22 050 Hz sound did it on a 1.6). `CreateVoice`, `SetFormat`, `SetPitch` and `PlaySound` return

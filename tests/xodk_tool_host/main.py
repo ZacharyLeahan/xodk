@@ -1011,6 +1011,17 @@ snapshot_capture = {
          "gpuHistogram": [0, 1, 0, 0, 0, 0, 0, 0]},
     ],
 }
+# The text report only has a delta when it can compare two snapshots.
+with tempfile.TemporaryDirectory() as folder:
+    capture_file = pathlib.Path(folder) / "memory.xprof"
+    for count in range(3):
+        memory_capture = dict(snapshot_capture, memorySnapshots=snapshot_capture["memorySnapshots"][:count])
+        capture_file.write_text(json.dumps(memory_capture))
+        result = subprocess.run([sys.executable, "-I", str(TOOL), "profile", "report", str(capture_file)],
+                                capture_output=True, text=True, timeout=30)
+        check(result.returncode == 0 and ("memory map at " in result.stdout) == (count > 0)
+              and ("  change: " in result.stdout) == (count == 2),
+              f"profile text report with {count} memory snapshots {result.stderr}")
 snapshot_report = xodk.profile_report_data(snapshot_capture)
 memory_map = snapshot_report["memoryMap"]
 blocks = {block["name"]: block["bytes"] for block in memory_map["blocks"]}

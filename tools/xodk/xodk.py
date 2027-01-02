@@ -9881,7 +9881,7 @@ def profile_report(arguments):
               f"GPU heap {details['gpuHeapUsedBytes'] / 1024:.0f} of {details['gpuHeapReservedBytes'] / 1024:.0f} KB used "
               f"(largest free {details['gpuHeapLargestFreeBytes'] / 1024:.0f} KB), profiler {details['profilerBytes'] / 1024:.0f} KB, "
               f"kernel and extensions {details['kernelAndExtensionsBytes'] / 1024:.0f} KB")
-        if details["change"]:
+        if details.get("change"):
             change = details["change"]
             print("  change: " + ", ".join(f"{name} {delta / 1024:+.0f} KB" for name, delta in change["details"].items() if delta))
     snapshot_diff = report.get("snapshotDiff")

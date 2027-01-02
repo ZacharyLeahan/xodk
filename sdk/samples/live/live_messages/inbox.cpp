@@ -294,7 +294,10 @@ void DeleteMessage(Inbox &inbox, live::MessageId message)
 void SendText(Inbox &inbox, std::span<const Recipient> recipients, std::string_view text)
 {
     // The results of a send belong to the one under way: the next one waits for it in the title.
-    if (std::ranges::any_of(inbox.tasks, [](const Task &task) { return task.work == Work::SEND; })) {
+    auto isSend = [](const Task &task) {
+        return task.work == Work::SEND;
+    };
+    if (std::ranges::any_of(inbox.tasks, isSend)) {
         SetStatus(inbox, "MESSAGE NOT SENT", live::Result::BUSY);
         return;
     }

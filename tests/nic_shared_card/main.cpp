@@ -102,6 +102,7 @@ void CheckStartAndMac()
     Install(MockKind::VERSION_2, 0);
     nic::StartResult started = nic::Start(RECEIVE_BUFFERS, FrameReceived, TRANSMIT_FRAMES, nullptr);
     Check(started == nic::StartResult::SUCCESS, "start on the interface", nic::DescribeStartResult(started));
+    Check(nic::GetReceiveStatistics().capacity == 0, "the debugger owns the physical ring");
     Check(MethodLog() == "1 2", "methods 1 then 2", MethodLog());
     Check(std::memcmp(nic::GetMacAddress(), MOCK_TITLE_MAC.data(), 6) == 0, "the title's MAC address from method 1");
     Check(OpenedReceiveQueue() == RECEIVE_BUFFERS && OpenedTransmitQueue() == TRANSMIT_FRAMES, "queue lengths given to method 1",
@@ -218,6 +219,7 @@ void CheckStop()
     Install(MockKind::NO_VERSION_FIELD, 0);
     nic::StartResult started = nic::Start(RECEIVE_BUFFERS, FrameReceived, TRANSMIT_FRAMES, nullptr);
     nic::Stop();
+    Check(nic::GetReceiveStatistics().capacity == 0, "no physical ring after stop");
     Check(started == nic::StartResult::SUCCESS && MethodLog() == "1 2 3", "without the version field: no method 8", MethodLog());
     Remove();
 }
@@ -228,6 +230,8 @@ void CheckFallBacks()
 {
     Install(MockKind::VERSION_2, -1);
     nic::StartResult started = nic::Start(RECEIVE_BUFFERS, FrameReceived, TRANSMIT_FRAMES, nullptr);
+    nic::ReceiveStatistics stats = nic::GetReceiveStatistics();
+    Check(stats.capacity == RECEIVE_BUFFERS && stats.available <= stats.capacity, "the fallback reports the physical ring");
     Check(MethodLog() == "1 0", "a refused start gives the card back (method 0)", MethodLog());
     Check(started == nic::StartResult::SUCCESS && std::memcmp(nic::GetMacAddress(), MOCK_TITLE_MAC.data(), 6) != 0,
           "then the driver programs the card", nic::DescribeStartResult(started));

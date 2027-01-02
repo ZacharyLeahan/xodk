@@ -306,6 +306,12 @@ extern "C" void xodk_nic_release_receive_buffer(void *buffer)
     nic::ReleaseReceiveBuffer(buffer);
 }
 
+extern "C" xodk_nic_receive_statistics xodk_nic_get_receive_statistics(void)
+{
+    nic::ReceiveStatistics stats = nic::GetReceiveStatistics();
+    return {stats.capacity, stats.available, stats.noBufferEvents, stats.linkChanges};
+}
+
 extern "C" bool xodk_nic_is_link_up(void)
 {
     return nic::IsLinkUp();

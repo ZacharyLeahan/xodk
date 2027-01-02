@@ -63,6 +63,8 @@ size_t transmitRingSize;
 // The next receive descriptor to look at, the next one a released buffer goes into.
 size_t receiveHead;
 std::atomic<size_t> receiveTail;
+std::atomic<uint32_t> noBufferEvents{0};
+std::atomic<uint32_t> linkChanges{0};
 // The oldest pending transmit descriptor, the next free one, and how many are pending.
 size_t transmitHead;
 std::atomic<size_t> transmitTail;
@@ -170,6 +172,7 @@ void HandleLinkChange(uint32_t miiStatus, bool starting)
     else
         Register(REGISTER_DUPLEX_MODE) |= DUPLEX_MODE_HALF;
     if (changed) {
+        linkChanges.fetch_add(1, std::memory_order_relaxed);
         ResumeTransfers();
         if (linkCallback != nullptr)
             linkCallback((linkState & XNET_ETHERNET_LINK_ACTIVE) != 0);
@@ -192,8 +195,10 @@ void HandleInterrupts()
             HandleReceived();
         if ((status & INTERRUPT_TRANSMIT_ANY) != 0)
             HandleTransmitted();
-        if ((status & INTERRUPT_RECEIVE_NO_BUFFER) != 0)
+        if ((status & INTERRUPT_RECEIVE_NO_BUFFER) != 0) {
+            noBufferEvents.fetch_add(1, std::memory_order_relaxed);
             Register(REGISTER_TRANSFER_CONTROL) = TRANSFER_GET;
+        }
     }
 }
 
@@ -304,6 +309,8 @@ StartResult Start(size_t receiveBufferCount, ReceiveCallback received, size_t tr
     assert(receiveBufferCount > 1);
     receiveCallback = received;
     linkCallback = linkChanged;
+    noBufferEvents.store(0, std::memory_order_relaxed);
+    linkChanges.store(0, std::memory_order_relaxed);
     receiveRingSize = receiveBufferCount;
     transmitRingSize = transmitQueueSize;
 
@@ -555,6 +562,18 @@ void ReleaseReceiveBuffer(void *buffer)
     receiveRing[slot].length = static_cast<uint16_t>(RECEIVE_BUFFER_BYTES);
     receiveRing[slot].flags = RECEIVE_AVAILABLE;
     Register(REGISTER_TRANSFER_CONTROL) = TRANSFER_GET;
+}
+
+ReceiveStatistics GetReceiveStatistics()
+{
+    if (!running || sharedWithDebugger)
+        return {};
+    size_t available = 0;
+    for (size_t i = 0; i < receiveRingSize; ++i) {
+        if ((receiveRing[i].flags & RECEIVE_AVAILABLE) != 0)
+            ++available;
+    }
+    return {receiveRingSize, available, noBufferEvents.load(std::memory_order_relaxed), linkChanges.load(std::memory_order_relaxed)};
 }
 
 bool IsLinkUp()

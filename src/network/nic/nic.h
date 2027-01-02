@@ -49,6 +49,16 @@ const uint8_t *xodk_nic_get_mac_address(void);
 bool xodk_nic_reserve_transmit_buffers(size_t count);
 void xodk_nic_submit_transmit_buffers(const xodk_nic_transmit_buffer *buffers, size_t count);
 void xodk_nic_release_receive_buffer(void *buffer);
+// Physical ring, all zeros if stopped or shared. Serialize the sample with start and stop.
+// Event counts wrap modulo 2^32 and count observed status bits, not packets.
+typedef struct xodk_nic_receive_statistics {
+    size_t capacity;
+    size_t available;
+    uint32_t no_buffer_events;
+    uint32_t link_changes;
+} xodk_nic_receive_statistics;
+
+xodk_nic_receive_statistics xodk_nic_get_receive_statistics(void);
 bool xodk_nic_is_link_up(void);
 
 #ifdef __cplusplus

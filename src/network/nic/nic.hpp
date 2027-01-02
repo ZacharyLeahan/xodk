@@ -79,6 +79,18 @@ void SubmitTransmitBuffers(const TransmitBuffer *buffers, size_t count);
 // Gives a receive buffer back to the NIC. Every buffer ReceiveCallback gets must come back. Thread-safe.
 void ReleaseReceiveBuffer(void *buffer);
 
+// A sample of the physical receive ring. All zeros when stopped or sharing a debugger's card.
+// Events count status observations since Start, not packets lost. They wrap modulo 2^32.
+struct ReceiveStatistics {
+    size_t capacity;
+    size_t available;          // descriptors offered to the NIC, sampled one at a time
+    uint32_t noBufferEvents;
+    uint32_t linkChanges;
+};
+
+// Scans the ring without stopping traffic. Serialize with Start and Stop.
+[[nodiscard]] ReceiveStatistics GetReceiveStatistics();
+
 // Whether a cable is connected.
 [[nodiscard]] bool IsLinkUp();
 

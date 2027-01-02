@@ -68,6 +68,11 @@ extern "C" void xodk_profile_end_frame(void)
     profile::EndFrame();
 }
 
+extern "C" void xodk_profile_set_heap_sampling(bool enabled)
+{
+    profile::SetHeapSampling(enabled);
+}
+
 extern "C" void xodk_profile_snapshot(void)
 {
     profile::Snapshot();

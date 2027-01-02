@@ -33,6 +33,8 @@ void xodk_profile_end_scope(const char *name);
 void xodk_profile_mark(const char *name, int64_t value);
 void xodk_profile_count(const char *name, int64_t value);
 void xodk_profile_end_frame(void);
+// Turn periodic heap sampling on or off. Memory snapshots still measure the heap.
+void xodk_profile_set_heap_sampling(bool enabled);
 void xodk_profile_snapshot(void);
 void xodk_profile_name_thread(const char *name);
 

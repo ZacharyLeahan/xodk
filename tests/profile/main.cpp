@@ -298,6 +298,8 @@ int main()
     glBufferData(GL_ARRAY_BUFFER, 4096, nullptr, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     profile::Stop();
+    // Resource snapshots still work when a title disables periodic heap measurements.
+    profile::SetHeapSampling(false);
     Report(profile::Start() == profile::StartResult::SUCCESS, "Start for a snapshot");
     Frame(statistics, FRAMES);
     uint64_t beforeSnapshot = profile::GetStatistics().events;
@@ -317,6 +319,8 @@ int main()
     }
     // The texture, the buffer, the staging ring and the framebuffers at least: two events each and the list's own.
     Report(snapshotEvents >= frameEvents + 9, "a snapshot records the resources", detail);
+
+    profile::SetHeapSampling(true);
 
     status::Begin("files");
     profile::Stop();

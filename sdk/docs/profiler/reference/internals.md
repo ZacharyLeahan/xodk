@@ -83,6 +83,12 @@ Memory snapshots record system image, heap and GPU heap use, free-block histogra
 first frame and after each `Snapshot` request. Resource snapshots list textures, buffers, renderbuffers and display
 lists with creation sites and sizes.
 
+The `heap used` counter walks the heap on frames 1, 61, 121 and so on. If this disturbs a CPU measurement, call
+`xodk::profile::SetHeapSampling(false)` or `xodk_profile_set_heap_sampling(false)` before recording. The setting persists
+across recordings, including PC requests. Pass true to resume at the next scheduled sample. With sampling off, the
+periodic heap high-water mark is unavailable. The initial and requested memory snapshots still walk the heap.
+Free memory, allocation counts and GPU heap counters are independent.
+
 ## What-if switches
 
 The what-if switches change how the OpenGL engine sends draws on purpose and measure the GPU time that moves. The

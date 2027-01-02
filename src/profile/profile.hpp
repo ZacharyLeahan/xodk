@@ -406,6 +406,10 @@ inline bool RecordsHeap()
 void RecordAllocation(const void *memory, size_t bytes);
 void RecordFree(const void *memory, size_t bytes);
 
+// Whether EndFrame samples heap use every 60 frames (on by default). Walking a fragmented heap can stall a frame.
+// Applies to recordings started by the title or the PC until changed. The first and requested snapshots still walk the heap.
+void SetHeapSampling(bool enabled);
+
 // --- Resource inventories
 
 // Asks every owner of resources (OpenGL's contexts) to record all of them, at its next frame while recording: what

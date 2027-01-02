@@ -181,6 +181,7 @@ constexpr uint32_t REQUEST_DRAW_INTERVAL = 5;
 constexpr uint32_t REQUEST_FREEZE = 6;
 // The frames between two counts of the heap.
 constexpr uint32_t HEAP_COUNT_FRAMES = 60;
+std::atomic<bool> heapSampling{true};
 // The smallest ring: 2048 events.
 constexpr size_t SMALLEST_RING_BYTES = 64 * 1024;
 // How long the processor's clock is timed against the kernel's performance counter, once.
@@ -1185,7 +1186,7 @@ void EndFrameNow()
     detail::Write(EventType::COUNT, "free memory", static_cast<int64_t>(freeMemory));
     // The C library's heap: what the title and the SDK allocated from it (new, malloc). Once every 60 frames: mallinfo
     // walks the heap, 0.27 ms a frame in a title with a large one on a 1.4.
-    if (state.frames % HEAP_COUNT_FRAMES == 1)
+    if (state.frames % HEAP_COUNT_FRAMES == 1 && heapSampling.load(std::memory_order_relaxed))
         detail::Write(EventType::COUNT, "heap used", static_cast<int64_t>(mallinfo().uordblks));
     if (detail::recordingCounters.load(std::memory_order_relaxed)) {
         uint32_t low0, low1;
@@ -1410,6 +1411,11 @@ void RecordDrawPicture(uint32_t drawEvent, uint32_t offset, bool upsideDown)
     // The name field holds the draw's sequence number, its index + 1 (EventType::DRAW_PICTURE).
     detail::Write(EventType::DRAW_PICTURE, reinterpret_cast<const char *>(static_cast<uintptr_t>(drawEvent + 1)),
                   static_cast<int64_t>(offset | (static_cast<uint64_t>(upsideDown ? 1 : 0) << 32)));
+}
+
+void SetHeapSampling(bool enabled)
+{
+    heapSampling.store(enabled, std::memory_order_relaxed);
 }
 
 void Snapshot()

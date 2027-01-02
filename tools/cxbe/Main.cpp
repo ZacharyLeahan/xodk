@@ -27,7 +27,11 @@ int main(int argc, char *argv[])
     char szTitleId[OPTION_LEN + 1] = "";
     char szLimit64MB[OPTION_LEN + 1] = "yes";
     char szTitleVersion[OPTION_LEN + 1] = "";
-    uint32 titleId = 0xFFFF0002;
+    char szTitleImage[OPTION_LEN + 1] = "";
+    char szSaveImage[OPTION_LEN + 1] = "";
+    char szInsertFile[OPTION_LEN + 1] = "";
+    std::vector<std::string> insertFiles;
+    uint32 titleId = 0x584F0000;  // XO-000
     uint32 titleVersion = 0;
     bool bRetail;
     bool bLimit64MB;
@@ -40,6 +44,8 @@ int main(int argc, char *argv[])
         { szMode, "MODE", "{debug|retail}" },       { szLogo, "LOGO", "filename" },
         { szDebugPath, "DEBUGPATH", "path" },       { szTitleId, "TITLEID", "{XX-NNN|hex}" },
         { szLimit64MB, "LIMIT64MB", "{yes|no}" },   { szTitleVersion, "TITLEVERSION", "number" },
+        { szTitleImage, "TITLEIMAGE", "filename" }, { szSaveImage, "SAVEIMAGE", "filename" },
+        { szInsertFile, "INSERTFILE", "name=filename (repeatable)", &insertFiles },
         { NULL }
     };
 
@@ -69,7 +75,7 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
-    // a title ID is two letters and a number ("XO-001": 'O' 'X' in the high half, 1 in the low half) or eight hex digits
+    // a title ID is two letters and a number ("XO-001": 'X' 'O' in the high half, 1 in the low half) or eight hex digits
     if(szTitleId[0] != '\0')
     {
         char letters[2];
@@ -142,7 +148,78 @@ int main(int argc, char *argv[])
             LogoPtr = &logo;
         }
 
-        Xbe *XbeFile = new Xbe(ExeFile, szXbeTitle, titleId, bRetail, LogoPtr, szDebugPath, bLimit64MB, titleVersion);
+        // files go into the Xbe as sections of their own, after the Exe's sections and never preloaded: the title
+        // image and the save image (each an XPR0 file) as "$$XTIMAGE" and "$$XSIMAGE", then each INSERTFILE under the
+        // name it gives ("-INSERTFILE:ca_bundle=roots.pem"), in the order they were given
+        struct FileToInsert
+        {
+            std::string sectionName;
+            std::string filename;
+            std::string option;
+        };
+        std::vector<FileToInsert> filesToInsert;
+        if(szTitleImage[0] != '\0')
+            filesToInsert.push_back({ "$$XTIMAGE", szTitleImage, "TITLEIMAGE" });
+        if(szSaveImage[0] != '\0')
+            filesToInsert.push_back({ "$$XSIMAGE", szSaveImage, "SAVEIMAGE" });
+        for(const std::string &insertFile : insertFiles)
+        {
+            size_t separator = insertFile.find('=');
+            if(separator == std::string::npos || separator == 0 || separator > XBE_SECTION_NAME_LEN ||
+               separator + 1 >= insertFile.size())
+            {
+                snprintf(szErrorMessage, ERROR_LEN, "invalid INSERTFILE %.100s (name=filename, a name of 1 to %d characters)",
+                         insertFile.c_str(), XBE_SECTION_NAME_LEN);
+                goto cleanup;
+            }
+            filesToInsert.push_back(
+                { insertFile.substr(0, separator), insertFile.substr(separator + 1), "INSERTFILE" });
+        }
+
+        // a section is found by its name, the first of that name: none may be there twice
+        for(size_t first = 0; first < filesToInsert.size(); first++)
+        {
+            bool taken = false;
+            for(size_t second = first + 1; second < filesToInsert.size(); second++)
+                taken =
+                    taken || filesToInsert[first].sectionName == filesToInsert[second].sectionName;
+            for(uint32 v = 0; v < ExeFile->m_Header.m_sections; v++)
+                taken = taken || strncmp(filesToInsert[first].sectionName.c_str(),
+                                         (const char *)ExeFile->m_SectionHeader[v].m_name, 8) == 0;
+            if(taken)
+            {
+                snprintf(szErrorMessage, ERROR_LEN, "two sections named %.100s",
+                         filesToInsert[first].sectionName.c_str());
+                goto cleanup;
+            }
+        }
+
+        std::vector<XbeInsertedFile> insertedFiles;
+        for(const FileToInsert &file : filesToInsert)
+        {
+            XbeInsertedFile inserted = { file.sectionName.c_str(), {} };
+            FILE *insertedFile = fopen(file.filename.c_str(), "rb");
+            if(insertedFile != nullptr)
+            {
+                uint08 buffer[4096];
+                size_t count;
+                while((count = fread(buffer, 1, sizeof(buffer), insertedFile)) > 0)
+                    inserted.bzData.insert(inserted.bzData.end(), buffer, buffer + count);
+                fclose(insertedFile);
+            }
+
+            if(inserted.bzData.empty())
+            {
+                snprintf(szErrorMessage, ERROR_LEN, "Could not read the %s file %.100s",
+                         file.option.c_str(), file.filename.c_str());
+                goto cleanup;
+            }
+
+            insertedFiles.push_back(inserted);
+        }
+
+        Xbe *XbeFile = new Xbe(ExeFile, szXbeTitle, titleId, bRetail, LogoPtr, szDebugPath, bLimit64MB, titleVersion,
+                               &insertedFiles);
 
         if(XbeFile->GetError() != 0)
         {

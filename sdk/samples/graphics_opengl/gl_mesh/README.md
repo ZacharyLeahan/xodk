@@ -11,4 +11,4 @@ holds the gpu_mesh sample's pose, so captures of the two compare.
 
 **Controls:** A (or Space) holds the pose again or lets it go, BACK (or Escape) ends the title.
 
-Written for XODK. It draws the gpu_mesh sample's `verts.h` and `texture.h` (graphics_gpu/gpu_mesh), XODK's own model and texture.
+Written for XODK. It draws the gpu_mesh sample's `vertices.h` and `texture.h` (graphics_gpu/gpu_mesh), XODK's own model and texture.

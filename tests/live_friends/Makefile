@@ -7,7 +7,7 @@
 # change for the length of the run. The runner works on copies of the xemu folders; on a console, use one whose
 # accounts and clock may change.
 XODK_TITLE := Live friends test
-XODK_TITLE_ID := XO-988
+XODK_TITLE_ID := XK-988
 XODK_TITLE_VERSION := 1
 XODK_SOURCES := main.cpp
 

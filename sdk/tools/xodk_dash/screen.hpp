@@ -6,14 +6,17 @@
 // (<xodk/ui/ui.hpp>) in Vegur Regular, on a canvas 480 units tall: 640 wide at 480p, 854 at 720p (when the console
 // offers it).
 //
-// Under the logo, a panel with the console's address (FTP) and the debugger's (DEBUGGER); under it five tabs, each with
-// the rest of the screen to itself: TITLES (each title folder's titles), IP ADDRESS (the console's network settings and
+// Under the logo, a panel with the console's address (FTP) and the debugger's (DEBUGGER); under it six tabs, each with
+// the rest of the screen to itself: TITLES (each title folder's titles), XBOX LIVE (two panels: the Xbox Live service the
+// console signs in to, chosen by its DNS servers, and the stored Xbox Live profiles of the highlighted service with
+// their actions; a profile opens in a dialog with its facts and its friends), IP ADDRESS (the console's network settings and
 // the debugger's address, typed on the on-screen keyboard), EXTENSIONS (OXOS's kernel extensions and their states, each
 // turned on or off with its radio buttons), ACTIVITY LOG and EXIT (dashboard, reboot, power off); the console card with
 // its lamps beside them all, and the dash's version under the tabs' box.
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -24,18 +27,24 @@
 #include <xodk/ui/ui.hpp>
 #include "address_settings.hpp"
 #include "extensions.hpp"
+#include "live_friends.hpp"
+#include "live_messages.hpp"
+#include "live_profiles.hpp"
+#include "live_services.hpp"
+#include "title_tree.hpp"
 #include "titles.hpp"
 
 namespace dash::screen {
 
 enum class Tab : uint8_t {
     TITLES,
+    LIVE,
     ADDRESS,
     EXTENSIONS,
     LOG,
     EXIT,
 };
-inline constexpr int TAB_COUNT = 5;
+inline constexpr int TAB_COUNT = 6;
 
 // The EXIT tab's buttons: OXOS's Boot Manager first when the console has it (ListExitActions).
 enum class ExitAction : uint8_t {
@@ -83,6 +92,73 @@ struct AddressEditor {
     return editor.values != editor.saved || editor.debugger != editor.savedDebugger;
 }
 
+// A text being typed on the widgets' modal keyboard, over whatever tab is shown.
+struct TextEntry {
+    bool open = false;
+    xodk::ui::KeyboardState keyboard;  // its title names what is typed
+    xodk::ui::TextBoxState box;
+};
+
+// A page of text fields with a button, as the widgets' modal form page, over whatever tab is shown (ADD's and
+// RECOVER's pages). The fields point into boxes, which stays as it is while the page is open.
+struct FormPage {
+    bool open = false;
+    std::string title;
+    std::vector<xodk::ui::TextBoxState> boxes;  // each text field's text, in the fields' order
+    std::vector<xodk::ui::Field> fields;        // the text fields, then the button
+    int selected = 0;                           // the selected field
+    std::string line;                           // under the rows: why the button cannot be pressed, or what the
+                                                // highlighted empty field looks like; empty for none
+    bool lineIsHint = false;                    // the line is such a hint: drawn dim, not as a warning
+};
+
+// The XBOX LIVE tab's profile dialog over the screen (live_friends.hpp): a profile's facts and DELETE at the left,
+// its friends at the right. The texts are made as the dialog opens and as its state changes, never in a frame.
+// The page of messages over the profile dialog, in its frame.
+enum class MessagePage : uint8_t {
+    NONE,
+    CHAT,     // the messages with one user
+    COMPOSE,  // a message to several friends
+};
+
+// The messages of the gamertag the profile dialog shows, while it is logged in.
+struct MessagesView {
+    MessagePage page = MessagePage::NONE;
+    std::string problem;                                      // why the messages could not be listed; empty when they were
+    bool listed = false;                                      // the service has given the list
+    std::vector<live_messages::Conversation> conversations;   // the INBOX tab's rows
+    std::string inboxTab;                                     // the tab's name, with the number of unread messages
+    std::string status;                                       // over the page's button: what is being sent, what failed
+    uint64_t chatUser = 0;                                    // the chat's other user
+    std::string chatHeading;                                  // and its gamertag
+    std::vector<live_messages::Line> chat;                    // the chat's lines, the oldest first
+    uint32_t chatRevision = 0;                                // counts the changes to chat: its lines are wrapped again after one
+    live_messages::ChatFocus chatFocus;
+    live_messages::Compose compose;
+    int minutesFromUtc = 0;                                   // the console's time zone, for the times
+};
+
+struct ProfileDialog {
+    bool open = false;
+    uint64_t user = 0;                       // the profile it shows
+    std::string heading;                     // the dialog's heading: "GAMERTAG: " and the gamertag as stored
+    std::vector<live_profiles::Fact> facts;  // the left pane's lines
+    live_profiles::ActionState deleteState;  // whether DELETE can be pressed, and why not
+    bool hasPasscode = false;                // the profile has a pass code
+    bool stays = false;                      // STAY LOGGED IN is ticked
+    live_friends::Phase phase = live_friends::Phase::UNAVAILABLE;  // what the right pane shows
+    std::string line;                        // the right pane's line while it lists nothing: why, or what it waits for
+    std::string detail;                      // under that line: a failure's reason
+    const char *status = "";                 // over the pane's button: a request that runs ("SENDING REQUEST...")
+    std::array<live_friends::Entry, live_friends::MOST_FRIENDS> friends{};  // the list, in Live's order
+    size_t friendCount = 0;
+    live_friends::TitleNames titleNames;     // the titles the friends were seen in, named once for the dialog's life
+    live_friends::Focus focus;               // the highlight
+    live_messages::PaneTab tab = live_messages::PaneTab::FRIENDS;  // the right pane's tab, once the friends are listed
+    MessagesView messages;
+    int passcodeInputs = 0;                  // the pass code's inputs taken so far, while it is entered
+};
+
 // One direction's transfers as the screen shows them.
 struct TransferView {
     int running;            // 0: nothing moves this way
@@ -96,12 +172,34 @@ struct TransferView {
 // from where it is kept.
 struct View {
     Tab tab = Tab::TITLES;
-    titles::TitleList titleList;        // the title folders' titles and subfolders, as far as they were read
-    std::set<std::string> openFolders;  // the TITLES tab's open folders (TitleNode keys)
-    uint32_t treeRevision = 0;          // counts the changes to titleList and openFolders: the tree is made again after one
+    titles::TitleList titleList;        // the title folders' entries and titles, as far as they were read
+    OpenFolders openFolders;            // the TITLES tab's open folders (TitleNode keys)
+    uint32_t treeRevision = 0;          // counts the changes to openFolders: the tree is made again after one, as after a
+                                        // change of the list's structure
     std::string selectedNode;           // the TITLES tab's selected node (its key), the first when none
     int deleteTitle = -1;               // the title (in titles) whose folder the delete box is about
+    std::string deleteFolder;           // that folder's path: the question stays about it when the list is read again
     AddressEditor address;
+    live_profiles::Pane livePane = live_profiles::Pane::SERVICE;  // the XBOX LIVE tab's panel that has the focus
+    int liveSelected = 0;                          // the highlighted row of the services panel, whose profiles are listed
+    bool liveOnButton = false;                     // the focus is on that row's REGISTER or UNREGISTER, not on the row
+    std::vector<std::string> registeredDomains;    // the services' domains the console holds a machine account for,
+                                                   // read with consoleAccount
+    live_profiles::Selection liveProfile;          // the profiles panel's highlight: a row of the list, or an action under it
+    std::vector<live_profiles::Profile> profiles;  // the console's stored users, read as the tab opens and after a delete
+    uint64_t loginUser = 0;                        // the profile that is logged in or logs in; 0 for none
+    bool loginDone = false;                        // it is logged in
+    std::string loginFailure;           // why the login at the dash's start failed, on the XBOX LIVE tab's last line; empty for none
+    xodk::ui::Toast loginToast;                    // its login, its end and what arrives for it, across the logo
+    std::string loginLine;                         // then who and where, for the screen's top right; empty while none is
+    uint32_t profilesRevision = 0;                 // counts the readings of profiles: their rows' text is made again after one
+    live_profiles::ConsoleAccountLine consoleAccount;  // the console's machine account, read as the tab opens and after
+                                                       // what may change it (a sign-in, ADD, RECOVER, a service switch)
+    std::string accountBusyText;       // the work on the console's account that runs: the tab is veiled with it; empty for none
+    std::string notRegisteredLine;     // the active service refused the console when it was asked: the foot line, in place
+                                       // of the mismatch's, until a service is enabled or the stored account changes
+    live_profiles::ConfigStatus configStatus = live_profiles::ConfigStatus::UNKNOWN;  // whether it is the active
+                                                                                      // service's, judged then too
     size_t logScroll = 0;  // log lines scrolled back from the newest
     int extensionSelected = 0;  // the selected row of the EXTENSIONS tab (one past the list: its buttons)
     int extensionColumn = FIRST_COLUMN;  // ON or OFF on an extension's row, APPLY or RESET on the buttons
@@ -113,7 +211,15 @@ struct View {
     std::string question;           // a question answered with A (yes) or B (no) over the tab, empty when none
     bool questionIsNotice = false;  // the question is a notice: A or B closes it
     bool questionIsWait = false;    // the question is a wait the dash ends itself: no buttons
-    std::string questionDetail;     // a line under it in small text, empty when none
+    bool questionIsWarning = false; // the question is a warning: drawn as one, with questionAlert
+    std::string questionDetail;     // lines under it in small text ("\n" between them), empty when none
+    std::string questionAlert;      // a line under those in the dialog's colour, empty when none
+    bool questionKeepsCase = false; // question and questionDetail are drawn as written (an e-mail address), not in capitals
+    std::string questionAlternative;  // a third answer on X ("NO"): B's is then CANCEL; empty when there is none
+    bool questionCancellable = false; // a wait that B cancels
+    TextEntry entry;                // a text typed on the modal keyboard over the tab (a new profile's gamertag)
+    FormPage page;                  // a page of fields under that keyboard (ADD's and RECOVER's)
+    ProfileDialog profileDialog;    // a profile's facts and friends over the screen, under the keyboard and the questions
     std::string deleteRefusal;      // why it cannot be deleted (the dash runs from it), empty when it can
     bool launching = false;
     std::string message;   // what is starting, while launching
@@ -130,40 +236,73 @@ void Close();
 
 [[nodiscard]] bool IsOpen();
 
+// The width a notice over the tab (or, with the profile dialog open, over the screen) has for one line of its title,
+// and a text's width as that line measures it: in the theme's font at scale 1, which a title too long for the large
+// font goes down to before it takes more lines.
+[[nodiscard]] float GetNoticeTextWidth(const View &view);
+[[nodiscard]] float MeasureNoticeText(std::string_view text);
+
+// The side, in texels, the titles' pictures are scaled down to as they are read (titles::BeginList): the pixels a tree
+// row draws a picture over, or the next power of two above (32 at 720p, 16 at 480p), so that a picture is never
+// minified to less than half its texels.
+[[nodiscard]] uint32_t GetTitlePictureSide();
+
+// Makes the texture of title's picture, which a job read (canvas::CreateTexture on the scaled-down pixels), when a row
+// near the selected one still shows the title; a picture nobody waits for any more is dropped. At most
+// titles::MAX_TITLE_PICTURES textures are held, those of the rows around the selected one: the texture of a row that
+// moves out of that band is written over with the next picture that comes (canvas::UpdateTexture), so scrolling makes
+// no new textures. Call it before the frame is drawn, as the main loop's step of the list does. False only when the
+// picture was wanted and no texture could be made of it.
+[[nodiscard]] bool AddTitlePicture(const View &view, int title, const titles::TitlePicture &picture);
+
+// Destroys every picture's texture: the list was begun anew, and its titles' numbers mean other titles.
+void DropTitlePictures();
+
 // How many lines the ACTIVITY LOG tab shows, for scrolling by a page.
 [[nodiscard]] size_t GetLogLinesShown();
 
-// The TITLES tab's tree as it shows now: each title folder, under an open one its subfolders and its titles' folders,
-// under an open subfolder the same again, under an open title's folder its XBEs.
-enum class TitleNodeKind : uint8_t {
-    TITLE_FOLDER,  // a title folder of xodk_dash.ini, "F:\Games"
-    SUBFOLDER,     // a folder in it with no XBE of its own, "F:\Games\Racing"
-    FOLDER,        // a title's folder, "F:\Games\Some Title"
-    XBE,           // an XBE in that
-};
+// The TITLES tab's rows (title_tree.hpp) as the screen keeps them: made again when the tree changes (a folder opens,
+// names arrive), and row by row as details arrive. The main thread reads them for the pad, and never lists the rows
+// itself.
+[[nodiscard]] const std::vector<TitleNode> &GetTitleNodes(const View &view);
 
-struct TitleNode {
-    TitleNodeKind kind;
-    int depth;          // 0 for a title folder
-    std::string key;    // TitleNodeKey: the same node after the list is read again
-    std::string label;  // a title folder's path, a folder's name, an XBE's file name
-    int title;          // the XBE (in View::titleList); for a title's folder its first XBE; -1 for the other folders
-    bool open;          // a folder showing what is in it
-    bool deploy;        // the deploy folder, or in it
-    int count;          // a title folder's titles, a folder's XBEs
-    std::string path;   // a folder's or an XBE's path as the console spells it
-    std::string location;  // the title folder it is under (its own path for a title folder)
-};
+// What the title list should read first for the rows around the selected one, and the pictures those rows wait for
+// (titles::ChooseJob).
+[[nodiscard]] const titles::Focus &GetTitleFocus(const View &view);
 
-[[nodiscard]] std::vector<TitleNode> ListTitleNodes(const View &view);
-
-// A TitleNode's key: a title folder's is its path in lower case; a node under one adds '>' and its path from there
-// ("e:\\games>racing\\kart"), so a folder under two title folders (E:\\ and E:\\Games) is two nodes.
-[[nodiscard]] std::string TitleNodeKey(const std::string &location, const std::string &path = {});
+// An address row's name ("DNS 1", "DEBUGGER ADDRESS"), as the keyboard's title while the row is typed; empty for the
+// other rows.
+[[nodiscard]] const char *GetAddressRowLabel(int row);
 
 // Whether row is shown on the IP ADDRESS tab, and whether it can be selected (an address only while its mode is STATIC).
 [[nodiscard]] bool IsAddressRowShown(const AddressEditor &editor, int row);
 [[nodiscard]] bool IsAddressRowSelectable(const AddressEditor &editor, int row);
+
+// The XBOX LIVE tab's rows: Default, then xodk_dash.ini's services or the built-in ones.
+[[nodiscard]] std::vector<live_services::Service> ListLiveServices();
+
+// Whether the XBOX LIVE tab can be used now, by the network's state as the console card shows it, and why not. Cheap:
+// asked every frame.
+[[nodiscard]] live_profiles::Availability GetLiveAvailability();
+
+// Whether the XBOX LIVE tab takes presses: not without a network, and not while the dash works on the console's
+// account (live_profiles::GetTabAvailability).
+[[nodiscard]] live_profiles::Availability GetLiveTabAvailability(const View &view);
+
+// The details dialog's lines for the service on row (live_services::DescribeDetails).
+[[nodiscard]] std::string DescribeLiveService(const AddressEditor &editor, int row);
+
+// The row of the active service: the one the saved DNS servers are, or -1 when they are no service's.
+[[nodiscard]] int FindActiveLiveService(const AddressEditor &editor);
+
+// The name of the Live service whose first DNS server is values' DNS 1, or empty: for no service's, and while the DNS
+// servers are the network's own.
+[[nodiscard]] std::string FindDnsServiceName(const address_settings::Editable &values);
+
+// values' DNS servers as the Live services' rules take them, and setting written into the editor's values (the saved
+// servers put back when it is the network's own, so going back to the saved choice leaves no change pending).
+[[nodiscard]] live_services::DnsSetting GetDnsSetting(const address_settings::Editable &values);
+void SetDnsSetting(AddressEditor &editor, const live_services::DnsSetting &setting);
 
 // Whether extension is to be on: as its radio buttons were set, else as oxos_extensions.ini has it.
 [[nodiscard]] bool IsWantedOn(const View &view, const extensions::Extension &extension);

@@ -800,6 +800,16 @@ void WriteIndexPairs(gpu::PushBuffer &push, const uint8_t *indices, uint32_t fir
     }
 }
 
+// Asks for the cache lines of bytes from data on, so that they come from memory side by side while the copy that follows
+// runs, not one after the other as it reaches each: a static mesh's indices are seldom in the processor's caches. Into
+// both caches: the non-temporal hint slowed long index lists already in the second-level cache by about 10%.
+void PrefetchIndices(const uint8_t *data, size_t bytes)
+{
+    constexpr size_t CACHE_LINE_BYTES = 32;
+    for (size_t offset = 0; offset < bytes; offset += CACHE_LINE_BYTES)
+        _mm_prefetch(reinterpret_cast<const char *>(data + offset), _MM_HINT_T0);
+}
+
 void WriteIndices(DrawWriter &writer, const uint8_t *indices, GLenum type, uint32_t count, uint32_t base)
 {
     uint32_t pairs = count / 2;
@@ -807,6 +817,8 @@ void WriteIndices(DrawWriter &writer, const uint8_t *indices, GLenum type, uint3
         uint32_t headerWords = std::min(WORDS_PER_HEADER, pairs - first);
         gpu::PushBuffer &push = writer.Room(1 + headerWords);
         push.Header(gpu::SameMethod(NV097_ARRAY_ELEMENT16), headerWords);
+        size_t pairBytes = size_t{2} * IndexBytes(type);
+        PrefetchIndices(indices + first * pairBytes, headerWords * pairBytes);
         if (type == GL_UNSIGNED_SHORT)
             WriteShortIndexPairs(push, indices, first, headerWords, base);
         else if (type == GL_UNSIGNED_BYTE)

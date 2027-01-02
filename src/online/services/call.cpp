@@ -73,7 +73,7 @@ CallResult Call::Start(PacketLink *link, const CallTarget &target, const CallSet
     connectionSettings.remotePort = target.port;
     connectionSettings.initialSequenceNumber = settings.initialSequenceNumber;
     connection.Open(link, connectionSettings, std::span(requestHead).first(headBytes), body, now);
-    deadline = now + CALL_TIMEOUT;
+    deadline = now + settings.timeout;
     result = connection.GetState() == ConnectionState::LINK_DOWN ? CallResult::LINK_DOWN : CallResult::RUNNING;
     return result;
 }

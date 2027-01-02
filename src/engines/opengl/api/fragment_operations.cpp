@@ -9,6 +9,7 @@
 
 #include "engines/opengl/api/api.h"
 
+#include "engines/opengl/state/display_lists.h"
 #include <algorithm>
 
 namespace xodk::graphics::gl {
@@ -168,6 +169,8 @@ void BlendEquations(GLenum rgb, GLenum alpha)
 
 extern "C" void APIENTRY glAlphaFunc(GLenum function, GLclampf reference)
 {
+    if (RecordInList([=] { glAlphaFunc(function, reference); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -185,36 +188,50 @@ extern "C" void APIENTRY glAlphaFunc(GLenum function, GLclampf reference)
 
 extern "C" void APIENTRY glStencilFunc(GLenum function, GLint reference, GLuint mask)
 {
+    if (RecordInList([=] { glStencilFunc(function, reference, mask); }))
+        return;
     StencilFunction(0, function, reference, mask);
 }
 
 extern "C" void APIENTRY glStencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint mask)
 {
+    if (RecordInList([=] { glStencilFuncSeparate(face, function, reference, mask); }))
+        return;
     StencilFunction(face, function, reference, mask);
 }
 
 extern "C" void APIENTRY glStencilOp(GLenum fail, GLenum depthFail, GLenum depthPass)
 {
+    if (RecordInList([=] { glStencilOp(fail, depthFail, depthPass); }))
+        return;
     StencilOperation(0, fail, depthFail, depthPass);
 }
 
 extern "C" void APIENTRY glStencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum depthPass)
 {
+    if (RecordInList([=] { glStencilOpSeparate(face, fail, depthFail, depthPass); }))
+        return;
     StencilOperation(face, fail, depthFail, depthPass);
 }
 
 extern "C" void APIENTRY glStencilMask(GLuint mask)
 {
+    if (RecordInList([=] { glStencilMask(mask); }))
+        return;
     StencilMask(0, mask);
 }
 
 extern "C" void APIENTRY glStencilMaskSeparate(GLenum face, GLuint mask)
 {
+    if (RecordInList([=] { glStencilMaskSeparate(face, mask); }))
+        return;
     StencilMask(face, mask);
 }
 
 extern "C" void APIENTRY glActiveStencilFaceEXT(GLenum face)
 {
+    if (RecordInList([=] { glActiveStencilFaceEXT(face); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -229,41 +246,51 @@ extern "C" void APIENTRY glActiveStencilFaceEXT(GLenum face)
 
 extern "C" void APIENTRY glBlendFunc(GLenum source, GLenum destination)
 {
+    if (RecordInList([=] { glBlendFunc(source, destination); }))
+        return;
     BlendFunctions(source, destination, source, destination);
 }
 
 extern "C" void APIENTRY glBlendFuncSeparate(GLenum sourceRgb, GLenum destinationRgb, GLenum sourceAlpha, GLenum destinationAlpha)
 {
+    if (RecordInList([=] { glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha); }))
+        return;
     BlendFunctions(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
 }
 
 extern "C" void APIENTRY glBlendFuncSeparateEXT(GLenum sourceRgb, GLenum destinationRgb, GLenum sourceAlpha, GLenum destinationAlpha)
 {
-    BlendFunctions(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
+    glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
 }
 
 extern "C" void APIENTRY glBlendEquation(GLenum mode)
 {
+    if (RecordInList([=] { glBlendEquation(mode); }))
+        return;
     BlendEquations(mode, mode);
 }
 
 extern "C" void APIENTRY glBlendEquationEXT(GLenum mode)
 {
-    BlendEquations(mode, mode);
+    glBlendEquation(mode);
 }
 
 extern "C" void APIENTRY glBlendEquationSeparate(GLenum rgb, GLenum alpha)
 {
+    if (RecordInList([=] { glBlendEquationSeparate(rgb, alpha); }))
+        return;
     BlendEquations(rgb, alpha);
 }
 
 extern "C" void APIENTRY glBlendEquationSeparateEXT(GLenum rgb, GLenum alpha)
 {
-    BlendEquations(rgb, alpha);
+    glBlendEquationSeparate(rgb, alpha);
 }
 
 extern "C" void APIENTRY glBlendColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha)
 {
+    if (RecordInList([=] { glBlendColor(red, green, blue, alpha); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;
@@ -284,6 +311,8 @@ extern "C" void APIENTRY glBlendColorEXT(GLclampf red, GLclampf green, GLclampf 
 
 extern "C" void APIENTRY glLogicOp(GLenum operation)
 {
+    if (RecordInList([=] { glLogicOp(operation); }))
+        return;
     Context *context = ContextForCommand();
     if (context == nullptr)
         return;

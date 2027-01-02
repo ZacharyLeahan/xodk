@@ -466,8 +466,11 @@ void ResolveFixedFunctionDependencies(Context &context)
     if (clipping && stagesTouched)
         context.MarkDirty(Dirty::CLIP_PLANES);
     // TEXTURE_UNITS sends each stage's own enable (stages the clip planes gave up go off), then CLIP_PLANES enables theirs.
+    // Set-ups are kept only while no clip plane has a stage (CombinerSetupReusable), so they stay when none does: another
+    // client's drawing and the GL's own passes mark every group.
     if (context.IsDirty(Dirty::CLIP_PLANES)) {
-        InvalidateCombinerSetups(context);
+        if (clipping)
+            InvalidateCombinerSetups(context);
         context.MarkDirty(Dirty::TEXTURE_UNITS);
     }
     // The logic operation turns blending off, and the blend factors follow the colour mask.

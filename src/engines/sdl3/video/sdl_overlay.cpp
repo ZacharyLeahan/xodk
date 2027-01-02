@@ -218,10 +218,9 @@ struct HeldPad {
     uint32_t held;
 };
 
-// The pads' held buttons, by unique id; when the hubs were last walked; whether the USB host was started here.
+// The pads' held buttons, by unique id, and when the hubs were last walked.
 HeldPad heldPads[input::xid::MAX_DEVICES];
 Uint64 lastHubPoll = 0;
-bool padsStarted = false;
 
 uint32_t ButtonsOf(const input::xid::GamepadReport &report)
 {
@@ -298,11 +297,8 @@ HeldPad &HeldPadOf(uint32_t uniqueId)
 
 void StartPads()
 {
-    if (padsStarted)
-        return;
     input::usb::Start();
     input::xid::RegisterDriver();
-    padsStarted = true;
 }
 
 void ForgetHeldButtons()

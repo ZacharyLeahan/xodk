@@ -16,6 +16,8 @@ An unplayable file: `Open` returns `MPEG2_NOT_SUPPORTED` and the debug output na
 
 - **Full screen with sound, in one call**, timed to the sound.
   - Seeks while it plays through `PlayOptions::control`: stop, seek to or by a time; it is given the position and duration.
+  - A video played at start-up, right after the controllers were started without waiting (`gamepad::Start(false)`), skips
+    pictures: 26 of 211 on a 1.4, and none with `PlayOptions::leadInMilliseconds` at 1000 or without controllers.
 - **Decoded frame by frame** and drawn by the title with the GPU's colour conversion.
   - Seeks with `Seek`. A program stream has no index: the place is found from its time stamps in a few reads.
   - Decoding resumes at the next intra picture, within about a group of pictures of the time asked for.

@@ -110,6 +110,8 @@ constexpr CacheShape SERVICE_SHAPE = MakeShape(40, 1, SERVICE_INDEX_BYTES, SERVI
 constexpr CacheShape FRIENDS_SHAPE = MakeShape(LIST_SLOTS, 0, LIST_INDEX_BYTES, LIST_KEY_BYTES, FRIENDS_RECORD_BYTES);
 constexpr CacheShape MUTED_USERS_SHAPE = MakeShape(LIST_SLOTS, 0, LIST_INDEX_BYTES, LIST_KEY_BYTES, MUTED_USERS_RECORD_BYTES);
 constexpr CacheShape ACCEPTED_INVITE_SHAPE = MakeShape(1, 0, ACCEPTED_INVITE_INDEX_BYTES, ACCEPTED_INVITE_KEY_BYTES, 0);
+constexpr CacheShape MACHINE_ACCOUNTS_SHAPE =
+    MakeShape(MACHINE_ACCOUNT_SLOTS, 0, MACHINE_ACCOUNT_KEY_BYTES, MACHINE_ACCOUNT_KEY_BYTES, keys::ACCOUNT_RECORD_BYTES);
 
 // The sizes other clients' files have.
 static_assert(LOGON_TIMES_SHAPE.firstIndexOffset == 54 && LOGON_TIMES_SHAPE.fileBytes == CACHE_SECTOR_BYTES);
@@ -159,6 +161,8 @@ const CacheShape &GetCacheShape(CacheKind kind)
         return FRIENDS_SHAPE;
     case CacheKind::MUTED_USERS:
         return MUTED_USERS_SHAPE;
+    case CacheKind::MACHINE_ACCOUNTS:
+        return MACHINE_ACCOUNTS_SHAPE;
     case CacheKind::ACCEPTED_INVITE:
         break;
     }
@@ -393,6 +397,30 @@ Result FindCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::
     return Result::SUCCESS;
 }
 
+Result ReadCacheSlot(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<const std::byte> file, size_t slot,
+                     std::span<std::byte> indexData, std::span<std::byte> record)
+{
+    const CacheShape &shape = GetCacheShape(kind);
+    if (file.size() != shape.fileBytes || indexData.size() != shape.indexDataBytes || record.size() != shape.recordBytes)
+        return Result::WRONG_SIZE;
+    if (slot >= shape.slotCount)
+        return Result::MISSING;
+    size_t entry = LocateIndexEntry(shape, slot);
+    std::byte mark = ReadPayloadByte(file, entry);
+    if (mark == FREE_MARK)
+        return Result::MISSING;
+    ReadPayload(file, entry + INDEX_ENTRY_DATA_OFFSET, indexData);
+    if (shape.recordBytes == 0)
+        return Result::SUCCESS;
+    size_t area = LocateRecordArea(shape, slot);
+    bool recordWhole = AreSectorsSigned(hardDiskKey, file, area, shape.recordAreaBytes) && ReadPayloadByte(file, area) == mark &&
+                       ReadPayloadByte(file, area + shape.recordAreaBytes - 1) == mark;
+    if (!recordWhole)
+        return Result::MISSING;
+    ReadPayload(file, area + 1, record);
+    return Result::SUCCESS;
+}
+
 Result StoreCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file, std::span<const std::byte> indexData,
                        std::span<const std::byte> record)
 {
@@ -444,6 +472,28 @@ Result DeleteCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std
     if (shape.recentItemCount != 0 && ReadPayloadByte(file, HEADER_BYTES) != FREE_MARK && ReadPayloadWord(file, HEADER_BYTES + 1) == slot)
         WritePayloadByte(file, HEADER_BYTES, FREE_MARK);
     SignSectors(hardDiskKey, file, 0, shape.recordsOffset);
+    return Result::SUCCESS;
+}
+
+Result DeleteCacheEntries(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file, bool *changed)
+{
+    const CacheShape &shape = GetCacheShape(kind);
+    *changed = false;
+    if (file.size() != shape.fileBytes)
+        return Result::WRONG_SIZE;
+    for (size_t slot = 0; slot < shape.slotCount; slot++) {
+        size_t entry = LocateIndexEntry(shape, slot);
+        if (ReadPayloadByte(file, entry) == FREE_MARK)
+            continue;
+        WritePayloadByte(file, entry, FREE_MARK);
+        *changed = true;
+    }
+    if (shape.recentItemCount != 0 && ReadPayloadByte(file, HEADER_BYTES) != FREE_MARK) {
+        WritePayloadByte(file, HEADER_BYTES, FREE_MARK);
+        *changed = true;
+    }
+    if (*changed)
+        SignSectors(hardDiskKey, file, 0, shape.recordsOffset);
     return Result::SUCCESS;
 }
 

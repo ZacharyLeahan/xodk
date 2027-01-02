@@ -1757,6 +1757,19 @@ void UnloadFont(Font font)
     loadedFonts[static_cast<size_t>(font) - FONT_COUNT].reset();
 }
 
+bool HasGlyphs(Font font, const char *text)
+{
+    const LoadedFont *loaded = FindLoadedFont(font);
+    for (uint32_t character = StepUTF8(&text); character != 0; character = StepUTF8(&text)) {
+        FallbackGlyph found;
+        const bool drawn = loaded == nullptr ? character <= LAST_LOADED_CHARACTER
+                                             : HasOwnGlyph(*loaded, character) || FindFallbackGlyph(*loaded, character, false, &found);
+        if (!drawn)
+            return false;
+    }
+    return true;
+}
+
 void PrepareGlyphs(Font font, const char *text)
 {
     const LoadedFont *loaded = FindLoadedFont(font);

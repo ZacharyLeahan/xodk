@@ -9,10 +9,19 @@ ROUNDS ?= 5
 # how many times it goes through its rounds.
 FIRST_ROUND ?= 1
 REPEAT ?= 1
+# AUDIO_STATES=yes runs the audio round alone, once for each state the APU can be left in (main.cpp), and sets ROUNDS,
+# FIRST_ROUND and REPEAT for that itself.
+AUDIO_STATES ?= no
+ifeq ($(AUDIO_STATES),yes)
+override ROUNDS := 2
+override FIRST_ROUND := 2
+override REPEAT := 6
+XODK_CXXFLAGS_EXTRA += -DAUDIO_STATES=1
+endif
 # MODE_SET_DELAY, in microseconds, fixes how far into the mode set the mode-set round's leaver reboots; without it the
 # delay differs from run to run (0.2 to 40 ms).
 XODK_TITLE := Inherited hardware test
-XODK_TITLE_ID := XO-982
+XODK_TITLE_ID := XK-982
 XODK_SOURCES := main.cpp
 XODK_CXXFLAGS_EXTRA += -DEARLY_RESET_MODE=$(if $(filter no,$(EARLY_RESET)),0,$(if $(filter both,$(EARLY_RESET)),2,1)) -DROUND_COUNT=$(ROUNDS)
 XODK_CXXFLAGS_EXTRA += -DFIRST_ROUND_NUMBER=$(FIRST_ROUND) -DREPEAT_COUNT=$(REPEAT)

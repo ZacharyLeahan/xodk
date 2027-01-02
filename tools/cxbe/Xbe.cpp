@@ -33,9 +33,14 @@ static size_t BasenameOffset(const std::string &path)
 
 // construct via Exe file object
 Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bRetail, const std::vector<uint08> *logo,
-         const char *x_szDebugPath, bool x_bLimit64MB, uint32 x_titleVersion)
+         const char *x_szDebugPath, bool x_bLimit64MB, uint32 x_titleVersion,
+         const std::vector<XbeInsertedFile> *x_InsertedFiles)
 {
     ConstructorInit();
+
+    // the Exe's sections come first, as the linker ordered them; the inserted files follow at the end of the table
+    const uint32 dwExeSections = x_Exe->m_Header.m_sections;
+    const uint32 dwInsertedFiles = x_InsertedFiles ? static_cast<uint32>(x_InsertedFiles->size()) : 0;
 
     // The build time, or SOURCE_DATE_EPOCH when it is set (https://reproducible-builds.org/specs/source-date-epoch/), so two
     // builds of the same sources make the same XBE.
@@ -69,8 +74,8 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
         // this is a constant value
         m_Header.dwSizeofImageHeader = sizeof(m_Header);
 
-        // we'll have the same number of sections as the Exe
-        m_Header.dwSections = x_Exe->m_Header.m_sections;
+        // the Exe's sections, then one for each inserted file
+        m_Header.dwSections = dwExeSections + dwInsertedFiles;
 
         // the 64 MB limit is the LIMIT64MB option (xodk.mk's XODK_MEMORY_128MB)
         {
@@ -132,7 +137,7 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
             mrc += (m_Header.dwSections + 1) * 2;
 
             // make room for section names
-            for(uint32 v = 0; v < m_Header.dwSections; v++)
+            for(uint32 v = 0; v < dwExeSections; v++)
             {
                 uint32 s = 0;
 
@@ -140,6 +145,19 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
                     s++;
 
                 mrc += s + 1;
+            }
+
+            for(uint32 v = 0; v < dwInsertedFiles; v++)
+            {
+                size_t s = strlen((*x_InsertedFiles)[v].szSectionName);
+
+                if(s == 0 || s > XBE_SECTION_NAME_LEN)
+                {
+                    SetError("Invalid inserted file section name", true);
+                    goto cleanup;
+                }
+
+                mrc += static_cast<uint32>(s) + 1;
             }
         }
 
@@ -355,7 +373,7 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
 
         // write section headers / section names
         {
-            m_szSectionName = new char[m_Header.dwSections][9];
+            m_szSectionName = new char[m_Header.dwSections][XBE_SECTION_NAME_LEN + 1];
 
             m_SectionHeader = new SectionHeader[m_Header.dwSections];
 
@@ -379,24 +397,42 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
             {
                 printf("Xbe::Xbe: Generating Section Header %.04X...", v);
 
-                uint32 characteristics = x_Exe->m_SectionHeader[v].m_characteristics;
+                const bool bInserted = v >= dwExeSections;
+                const XbeInsertedFile *InsertedFile =
+                    bInserted ? &(*x_InsertedFiles)[v - dwExeSections] : nullptr;
 
                 memset(&m_SectionHeader[v].dwFlags, 0, sizeof(m_SectionHeader->dwFlags));
 
-                if(characteristics & IMAGE_SCN_MEM_WRITE)
-                    m_SectionHeader[v].dwFlags.bWritable = true;
-
-                if((characteristics & IMAGE_SCN_MEM_EXECUTE) ||
-                   (characteristics & IMAGE_SCN_CNT_CODE))
-                    m_SectionHeader[v].dwFlags.bExecutable = true;
-
-                m_SectionHeader[v].dwFlags.bPreload = true;
-                m_SectionHeader[v].dwVirtualAddr =
-                    x_Exe->m_SectionHeader[v].m_virtual_addr + m_Header.dwPeBaseAddr;
-
                 m_SectionHeader[v].dwRawAddr = SectionCursor;
 
+                // an inserted file: read only, never preloaded (the kernel maps nothing for it), on pages of its own
+                // after the section before it, every byte of the file kept
+                if(bInserted)
+                {
+                    m_SectionHeader[v].dwFlags.bInsertedFile = true;
+                    m_SectionHeader[v].dwVirtualAddr = RoundUp(
+                        m_SectionHeader[v - 1].dwVirtualAddr + m_SectionHeader[v - 1].dwVirtualSize, 0x1000);
+                    m_SectionHeader[v].dwSizeofRaw = static_cast<uint32>(InsertedFile->bzData.size());
+                    m_SectionHeader[v].dwVirtualSize = m_SectionHeader[v].dwSizeofRaw;
+                }
+                else
+                {
+                    uint32 characteristics = x_Exe->m_SectionHeader[v].m_characteristics;
+
+                    if(characteristics & IMAGE_SCN_MEM_WRITE)
+                        m_SectionHeader[v].dwFlags.bWritable = true;
+
+                    if((characteristics & IMAGE_SCN_MEM_EXECUTE) ||
+                       (characteristics & IMAGE_SCN_CNT_CODE))
+                        m_SectionHeader[v].dwFlags.bExecutable = true;
+
+                    m_SectionHeader[v].dwFlags.bPreload = true;
+                    m_SectionHeader[v].dwVirtualAddr =
+                        x_Exe->m_SectionHeader[v].m_virtual_addr + m_Header.dwPeBaseAddr;
+                }
+
                 // calculate sizeof_raw by locating the last non-zero value in the raw section data
+                if(!bInserted)
                 {
                     uint32 r = x_Exe->m_SectionHeader[v].m_sizeof_raw;
                     if(r > 0)
@@ -414,7 +450,11 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
                 }
 
                 // calculate virtual size
-                if(v < m_Header.dwSections - 1)
+                if(bInserted)
+                {
+                    // set with the file's size above
+                }
+                else if(v < dwExeSections - 1)
                     m_SectionHeader[v].dwVirtualSize =
                         x_Exe->m_SectionHeader[v + 1].m_virtual_addr -
                         x_Exe->m_SectionHeader[v].m_virtual_addr;
@@ -444,14 +484,18 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
                 {
                     uint32 s = 0;
 
-                    memset(secn, 0, 8);
+                    const char *szName = bInserted ? InsertedFile->szSectionName
+                                                   : reinterpret_cast<const char *>(x_Exe->m_SectionHeader[v].m_name);
+                    const uint32 dwMaxName = bInserted ? XBE_SECTION_NAME_LEN : 8;
 
                     m_SectionHeader[v].dwSectionNameAddr = hwc_secn;
-                    while(s < 8 && x_Exe->m_SectionHeader[v].m_name[s] != '\0')
+                    while(s < dwMaxName && szName[s] != '\0')
                     {
-                        m_szSectionName[v][s] = secn[s] = x_Exe->m_SectionHeader[v].m_name[s];
+                        m_szSectionName[v][s] = secn[s] = szName[s];
                         s++;
                     }
+
+                    secn[s] = '\0';
 
                     m_szSectionName[v][s] = '\0';
 
@@ -563,7 +607,10 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
 
                 memset(m_bzSection[v], 0, maxSize);
 
-                memcpy(m_bzSection[v], x_Exe->m_bzSection[v], RawSize);
+                if(v >= dwExeSections)
+                    memcpy(m_bzSection[v], (*x_InsertedFiles)[v - dwExeSections].bzData.data(), RawSize);
+                else
+                    memcpy(m_bzSection[v], x_Exe->m_bzSection[v], RawSize);
 
                 printf("OK\n");
             }
@@ -607,6 +654,14 @@ Xbe::Xbe(class Exe *x_Exe, const char *x_szTitle, uint32 x_titleId, bool x_bReta
             uint32 dwBaseDiff = m_Header.dwPeBaseAddr - x_Exe->m_OptionalHeader.m_image_base;
 
             uint08 *reloc = GetAddr(relo_addr + m_Header.dwPeBaseAddr);
+
+            // the headers (the section headers and names among them) lie before the first section; when they outgrow
+            // the room the Exe was linked with, its sections move, which only an Exe with relocations survives
+            if(dwBaseDiff != 0 && (relo_addr == 0 || relo_size == 0 || reloc == 0))
+            {
+                SetError("The Xbe headers do not fit before the first section, and the Exe has no relocations", true);
+                goto cleanup;
+            }
 
             // relocate, if necessary
             if(reloc != 0)

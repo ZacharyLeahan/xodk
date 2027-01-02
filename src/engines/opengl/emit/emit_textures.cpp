@@ -241,7 +241,7 @@ StageLevels LevelsOf(const TextureObject &texture)
 TextureObject::StageInputs StageInputsOf(const TextureObject &texture, TextureTarget target)
 {
     TextureObject::StageInputs inputs;
-    inputs.generation = textureLevelGeneration;
+    inputs.images = texture.imageSerial;
     inputs.memory = texture.storage.memory;
     inputs.format = texture.storage.format;
     inputs.swizzled = texture.storage.swizzled;
@@ -456,8 +456,9 @@ void ResolveTextureBindings(Context &context)
 {
     bool rebound = context.IsDirty(Dirty::TEXTURE_BINDINGS);
     if (rebound && (context.state.textureShaders.enabled || !context.stageSignaturesKnown)) {
-        // The texture shader reads its stages' textures in ways the signature does not cover.
-        MarkTexturesDirty(context);
+        // The texture shader reads its stages' textures in ways the signature does not cover; its set-ups are not kept
+        // (CombinerSetupReusable), and the kept ones stay.
+        MarkTextureStagesDirty(context);
     } else if (rebound && !(CombinersDirty(context) && context.IsDirty(Dirty::TEXTURE_MATRICES))) {
         // A stage whose texture reads differently (or that was turned on or off) takes another combiner set-up, one
         // built before for the same textures when there is one (emit/emitter.cpp).

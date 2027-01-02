@@ -1,5 +1,5 @@
 XODK_TITLE := Portable sockets test
-XODK_TITLE_ID := XO-951
+XODK_TITLE_ID := XK-951
 XODK_SOURCES := http_get.cpp
 include ../../xodk.mk
 

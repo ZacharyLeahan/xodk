@@ -67,13 +67,17 @@ Each was learned on a console or in a screenshot.
 6. **Fit every piece of text one way.** `ui::FitText` tries the scale, then wraps, then shortens with "..", as the
    widgets fit their own labels; never cut strings by hand (text is UTF-8: a byte cut breaks a letter). Keep words on
    screen short and plain, in the theme's capitals; names from the drives or the player go in a `ui::AsWrittenScope`.
+   A dialog's title grows over more lines: a name in one is shortened to `ui::GetDialogTextWidth` to stay on one.
 7. **Use the widget made for the job.** Settings: describe them once as `ui::Field`s pointing at the title's values,
    `ui::DrawForm` and `ui::PressForm` draw and answer them, and `PAST_END` hands the focus to the buttons below. Long
    lists: `ui::BeginList` (it scrolls, slides its bar, shortens). A grid or controls side by side: `ui::PressFocus`
    with the controls' rectangles, `ui::DrawFocusRing` for one with no highlight of its own. A page taller than its
    panel: `ui::BeginScroll` with `ui::ScrollToShow` for the focused part. Tabs: `ui::PressTabs`, contents sliding in
-   with `ui::GetTabSlide`. Values: `DrawSwitch` (on and off), `DrawSelector` (named choices, an amber colour for a
-   warning), `DrawSlider` (a range, its value beside it). A line of mixed styles: `ui::TextRun`s with `DrawRuns`.
+   with `ui::GetTabSlide`. A text to type: `ui::DrawModalKeyboard`, drawn last, with `keyboard.title` for what is
+   typed and `keyboard.pattern` for a code or an address with separators (`____-____`), never a keyboard laid into a
+   panel by hand. A name and a key answered together: `ui::DrawFormPage`. A tree row for a title: its icon in
+   `TreeNode::picture`, `dimmed` when what it names is not there. Values: `DrawSwitch` (on and off), `DrawSelector`
+   (named choices, an amber colour for a warning), `DrawSlider` (a range, its value beside it). A line of mixed styles: `ui::TextRun`s with `DrawRuns`.
 8. **Always say what the buttons do.** A hints row at the bottom names every button the screen takes, with the
    widgets' own hints where they have them (`ui::GetTabsHint`, `GetKeyboardHints`, `GetDialogHints`) and
    `ui::ArrowGlyph` for D-pad directions. Questions are dialogs (`QUESTION`, `WARNING` for what cannot be undone),

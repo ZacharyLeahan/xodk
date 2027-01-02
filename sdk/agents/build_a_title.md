@@ -25,7 +25,8 @@ afterwards (`optimize.md`), and every cut is the person's choice.
 
 1. **Decide the look** with the person before the code: the mood, the light (time of day, the key light, its colour),
    what shines, what reflects, what moves. Then give every surface and object a look from
-   [`docs/effects.md`](../docs/effects.md) (its first table maps looks to features, samples and costs).
+   [`docs/effects.md`](../docs/effects.md) (its first table maps looks to features, samples and costs). Ask about the
+   title's icon in the same conversation (`../AGENTS.md`, "A title's project").
 2. **Build on the default stack**, copying the samples' code (`gl_per_pixel_lighting`, `gl_shadow`, `gl_water`,
    `gl_glow`, `showcase/neon_alley`), not on fixed-function lighting with plans to upgrade.
 3. **Measure each pass** on a console (`gl::BeginPass`) and spend the frame: GPU time left under about 13 ms at 60 fps
@@ -172,7 +173,8 @@ since the last, so the number of draws and state changes matters more than the n
 - Buffer objects or display lists for anything that does not change every frame; 16-bit indices with
   `glDrawRangeElements`; vertex attributes as floats or 4-byte groups (3-byte colours are converted on the CPU every
   draw).
-- Models animated each frame: key frames in buffer objects blended in a vertex program; if the CPU writes their
+- Models animated each frame: key frames in buffer objects blended in a vertex program (0.5 to 1.3 MB a player model in
+  the Quake3 port, for 0.9 ms of CPU a frame: PERFORMANCE.md section 7); if the CPU writes their
   vertices, write them straight into a `GL_STREAM_DRAW` buffer with `glMapBufferRange` (unsynchronized, appending; the
   buffer invalidated when it wraps) and draw every pass from it: 158 to 107 µs per draw for a 1 089-vertex model on a 1.4
   (PERFORMANCE.md section 5). This pays only when the vertices are built in the mapping itself: a renderer that builds
@@ -219,7 +221,7 @@ indices stay below 65 536 per draw.
 
 | Need | Use | Read |
 |---|---|---|
-| sound effects, music | SDL_mixer on SDL audio, or APU voices directly (`xodk::audio::apu`: hardware mixing, pitch, envelopes, HRTF 3D); one-shot effects on a voice pool (`<xodk/audio/voice_pool.hpp>`: `CreateVoicePool`, `PlaySound`; voice stealing without a stall; per-voice gain and pan through `PoolSound` handles at 1.8 µs per call; playback rate limited to under 192 kHz, check `SetPitch`'s result and clamp Doppler; PERFORMANCE.md section 10), loops restarted with `RestartVoice`; a ported engine's software mixer is replaced by one pool voice per channel; balance them (gain staging in `docs/audio.md`) and keep the mix's peaks under about 60% of full scale: a console's analogue output distorts above it, heard as crackle on loud effects (leave `SetOutputGain` at 0 dB unless the mix is quiet) | [`docs/audio.md`](../docs/audio.md), `samples/audio/` |
+| sound effects, music | SDL_mixer on SDL audio, or APU voices directly (`xodk::audio::apu`: hardware mixing, pitch, envelopes, HRTF 3D); one-shot effects on a voice pool (`<xodk/audio/voice_pool.hpp>`: `CreateVoicePool`, `PlaySound`; voice stealing without a stall; per-voice gain and pan through `PoolSound` handles at 1.8 µs per call; playback rate limited to under 192 kHz, check `SetPitch`'s result and clamp Doppler; PERFORMANCE.md section 10), loops restarted with `RestartVoice`; effects that do not fit in memory as Xbox ADPCM (`bin/adpcm_encoder`, `--loop` for looping ones: 28% of 16-bit PCM, decoded by the voice; `docs/audio.md`); a ported engine's software mixer is replaced by one pool voice per channel; balance them (gain staging in `docs/audio.md`) and keep the mix's peaks under about 60% of full scale: a console's analogue output distorts above it, heard as crackle on loud effects (leave `SetOutputGain` at 0 dB unless the mix is quiet) | [`docs/audio.md`](../docs/audio.md), `samples/audio/` |
 | reverb and effects | the DSP (`xodk::audio::apu`, `<xodk/audio/effects.hpp>`): I3DL2 reverb, chains; costs in PERFORMANCE.md section 10 | [`docs/audio.md`](../docs/audio.md) |
 | controllers | SDL3 gamepads (rumble, hot-plug), `xodk::input::gamepad` for button presses and releases without SDL (menus, tools), or `xodk::input::xid` for every Xbox input device | `samples/input/`, [`docs/ui.md`](../docs/ui.md) |
 | menus, options, dialogs, text entry, tool screens | `xodk::ui` on the canvas, in a theme the title sets (`ui::SetTheme`); text boxes typed on its on-screen keyboard (SDL's layouts) | [`docs/ui.md`](../docs/ui.md), `samples/ui/ui_gallery` |
@@ -227,13 +229,14 @@ indices stay below 65 536 per draw.
 | video | `xodk::media::video`: full screen with sound, or frame by frame into a texture | [`docs/media.md`](../docs/media.md) |
 | a menu that starts tools and gets them back | `title::LaunchTitleAndReturn` in the menu, `title::ReturnToCaller` at the tool's end (the dashboard when nothing called it) | [`docs/system.md`](../docs/system.md) |
 | saves | `xodk::console::saves` (dashboard-listed saves) with `xodk::runtime::files::safe_save` (power-cut safe) | [`docs/system.md`](../docs/system.md), [`docs/files.md`](../docs/files.md) |
-| memory units | `xodk::console::memory_units`: `ListMemoryUnits` every frame (it never waits), then `ListDirectory` and `ReadFile` on the unit the player picks (they wait for it); files are read, only raw sectors are written | [`docs/system.md`](../docs/system.md), `samples/system/memory_units` |
+| memory units | `xodk::console::memory_units`: `ListMemoryUnits` every frame (it never waits), then `MountMemoryUnit` on the unit the player picks: its drive letter works with `fopen`, `storage` and `saves::OpenSave(name, &folder, drive)` (they wait for the unit); write a save with one `fwrite` from a buffer aligned to 4 bytes (`PERFORMANCE.md` section 12), then `UnmountMemoryUnit` before the player pulls the unit out (it flushes the unit's own cache); offer `FormatMemoryUnit` only on NOT_FORMATTED | [`docs/system.md`](../docs/system.md), `samples/system/memory_units` |
 | settings files | `xodk::runtime::files::ini` and `json` | [`docs/files.md`](../docs/files.md) |
 | a transition from one screen to the next, or from the title that started this one | `<xodk/graphics/gl/transitions.hpp>`: `gl::CreateTransition` once, the scenes drawn between `gl::BeginOldScreen`/`BeginNewScreen` and `EndScreen` (or `SetPreviousTitleScreen` after `video::TakePreviousTitleFrame` before the mode is set), `gl::DrawTransition` | [`docs/opengl.md`](../docs/opengl.md), [`docs/system.md`](../docs/system.md) |
 | network | POSIX or Winsock sockets, `xodk::network`, TLS and HTTPS | [`docs/networking.md`](../docs/networking.md) |
-| Xbox Live sign-in | `xodk::live`: `StartSignIn` with the stored users by controller port (`GetStoredUsers` lists the one that signed in last first), `live::Update` once a frame, the state, users, NAT type and events from it; a user with `needsAccountManagement` is signed in, and the title points the player at the dashboard's account management | [`docs/live.md`](../docs/live.md), `samples/live/live_sign_in` |
+| Xbox Live sign-in | `xodk::live`: `StartSignIn` with the stored users by controller port (`GetStoredUsers` lists the one that signed in last first; show each one's service, `GetStoredUserDetails`' `domain`, when they differ), `live::Update` once a frame, the state, users, NAT type and events from it; a user with `needsAccountManagement` is signed in, and the title points the player at the dashboard's account management | [`docs/live.md`](../docs/live.md), `samples/live/live_sign_in` |
 | Xbox Live sessions | `<xodk/live/sessions.hpp>`: the host calls `StartCreateSession`, `RegisterSessionKey`, `StartListening` and binds a socket; a joining console calls `StartSearch`, `StartQualityLookup`, `RegisterSessionKey` and `GetSecureAddress`, then uses UDP (1 304 bytes a datagram) or TCP sockets to the `0.x.y.z` address. Each request ends with an event; `CONSOLE_CONNECTED` and `CONSOLE_LOST` follow the other consoles; what the title sends beyond `GetConnectionInfo().upstreamLimitBitsPerSecond` is dropped while the send still succeeds, so pace it; after a new sign-in wait for `HOSTED_SESSION_ADVERTISED` | [`docs/live.md`](../docs/live.md), `samples/live/live_session` |
 | Xbox Live friends | `<xodk/live/friends.hpp>`: `WatchFriends(port)` once signed in, `GetFriends` on `FRIENDS_CHANGED`; `RequestFriend` (by ID) or `AnswerFriendRequest`, `RemoveFriend`, `MuteUser`, one change at a time for each user, each ended by `FRIENDS_REQUEST_DONE`; `RequestFriendByGamertag` (needs the list watched) runs beside them, one at a time, and ends within 60 s with `GAMERTAG_REQUEST_DONE` and `GetGamertagRequestResult`; `SetUserState` with the session, then `InviteFriends`; the invited user reads the friend's `session` before `AnswerInvite`, then `StartFindSession`; `TakeAcceptedInvite` once at start-up for an invitation accepted in another title; the lists are files on the hard disk, written by the next `live::Update` | [`docs/live.md`](../docs/live.md), `samples/live/live_friends` |
+| Xbox Live messages | `<xodk/live/messages.hpp>`: `WatchMessages(port)` once signed in, `GetMessages` on `MESSAGES_CHANGED`; `SendTextMessage` to up to 100 users, `StartReadMessageText` then `GetMessageText`, `MarkMessageRead`, `DeleteMessage`, one at a time for each user, each ended by `MESSAGES_REQUEST_DONE`; `GetMessageSendResult` for each recipient | [`docs/live.md`](../docs/live.md), `samples/live/live_messages` |
 | Xbox Live leaderboards | `<xodk/live/statistics.hpp>`, with `SignInOptions::statistics`: `StartWriteStatistics` (the rating is the value numbered `STATISTIC_RATING`), `StartReadStatistics` and `StartReadLeaderboard` into a buffer of the title's (`GetStatisticsReplyBytes`, `GetLeaderboardReplyBytes`), read in place with `GetReadStatistic`, `GetLeaderboardRow` and `GetLeaderboardStatistic`; one request at a time, each ended by `STATISTICS_DONE` | [`docs/live.md`](../docs/live.md), `samples/live/live_friends` |
 
 ## Porting existing code
@@ -266,6 +269,7 @@ Each sample in [`samples/`](../samples/README.md) is a complete title with a REA
 | per-pixel lighting, water, glow (short, one effect each; the effects cookbook links them) | `gl_per_pixel_lighting`, `gl_water`, `gl_glow` |
 | bump mapping, reflections, shadows | `gl_bump`, `gl_envmap`, `gl_shadow`, `gl_stencil` |
 | HUD text and frame statistics | `gl_particles` |
+| god rays, a 720p scene with haze, water and foliage | `gl_god_rays` |
 | post effects, GPU timing | `gl_post_effects`, `gl_frame_pacing`, `gl_fill_rate_lab` |
 | culling with occlusion queries | `gl_occlusion_queries` |
 | skinned characters, particles | `gl_skinning`, `gl_particles` |
@@ -274,6 +278,7 @@ Each sample in [`samples/`](../samples/README.md) is a complete title with a REA
 | profiler walk-throughs: CPU hot spots, draw call overhead, overdraw, NV2A pipeline cost, worker threads, file I/O hitches, leaks, cache misses with hardware counters | `perf_profiler/cpu_hot_function`, `draw_calls`, `gpu_overdraw`, `nv2a_pipeline`, `audio_thread`, `file_stalls`, `memory`, `cache_misses` |
 | video on a mesh | `media/video_on_mesh` |
 | 3D sound, effects, music | `audio/audio_spatial`, `audio_effects`, `audio_midi` |
+| sound effects on a voice pool, encoded as Xbox ADPCM by the build | `audio/sound_effects` |
 | loading on a thread, saves, files, memory units | `system/threads`, `system/saves`, `system/files`, `system/memory_units` |
 | controllers, text input | `input/gamepad`, `input/text_input` |
 | every widget on one screen (no SDL or OpenGL) | `ui/ui_gallery` |
@@ -285,7 +290,9 @@ Each sample in [`samples/`](../samples/README.md) is a complete title with a REA
 | networking | `network/https_client`, `http_server`, `lan` |
 | signing in to Xbox Live | `live/live_sign_in` |
 | hosting or joining an Xbox Live session, sockets between consoles | `live/live_session` |
-| a friends list with states, requests and invitations; a leaderboard | `live/live_friends` |
+| a friends list with states, requests by gamertag and invitations; a leaderboard | `live/live_friends` |
+| an inbox: text messages, friend requests and invitations answered | `live/live_messages` |
+| a dashboard's Xbox Live part: console registration, gamertags created, recovered, deleted | `live/live_account` |
 
 ## Licences
 

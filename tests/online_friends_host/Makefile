@@ -26,7 +26,8 @@ SOURCES := $(ONLINE)/keys/storage_keys.cpp $(ONLINE)/keys/configuration_sectors.
     $(ONLINE)/kerberos/service_authentication.cpp $(ONLINE)/kerberos/ticket_cache.cpp $(ONLINE)/ticket_cache/cache_file.cpp \
     $(ONLINE)/ticket_cache/cache_records.cpp $(ONLINE)/ticket_cache/cache_store.cpp $(ONLINE)/gateway/key_exchange.cpp \
     $(ONLINE)/gateway/protected_packet.cpp $(ONLINE)/gateway/control_messages.cpp $(ONLINE)/logon/logon.cpp \
-    $(ONLINE)/logon/kerberos_exchanges.cpp $(ONLINE)/logon/gateway_association.cpp $(ONLINE)/logon/nat_detection.cpp $(ONLINE)/services/connection.cpp \
+    $(ONLINE)/logon/kerberos_exchanges.cpp $(ONLINE)/logon/gateway_association.cpp $(ONLINE)/logon/nat_detection.cpp \
+    $(ONLINE)/logon/service_links.cpp $(ONLINE)/services/connection.cpp \
     $(ONLINE)/services/http.cpp $(ONLINE)/services/call.cpp $(ONLINE)/services/service_transport.cpp $(ONLINE)/presence/messages.cpp \
     $(ONLINE)/presence/presence.cpp $(ONLINE)/presence/friend_messages.cpp $(ONLINE)/presence/friends.cpp \
     $(ONLINE)/presence/list_cache.cpp \

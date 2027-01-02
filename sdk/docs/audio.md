@@ -48,6 +48,49 @@ frame (0.67 ms) and the APU's interrupt marks it `STOPPED`: 0.4 to 0.5 ms on ave
 most by default, else `TIMED_OUT`); `RestartVoice(voice)` plays a static voice again from its start. A release
 (`ReleaseVoice`) stays `STOPPING` for its envelope's release time.
 
+## Compressed sounds (Xbox ADPCM)
+
+The voices decode Xbox ADPCM in hardware: 36 bytes for every 64 samples of a channel, 28% of 16-bit PCM, at no CPU cost.
+`bin/adpcm_encoder` makes the files on the PC:
+
+```
+adpcm_encoder [--loop] INPUT.wav OUTPUT.wav
+```
+
+- **Input:** 16-bit PCM WAV, mono or stereo. **Output:** a WAV file with format tag 0x0069 at the same sample rate. It
+  prints the signal to noise: pure tones reach about 40 dB, short noisy effects 14 to 28 dB. A low figure alone is no reason
+  to keep a sound in PCM, because noise hides in noisy sounds. Listen to the lowest 5% of a title's files and to its quiet,
+  tonal sounds, and keep in PCM only those whose noise is audible.
+- **Length:** a block is 64 samples. Without `--loop`, silence fills the last block and the `fact` chunk holds the number
+  of samples before it. With `--loop`, the whole sound is resampled to the nearest whole number of blocks, so nothing is
+  added at the loop point; `fact` then counts all samples. This changes the pitch by at most 32 samples in the
+  sound's length (2.5 cents for a second at 22 050 Hz, more for shorter loops); the tool prints the change.
+- **Errors:** exit code 1 for a file it cannot read, encode or write, 2 for a wrong command line; no output file is left. The
+  same input gives the same output, so it fits a make rule:
+
+```make
+build/xbox/sounds/%.wav: sounds/%.wav
+	@mkdir -p $(@D)
+	$(XODK)/bin/adpcm_encoder $< $@
+```
+
+Play the `data` chunk with `Codec::ADPCM`, its start aligned to 4 bytes and its size a whole number of blocks (36 bytes a
+channel). A static voice plays it from any memory, `malloc`'s included; a stream's buffers (`QueueBuffer`) must be in
+contiguous memory (`runtime::memory::AllocateContiguous`), because a block may not cross into a page that is elsewhere:
+
+```cpp
+const apu::Sound explosion{{blocks, bytes}, {22050, 1, 0, apu::Codec::ADPCM, apu::VoiceType::STATIC_2D}};
+```
+
+- SDL's WAV loader does not read format 0x0069; `samples/audio/sound_effects` (effects on a voice pool, encoded by its Makefile) and
+  `samples/audio/audio_stream` (a stream) read the chunks themselves.
+- PC players that treat the format as plain IMA ADPCM (ffmpeg does) play 65 samples a block, 1.5% slow.
+- Encode every effect, and give `--loop` only to those that loop: the build needs a list of them. Music stays Ogg or PCM on
+  a stream.
+- A software mixer kept as a fallback needs a decoder of its own; size a sound pool in compressed bytes.
+- To check a sound without listening, record the output and correlate it with the source, for the compressed and the PCM
+  version alike: a low figure in both is the recording, not the encoder.
+
 ## Gain staging
 
 - **Assets at one peak:** normalise every sound to the same peak (about -1 dBFS) when it is made, so that a gain means the

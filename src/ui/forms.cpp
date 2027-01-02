@@ -26,6 +26,15 @@ constexpr float LABEL_SHARE = 1.0f / 3;
 constexpr float LARGEST_LABEL_SHARE = 0.9f;
 constexpr float TEXT_BOX_WIDTH = 260;
 constexpr float TEXT_BOX_HEIGHT = 22;
+// A form page: its width at the most, the room between it and the screen's edges at the least, the room round what is
+// in it, the room its reason's line has over the text, the label column's share of a row, and how dark the screen
+// under it goes.
+constexpr float PAGE_WIDTH = 480;
+constexpr float PAGE_SCREEN_MARGIN = 16;
+constexpr float PAGE_PADDING = 12;
+constexpr float PAGE_REASON_ROOM = 10;
+constexpr float PAGE_LABEL_SHARE = 0.4f;
+constexpr float PAGE_VEIL = 0.6f;
 
 // A slider's value as shown, written into a buffer kept between frames.
 const std::string &DescribeSliderValue(const Field &field)
@@ -174,6 +183,46 @@ FormPress PressForm(std::span<const Field> fields, FormState &state, Button butt
         break;
     }
     return press;
+}
+
+// --- A form as a modal page
+
+FormPage PlaceFormPage(size_t fieldCount, float rowHeight)
+{
+    Rect screen = GetScreenArea();
+    float width = std::min(PAGE_WIDTH, screen.w - 2 * PAGE_SCREEN_MARGIN);
+    float rowsHeight = static_cast<float>(fieldCount) * rowHeight;
+    float reasonHeight = GetTextHeight() + PAGE_REASON_ROOM;
+    float height = PAGE_PADDING + GetHeadingHeight() + rowsHeight + reasonHeight + PAGE_PADDING;
+    FormPage page{};
+    page.box = Rect{screen.x + (screen.w - width) / 2, screen.y + std::max(PAGE_SCREEN_MARGIN, (screen.h - height) / 2), width, height};
+    page.rows = Rect{page.box.x + PAGE_PADDING, page.box.y + PAGE_PADDING + GetHeadingHeight(), width - 2 * PAGE_PADDING, rowsHeight};
+    page.reason = Rect{page.rows.x, page.rows.y + rowsHeight, page.rows.w, reasonHeight};
+    return page;
+}
+
+void DrawFormPage(std::string_view title, std::span<const Field> fields, FormState &state, std::string_view line, FormLine lineKind, float rowHeight)
+{
+    // Over the whole screen whatever the caller's clip and offset are: both are put back at the end.
+    graphics::canvas::ClipRect clipBefore{};
+    bool hadClip = graphics::canvas::GetClip(&clipBefore);
+    graphics::canvas::Point offsetBefore = graphics::canvas::GetOffset();
+    graphics::canvas::SetClip(nullptr);
+    graphics::canvas::SetOffset(0, 0);
+    FormPage page = PlaceFormPage(fields.size(), rowHeight);
+    FillDown(GetScreenArea(), MakeColour(0x000000, PAGE_VEIL), MakeColour(0x000000, PAGE_VEIL));
+    static_cast<void>(DrawPanel(page.box, PAGE_PADDING));
+    DrawHeading(page.rows.x, page.box.y + PAGE_PADDING / 2, page.rows.w, title);
+    FormOptions options;
+    options.labelShare = PAGE_LABEL_SHARE;
+    DrawForm(page.rows, fields, state, rowHeight, true, options);
+    if (!line.empty()) {
+        static std::string shortened;
+        DrawCentredText(page.reason.x + page.reason.w / 2, page.reason.y + PAGE_REASON_ROOM / 2, ShortenToWidth(line, page.reason.w, 1, shortened),
+                        lineKind == FormLine::HINT ? GetTheme().dimText : GetTheme().warning);
+    }
+    graphics::canvas::SetOffset(offsetBefore.x, offsetBefore.y);
+    graphics::canvas::SetClip(hadClip ? &clipBefore : nullptr);
 }
 
 }  // namespace xodk::ui

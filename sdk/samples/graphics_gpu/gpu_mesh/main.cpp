@@ -5,7 +5,7 @@
 // SPDX-FileCopyrightText: 2019-2020 Jannik Vogel
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// GPU Mesh: a textured, lit 3D "XODK" (verts.h, made by gen_text_mesh.py) tumbling about its X and Y axes at speeds that
+// GPU Mesh: a textured, lit 3D "XODK" (vertices.h, made by gen_text_mesh.py) tumbling about its X and Y axes at speeds that
 // drift towards new random targets every three seconds. A vertex program in NV_vertex_program text lights it per
 // vertex and a ps.1.1 pixel shader textures it (xodk::graphics::shader); the matrices come from xodk::math; the frame
 // count and rate are in the text overlay. For its first ten seconds the logo holds a fixed pose (gl_mesh holds the same
@@ -35,7 +35,7 @@ struct [[gnu::packed]] Vertex {
 };
 
 #include "texture.h"
-#include "verts.h"
+#include "vertices.h"
 
 // Per-vertex lighting of one point light in world space: diffuse, ambient and a specular highlight (its power through
 // LIT), clamped to 0..1 and times the light's colour; the position goes out in clip space.
@@ -110,12 +110,13 @@ constexpr float AMBIENT_LIGHT = 0.4f;
 
 constexpr uint32_t BACKGROUND = 0xFF303848;  // a dark slate blue
 
-// A copy of data in memory the GPU reads.
+// A copy of data in memory the GPU reads; null when there is none.
 template <typename Data>
 void *CopyForGpu(const Data &data)
 {
     void *copy = gpu::AllocateMemory(sizeof(data));
-    memcpy(copy, &data, sizeof(data));
+    if (copy != nullptr)
+        memcpy(copy, &data, sizeof(data));
     return copy;
 }
 
@@ -130,8 +131,10 @@ bool LoadShaders(shader::VertexProgram &program, shader::PixelSetup &pixels)
         std::printf("gpu_mesh: pixel shader: %s\n", pixels.GetDiagnostic().message);
         return false;
     }
-    if (!program.Load())
+    if (!program.Load()) {
+        std::printf("gpu_mesh: the vertex program did not load\n");
         return false;
+    }
     program.Bind();
     pixels.Bind();
     return true;
@@ -148,8 +151,8 @@ void SetTextureStages(const void *texture)
     constexpr uint32_t ALL_LEVELS = 0xFFF;
     gpu::PushBuffer push = gpu::BeginPush();
     push.Method(NV097_SET_TEXTURE_OFFSET, {gpu::PhysicalAddressOf(texture), FORMAT})
-        .SetTexturePitch(0, texture_pitch)
-        .SetTextureImageRectangle(0, texture_width, texture_height)
+        .SetTexturePitch(0, TEXTURE_PITCH)
+        .SetTextureImageRectangle(0, TEXTURE_WIDTH, TEXTURE_HEIGHT)
         .SetTextureAddress(0, gpu::TextureAddress::CLAMP_TO_EDGE, false, gpu::TextureAddress::CLAMP_TO_EDGE, false,
                            gpu::TextureAddress::CLAMP_TO_EDGE, false, false)
         .SetTextureControl0(0, true, 0, ALL_LEVELS)
@@ -240,10 +243,14 @@ int main()
         return 1;
     }
     std::printf("gpu_mesh: shaders assembled (%u vertex program slots)\n", program.GetSlotCount());
-    const void *texture = CopyForGpu(texture_rgba);
-    const auto *gpuVertices = static_cast<const Vertex *>(CopyForGpu(vertices));
+    const void *texture = CopyForGpu(TEXTURE_TEXELS);
+    const auto *gpuVertices = static_cast<const Vertex *>(CopyForGpu(VERTICES));
+    if (texture == nullptr || gpuVertices == nullptr) {
+        std::printf("gpu_mesh: no memory for the model\n");
+        return 1;
+    }
     // Two 16-bit indices to a word.
-    constexpr uint32_t INDEX_COUNT = sizeof(indices) / sizeof(indices[0]) * 2;
+    constexpr uint32_t INDEX_COUNT = sizeof(INDICES) / sizeof(INDICES[0]) * 2;
 
     // The camera looks down -Z from CAMERA_POSITION; the projection's depth runs 0 (near) to 1 (far), and the viewport
     // transform after the program maps it onto the framebuffer and the depth buffer (gpu::SetViewport's, as Initialize
@@ -293,7 +300,7 @@ int main()
         SetTextureStages(texture);
         SetConstants(program, model, view, projection);
         SetVertexArrays(gpuVertices);
-        gpu::DrawElements16(gpu::Primitive::TRIANGLES, reinterpret_cast<const uint16_t *>(indices), INDEX_COUNT);
+        gpu::DrawElements16(gpu::Primitive::TRIANGLES, reinterpret_cast<const uint16_t *>(INDICES), INDEX_COUNT);
 
         gpu::PrintOverlay("Mesh Demo\n");
         gpu::PrintOverlay("Frames: %d\n", framesTotal);

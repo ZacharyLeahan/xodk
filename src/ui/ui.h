@@ -104,6 +104,7 @@ typedef struct xodk_ui_theme {
     float status_line_gap;           // a status block's space under its name and each line; 0: 6 and 4
     float status_block_gap;          // the space under its last line; 0: 6
     float tree_row_height;           // a tree's rows this tall (the tallest label at the least); 0: XODK_UI_TREE_ROW_HEIGHT, or that label + 4
+    xodk_ui_colour button_a_fill;    // the controller's A button in hints; alpha 0: the controller's green
 } xodk_ui_theme;
 
 typedef enum xodk_ui_background {
@@ -402,6 +403,7 @@ typedef struct xodk_ui_tree_node {
     const char *note;
     const char *info;
     bool info_in_accent;
+    bool dimmed;
 } xodk_ui_tree_node;
 
 #define XODK_UI_TREE_ROW_HEIGHT 20.0f
@@ -650,6 +652,11 @@ typedef struct xodk_ui_keyboard_state {
     bool shifted;
     const char *enter_label;  // the word on the enter key and in START's hint in place of ENTER; null for ENTER
     bool cancel_with_b;       // B cancels, as BACK does, in place of deleting (the DEL key deletes)
+    const char *title;        // the modal keyboard's prompt over its preview; null for none
+    bool password;            // the modal keyboard's preview shows a star a character
+    const char *pattern;      // an input pattern ("____-____-____"; ui.hpp, "Input patterns"); null for none.
+                              // xodk_ui_open_keyboard sets the layout's own: an address's on the IPv4 layout
+    bool pattern_short_groups;  // a group may be ended early by typing its separator
 } xodk_ui_keyboard_state;
 
 typedef enum xodk_ui_keyboard_result {
@@ -719,6 +726,9 @@ void xodk_ui_draw_form_with_options(xodk_ui_rect area, const xodk_ui_field *fiel
 // field: the field the press was on (null to ignore).
 xodk_ui_form_result xodk_ui_press_form(const xodk_ui_field *fields, int count, xodk_ui_form_state *state, xodk_gamepad_button button, int *field);
 void xodk_ui_draw_keyboard(xodk_ui_rect area, const xodk_ui_keyboard_state *keyboard, bool hints);
+// The keyboard as a modal layer centred on the screen, with a preview of box's text over its keys (ui.hpp,
+// DrawModalKeyboard): outside any clip and offset, the screen under it dimmed. Call it last in the frame.
+void xodk_ui_draw_modal_keyboard(const xodk_ui_keyboard_state *keyboard, const xodk_ui_text_box *box, bool hints);
 // The toast's text is the title's and must stay while it shows.
 typedef struct xodk_ui_toast {
     const char *text;

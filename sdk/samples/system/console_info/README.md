@@ -9,6 +9,8 @@ What the console reports about itself and the running title, in an SDL window wi
 - date and time in the console's time zone with its UTC offset (SDL's clock);
 - total and free memory (`xodk::runtime::memory`);
 - AV pack and video mode (SDL's display);
+- the space of `E:` (`xodk::console::storage`);
+- the kernel's version, the CPU's use and the temperatures (`xodk::console::system`);
 - the dashboard's network settings (`xodk::network::LoadNetworkSettings`);
 - the title's ID, name, image path and how it was started (`xodk::title`).
 

@@ -6,6 +6,9 @@
 #ifndef COMMON_H
 #define COMMON_H
 
+#include <string>
+#include <vector>
+
 #define OPTION_LEN 266
 #define ERROR_LEN 256
 
@@ -14,6 +17,8 @@ struct Option
     char *value;
     const char *key;
     const char *desc;
+    // an option that may be given more than once: each one's parameter is added here, and value holds the last
+    std::vector<std::string> *values = nullptr;
 };
 
 int ParseOptions(char *argv[], int argc, const Option *options, char *szErrorMessage);

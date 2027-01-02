@@ -223,7 +223,7 @@ ButtonGlyph GamepadGlyph(Button button)
 {
     switch (button) {
     case Button::A:
-        return RoundGlyph("A", MakeColour(BUTTON_A));
+        return RoundGlyph("A", GetTheme().buttonAFill.a > 0 ? GetTheme().buttonAFill : MakeColour(BUTTON_A));
     case Button::B:
         return RoundGlyph("B", MakeColour(BUTTON_B));
     case Button::X:

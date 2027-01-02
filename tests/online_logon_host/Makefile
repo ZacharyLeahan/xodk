@@ -25,7 +25,8 @@ SOURCES := $(ONLINE)/keys/storage_keys.cpp $(ONLINE)/keys/configuration_sectors.
     $(ONLINE)/ticket_cache/cache_records.cpp $(ONLINE)/ticket_cache/cache_store.cpp $(ONLINE)/gateway/key_exchange.cpp \
     $(ONLINE)/gateway/protected_packet.cpp $(ONLINE)/gateway/control_messages.cpp $(ONLINE)/logon/logon.cpp \
     $(ONLINE)/logon/kerberos_exchanges.cpp $(ONLINE)/logon/gateway_association.cpp \
-    $(ONLINE)/logon/nat_detection.cpp $(CRYPTO)/hash/hash.cpp $(CRYPTO)/cipher/cipher.cpp \
+    $(ONLINE)/logon/nat_detection.cpp \
+    $(ONLINE)/logon/service_links.cpp $(CRYPTO)/hash/hash.cpp $(CRYPTO)/cipher/cipher.cpp \
     $(CRYPTO)/bignum/bignum.cpp $(TEST)/simulated_service.cpp $(TEST)/main.cpp
 HEADERS := $(ONLINE)/byte_fields.h $(ONLINE)/keys/keys.h $(ONLINE)/kerberos/kerberos.h $(ONLINE)/kerberos/der.h \
     $(ONLINE)/kerberos/message_parts.h $(ONLINE)/ticket_cache/ticket_cache.h $(ONLINE)/gateway/gateway.h $(ONLINE)/gateway/bytes.h \

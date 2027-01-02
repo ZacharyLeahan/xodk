@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// memory: a 2 MB buffer allocated every second and never freed (capped at 48 MB), and two 512 x 512 images
+// memory: a 2 MB buffer allocated every second and kept (all released at 24 MB), and two 512 x 512 images
 // uploaded as uncompressed RGBA8 without mipmaps (1 MB each). The memory counters show the heap growing and
 // free memory falling once per second; outstanding allocations (--allocations) trace the leak to its call
 // site; the resource inventory lists both RGBA8 textures with their creation site.

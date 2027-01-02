@@ -8,7 +8,7 @@ The video modes the console offers and what each costs.
   the display's XODK properties give widescreen and the AV pack, `xodk::console::settings` the video standard.
 - Switching a mode, or 32-bit (A8R8G8B8, Z24S8) and 16-bit (R5G6B5, Z16) colour, makes the window and context again.
 - On screen: the framebuffers' memory (`xodk::graphics::gpu::GetFramebufferBytes`), the frame time and the GPU's time for a
-  frame with twelve blended full-screen layers, the work 16-bit colour speeds up.
+  frame with twelve blended layers over most of the screen, the work 16-bit colour speeds up.
 - Circles stay round in every mode (the projection follows the TV's shape); gradients show 16-bit banding, which the
   console's dithering hides and xemu does not.
 

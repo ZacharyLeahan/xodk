@@ -61,6 +61,11 @@ extern "C" void xodk_usb_stop(void)
     usb::Stop();
 }
 
+extern "C" bool xodk_usb_is_started(void)
+{
+    return usb::IsStarted();
+}
+
 extern "C" bool xodk_usb_poll_hubs(void)
 {
     return usb::PollHubs();

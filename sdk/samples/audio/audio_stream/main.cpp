@@ -9,6 +9,7 @@
 // SDL's WAV loader does not take Xbox ADPCM, so the RIFF chunks are read here.
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -28,8 +29,8 @@ constexpr uint8_t WAV_FILE[] = {
 };
 
 constexpr int BUFFER_COUNT = 2;
-// 128 ADPCM blocks of 36 bytes.
-constexpr uint32_t BUFFER_BYTES = 128 * 36;
+// 64 stereo ADPCM blocks of 72 bytes (36 a channel).
+constexpr uint32_t BUFFER_BYTES = 64 * 72;
 constexpr uint16_t WAV_FORMAT_XBOX_ADPCM = 0x0069;
 
 // A chunk of a RIFF file: its data and size, or null when the file has none called name.

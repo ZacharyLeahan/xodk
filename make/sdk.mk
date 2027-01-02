@@ -22,12 +22,14 @@
 #                    stdlib/ holds the C and C++ standard libraries' headers (XODK's additions, the socket headers
 #                    <sys/socket.h>, <netdb.h>, <winsock2.h>, ...; c/ picolibc, c++/v1 libc++)
 #         lib/       libxodk.a: XODK with SDL3, GLES and the third-party code XODK uses inside; the standard libraries
-#         bin/       cxbe, extract-xiso, vertex_program_assembler, the kernel import check, compiler wrappers,
+#         bin/       cxbe, extract-xiso, vertex_program_assembler, texture_compressor, title_image, adpcm_encoder,
+#                    the kernel import check, compiler wrappers,
 #                    xodk (deploying to a console, xemu for debugging, the VS Code files)
 #         share/     read-only data titles put on their discs: certificates/mozilla_ca_bundle.pem (MPL-2.0, from
 #                    third_party/ca_certificates; xodk.mk's XODK_CA_BUNDLE = yes copies it) and fonts/vegur_regular.otf,
 #                    vegur_bold.otf and vegur_light.otf (CC0-1.0, from third_party/vegur), a font family for titles' text;
-#                    XODK Dash builds the regular cut in
+#                    XODK Dash builds the regular cut in. images/default_title_image.png (sdk/share/images, XODK's own
+#                    mark, under XODK's licence) is the picture xodk.mk makes the title image of a title that names none from
 #         vscode/    the VS Code files `make vscode` copies into a title's .vscode/ (launch, tasks and settings for debugging)
 #         samples/   the samples by section (basics/, system/, graphics_opengl/, ...), each built with make in its folder
 #         tools/     the console-side tools, built like the samples: xodk_dash/ (XODK Dash, the debug dashboard), with its
@@ -221,6 +223,7 @@ sdk_folders:
 	$(QUIET)cp -p $(XODK)/third_party/vegur/Vegur-Regular.otf $(XODK_SDK)/share/fonts/vegur_regular.otf
 	$(QUIET)cp -p $(XODK)/third_party/vegur/Vegur-Bold.otf $(XODK_SDK)/share/fonts/vegur_bold.otf
 	$(QUIET)cp -p $(XODK)/third_party/vegur/Vegur-Light.otf $(XODK_SDK)/share/fonts/vegur_light.otf
+	$(QUIET)$(SYNC) $(XODK)/sdk/share/images/ $(XODK_SDK)/share/images/
 	$(QUIET)$(SYNC) --exclude build/ --exclude .vscode/ $(XODK)/sdk/samples/ $(XODK_SDK)/samples/
 	$(QUIET)$(SYNC) $(XODK)/sdk/vscode/ $(XODK_SDK)/vscode/
 	$(QUIET)mkdir -p $(XODK_SDK)/docs/images

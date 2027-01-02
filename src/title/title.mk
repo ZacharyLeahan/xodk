@@ -7,6 +7,7 @@ TITLE_SOURCES := \
     src/title/disc_images.cpp \
     src/title/exit_steps.cpp \
     src/title/xbe_names.cpp \
+    src/title/xbe_images.cpp \
     src/title/c_api.cpp
 
 TITLE_ARCHIVE := $(LIBRARIES)/libxodk_title.a

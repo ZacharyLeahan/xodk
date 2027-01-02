@@ -9,10 +9,12 @@
 
 #include "input/event_queue.h"
 #include "input/usb/front_port.h"
+#include "input/usb/host_lock.h"
 #include "input/xid/device.h"
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <xodk/input/xid.hpp>
 #include "runtime/kernel/kernel.h"
 
@@ -36,7 +38,6 @@ constexpr size_t CONNECTION_EVENT_CAPACITY = 8;
 
 Device devices[MAX_DEVICES];
 Device *deviceList = nullptr;
-bool registered = false;
 EventQueue<ConnectionEvent, CONNECTION_EVENT_CAPACITY> connectionEvents;
 
 DeviceClass ClassOf(const Device &device)
@@ -211,6 +212,7 @@ TransferResult ResultOf(int32_t libraryResult)
 // an endpoint whose read still runs is refused.
 int32_t QueueInterruptTransfer(Device *device, uint8_t direction, const void *data, size_t size, void (*completion)(UTR_T *))
 {
+    std::lock_guard lock(usb::GetHostLock());
     IFACE_T *interface = device->interface;
     if (interface == nullptr || interface->udev == nullptr)
         return USBH_ERR_DISCONNECTED;
@@ -288,10 +290,9 @@ const char *DescribeTransferResult(TransferResult result)
 
 void RegisterDriver()
 {
-    if (registered)
-        return;
+    std::lock_guard lock(usb::GetHostLock());
+    // The library keeps one entry a driver, and usb::Stop clears them all.
     usbh_register_driver(&driver);
-    registered = true;
 }
 
 bool NextConnectionEvent(ConnectionEvent *event)

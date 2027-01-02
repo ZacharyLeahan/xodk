@@ -71,7 +71,7 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 </tr>
 <tr>
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_transitions/"><img src="graphics_opengl/gl_transitions/screenshot.png" alt="gl_transitions" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_transitions/">gl_transitions</a></b><br><sub>screen transitions: melt, flip, dust to dust, shatter, wipes and more</sub></td>
-<td width="33%"><img src="../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_god_rays/"><img src="graphics_opengl/gl_god_rays/screenshot.png" alt="gl_god_rays" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_god_rays/">gl_god_rays</a></b><br><sub>god rays through a misty forest at 720p, in register combiners</sub></td>
 <td width="33%"><img src="../docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>
@@ -117,7 +117,7 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 <tr>
 <td align="left" valign="top" width="33%"><a href="audio/audio_stream/"><img src="audio/audio_stream/screenshot.png" alt="audio_stream" width="300" height="225"></a><br><b><a href="audio/audio_stream/">audio_stream</a></b><br><sub>an ADPCM stream on an APU voice</sub></td>
 <td align="left" valign="top" width="33%"><a href="audio/audio_synth/"><img src="audio/audio_synth/screenshot.png" alt="audio_synth" width="300" height="225"></a><br><b><a href="audio/audio_synth/">audio_synth</a></b><br><sub>a polyphonic synth on hardware voices and their envelopes</sub></td>
-<td width="33%"><img src="../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="audio/sound_effects/"><img src="audio/sound_effects/screenshot.png" alt="sound_effects" width="300" height="225"></a><br><b><a href="audio/sound_effects/">sound_effects</a></b><br><sub>one-shot and looping effects in Xbox ADPCM on a voice pool</sub></td>
 </tr>
 </table>
 
@@ -172,7 +172,11 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 <tr>
 <td align="left" valign="top" width="33%"><a href="live/live_sign_in/"><img src="live/live_sign_in/screenshot.png" alt="live_sign_in" width="300" height="225"></a><br><b><a href="live/live_sign_in/">live_sign_in</a></b><br><sub>signing a stored user in to Xbox Live</sub></td>
 <td align="left" valign="top" width="33%"><a href="live/live_session/"><img src="live/live_session/screenshot.png" alt="live_session" width="300" height="225"></a><br><b><a href="live/live_session/">live_session</a></b><br><sub>hosting a session, and searching, joining and sockets between two consoles</sub></td>
-<td align="left" valign="top" width="33%"><a href="live/live_friends/"><img src="live/live_friends/screenshot.png" alt="live_friends" width="300" height="225"></a><br><b><a href="live/live_friends/">live_friends</a></b><br><sub>a friends list with states, requests and invitations, and a leaderboard</sub></td>
+<td align="left" valign="top" width="33%"><a href="live/live_friends/"><img src="live/live_friends/screenshot.png" alt="live_friends" width="300" height="225"></a><br><b><a href="live/live_friends/">live_friends</a></b><br><sub>a friends list with states, requests by gamertag and invitations, and a leaderboard</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="live/live_messages/"><img src="live/live_messages/screenshot.png" alt="live_messages" width="300" height="225"></a><br><b><a href="live/live_messages/">live_messages</a></b><br><sub>the inbox: text messages read, sent and answered, friend requests and invitations</sub></td>
+<td align="left" valign="top" width="33%"><a href="live/live_account/"><img src="live/live_account/screenshot.png" alt="live_account" width="300" height="225"></a><br><b><a href="live/live_account/">live_account</a></b><br><sub>for a dashboard: a console registered, gamertags created, recovered and deleted</sub></td>
 </tr>
 </table>
 

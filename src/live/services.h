@@ -8,7 +8,11 @@
 
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <span>
 #include <xodk/live/live.hpp>
 #include "online/keys/keys.h"
 #include "online/logon/logon.h"
@@ -71,6 +75,28 @@ void StopSessionStack();
 
 // The console's date and time as a FILETIME (100 ns since 1601, UTC). Needs no network.
 [[nodiscard]] uint64_t GetSystemTime();
+
+// Starts the network when it is not running, with the console's settings, and gives the console's Ethernet address.
+// SUCCESS or NO_NETWORK.
+[[nodiscard]] Result StartNetwork(std::array<std::byte, online::keys::ETHERNET_ADDRESS_BYTES> *ethernetAddress);
+
+// Fills bytes from the SDK's random generator, the one keys are made with; false when it could not be seeded.
+[[nodiscard]] bool FillRandomBytes(std::span<std::byte> bytes);
+
+// One exchange with a host over a TCP connection of its own: the host (a name or an IPv4 address in text) is looked
+// up, request is sent, and what comes back is taken into reply until the reply is whole (its headers have ended and
+// its body is as long as its Content-Length says), reply is full or the host closes. Once the reply's first line has
+// come the rest is waited for 3 seconds at most, and a reply that ends there or at limit is taken as far as it came:
+// its status is what counts. It waits for the network, limit at most in all: called from a thread of its own, never from a frame.
+// The caller sets cancelled from another thread to end it: it is looked at between the exchange's steps and several
+// times a second while the reply is waited for, and the connection is closed then; a name look-up or a connection
+// that is being made runs to its own end first. SUCCESS with *replyBytes of reply; SERVICE_UNREACHABLE (no address,
+// no connection); CONNECTION_LOST (the host closed before a byte came); TIMED_OUT; NO_NETWORK; CANCELLED.
+[[nodiscard]] Result ExchangeWithHost(const char *host, uint16_t port, std::span<const std::byte> request, std::chrono::milliseconds limit,
+                                      const std::atomic<bool> &cancelled, std::span<std::byte> reply, size_t *replyBytes);
+
+// The console's language setting, as the dashboard's settings number the languages; 0 when it is not set.
+[[nodiscard]] uint16_t GetConsoleLanguage();
 
 // Writes one line of the log, without its line end.
 void WriteLogLine(const char *line);

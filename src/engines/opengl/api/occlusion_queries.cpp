@@ -10,7 +10,9 @@
 
 #include "engines/opengl/api/api.h"
 
+#include "engines/opengl/state/display_lists.h"
 #include "engines/opengl/sync/sync.h"
+#include <xodk/profile/profile.hpp>
 
 namespace xodk::graphics::gl {
 
@@ -252,6 +254,8 @@ extern "C" GLboolean APIENTRY glIsQuery(GLuint name)
 
 extern "C" void APIENTRY glBeginQuery(GLenum target, GLuint name)
 {
+    if (RecordInList([=] { glBeginQuery(target, name); }))
+        return;
     GuardAllocations([&] {
         BeginQuery(target, name);
     });
@@ -259,6 +263,8 @@ extern "C" void APIENTRY glBeginQuery(GLenum target, GLuint name)
 
 extern "C" void APIENTRY glEndQuery(GLenum target)
 {
+    if (RecordInList([=] { glEndQuery(target); }))
+        return;
     EndQuery(target);
 }
 
@@ -314,6 +320,8 @@ extern "C" GLboolean APIENTRY glIsQueryARB(GLuint name)
 
 extern "C" void APIENTRY glBeginQueryARB(GLenum target, GLuint name)
 {
+    if (RecordInList([=] { glBeginQueryARB(target, name); }))
+        return;
     GuardAllocations([&] {
         BeginQuery(target, name);
     });
@@ -321,6 +329,8 @@ extern "C" void APIENTRY glBeginQueryARB(GLenum target, GLuint name)
 
 extern "C" void APIENTRY glEndQueryARB(GLenum target)
 {
+    if (RecordInList([=] { glEndQueryARB(target); }))
+        return;
     EndQuery(target);
 }
 
@@ -360,6 +370,8 @@ extern "C" GLboolean APIENTRY glIsOcclusionQueryNV(GLuint name)
 
 extern "C" void APIENTRY glBeginOcclusionQueryNV(GLuint name)
 {
+    if (RecordInList([=] { glBeginOcclusionQueryNV(name); }))
+        return;
     GuardAllocations([&] {
         BeginQuery(GL_SAMPLES_PASSED, name);
     });
@@ -367,6 +379,8 @@ extern "C" void APIENTRY glBeginOcclusionQueryNV(GLuint name)
 
 extern "C" void APIENTRY glEndOcclusionQueryNV()
 {
+    if (RecordInList([=] { glEndOcclusionQueryNV(); }))
+        return;
     EndQuery(GL_SAMPLES_PASSED);
 }
 
@@ -512,7 +526,9 @@ extern "C" void APIENTRY glFinishFenceNV(GLuint name)
         RecordError(*context, GL_INVALID_OPERATION);
         return;
     }
+    profile::BeginWait("glFinishFenceNV");
     static_cast<void>(gpu::WaitForFence(fence->fence, FENCE_TIMEOUT_MILLISECONDS));
+    profile::EndWait("glFinishFenceNV");
 }
 
 extern "C" void APIENTRY glGetFenceivNV(GLuint name, GLenum parameter, GLint *value)

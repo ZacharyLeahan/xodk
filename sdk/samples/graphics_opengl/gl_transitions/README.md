@@ -17,5 +17,5 @@ The list, the transition time slider and the buttons are XODK UI's widgets drawn
   effect from it (`gl::SetPreviousTitleScreen`).
 - **From XODK Dash:** the dash's last frame turns to dust that blows away as the sample's dust blows in.
 
-**Controls:** up and down choose an effect, left and right its transition time (0.3 to 5 s), X plays it here, A relaunches with it, Y held pauses a transition, BACK (or
-Escape) ends the title.
+**Controls:** up and down choose an effect, left and right its transition time (0.3 to 5 s), X
+plays it here, A relaunches with it, Y held pauses a transition, BACK (or Escape) ends the title.

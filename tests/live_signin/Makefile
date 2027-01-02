@@ -4,7 +4,7 @@
 # console's clock may change. The runner works on a copy of the xemu folder; on a console, use one whose accounts
 # and clock may change.
 XODK_TITLE := Live sign-in test
-XODK_TITLE_ID := XO-986
+XODK_TITLE_ID := XK-986
 # The version the title's certificate carries and the service is told (run_in_xemu.py reads it back from the XBE).
 XODK_TITLE_VERSION := 3
 XODK_SOURCES := main.cpp

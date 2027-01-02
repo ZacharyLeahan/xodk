@@ -5,10 +5,11 @@
 // directional light from the upper left, and an orange point light circling the torus, its brightness falling off
 // with distance (glLightf's attenuation). The torus has a white specular highlight added after the diffuse colour
 // (GL_SEPARATE_SPECULAR_COLOR); the floor is a grid of small quads, so the point light's pool shows on it (lighting
-// is computed at the vertices), and fades into a blue-grey linear fog with distance. The torus comes from client
-// arrays of positions and normals (glVertexPointer, glNormalPointer, glDrawArrays), the floor from immediate mode
-// (glNormal3f, glVertex3f), the point light's marker is an unlit point (glPointSize). BACK on a pad (or Escape) ends
-// the title; the frame rate goes to the debug output once a second.
+// is computed at the vertices), and fades into a blue-grey linear fog with distance. The torus comes from
+// arrays of positions and normals (glVertexPointer, glNormalPointer, glDrawArrays), the floor from glNormal3f and
+// glVertex3f; neither changes, so both are compiled into display lists once and their vertices stay in GPU memory. The
+// point light's marker is an unlit point (glPointSize). BACK on a pad (or Escape) ends the title; the frame rate goes to
+// the debug output once a second.
 
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -34,6 +35,10 @@ constexpr float TUBE_RADIUS = 0.4f;
 // Positions and normals of the torus's triangles, three floats each.
 std::vector<GLfloat> torusPositions;
 std::vector<GLfloat> torusNormals;
+
+// The display lists of the torus and the floor.
+GLuint torusShape = 0;
+GLuint floorShape = 0;
 
 // The point and normal at ring angle u and tube angle v.
 void AddTorusVertex(float u, float v)
@@ -65,6 +70,21 @@ void BuildTorus()
     }
 }
 
+void CompileTorus()
+{
+    BuildTorus();
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, torusPositions.data());
+    glNormalPointer(GL_FLOAT, 0, torusNormals.data());
+    torusShape = glGenLists(1);
+    glNewList(torusShape, GL_COMPILE);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(torusPositions.size() / 3));
+    glEndList();
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+}
+
 void DrawTorus(float angle)
 {
     static const GLfloat DIFFUSE[4] = {0.2f, 0.45f, 0.9f, 1.0f};
@@ -77,13 +97,7 @@ void DrawTorus(float angle)
     glPushMatrix();
     glTranslatef(0.0f, 0.2f, 0.0f);
     glRotatef(angle, 0.3f, 1.0f, 0.2f);
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glEnableClientState(GL_NORMAL_ARRAY);
-    glVertexPointer(3, GL_FLOAT, 0, torusPositions.data());
-    glNormalPointer(GL_FLOAT, 0, torusNormals.data());
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(torusPositions.size() / 3));
-    glDisableClientState(GL_NORMAL_ARRAY);
-    glDisableClientState(GL_VERTEX_ARRAY);
+    glCallList(torusShape);
     glPopMatrix();
 }
 
@@ -94,14 +108,10 @@ constexpr float FLOOR_SIZE = 16.0f;
 constexpr float FLOOR_HEIGHT = -1.2f;
 
 // A grid of quads facing up: the point light's terms are computed at each vertex.
-void DrawFloor()
+void CompileFloor()
 {
-    static const GLfloat DIFFUSE[4] = {0.7f, 0.7f, 0.65f, 1.0f};
-    static const GLfloat AMBIENT[4] = {0.3f, 0.3f, 0.3f, 1.0f};
-    static const GLfloat NO_SPECULAR[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, DIFFUSE);
-    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, AMBIENT);
-    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, NO_SPECULAR);
+    floorShape = glGenLists(1);
+    glNewList(floorShape, GL_COMPILE);
     constexpr float CELL = FLOOR_SIZE / FLOOR_CELLS;
     glNormal3f(0.0f, 1.0f, 0.0f);
     glBegin(GL_QUADS);
@@ -116,6 +126,18 @@ void DrawFloor()
         }
     }
     glEnd();
+    glEndList();
+}
+
+void DrawFloor()
+{
+    static const GLfloat DIFFUSE[4] = {0.7f, 0.7f, 0.65f, 1.0f};
+    static const GLfloat AMBIENT[4] = {0.3f, 0.3f, 0.3f, 1.0f};
+    static const GLfloat NO_SPECULAR[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, DIFFUSE);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, AMBIENT);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, NO_SPECULAR);
+    glCallList(floorShape);
 }
 
 // --- The lights
@@ -217,7 +239,8 @@ int main()
         return 1;
     }
     SDL_GL_SetSwapInterval(1);
-    BuildTorus();
+    CompileTorus();
+    CompileFloor();
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     SetUpLights();

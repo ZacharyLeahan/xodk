@@ -1,3 +1,8 @@
+<p align="center">
+  <a href="https://discord.gg/8zApSbvTpZ"><img src="https://raw.githubusercontent.com/kooscode/xodk/dev-main/docs/images/discord_oxos_xodk.png" width="112" alt="OXOS and XODK"></a>
+  <br><b><a href="https://discord.gg/8zApSbvTpZ">Join the OXOS and XODK Discord server</a></b>
+</p>
+
 # XODK SDK
 
 | Folder | Holds |
@@ -103,7 +108,8 @@ xemu requires a physical GPU: under VMware the guest OpenGL driver crashes xemu 
 1. `cd hello_world && make`
 2. Run `build/xbox/default.xbe` on a console, or `make iso` and run `build/Hello_World/Hello_World.iso` in xemu.
 
-Copy `hello_world/` anywhere to start your own title; point its `include` line at `xodk/xodk.mk`.
+Copy `hello_world/` anywhere to start your own title; point its `include` line at `xodk/xodk.mk`. Its Makefile shows
+where the title's icon goes (`XODK_TITLE_IMAGE`; `xodk/docs/system.md`, "Title images").
 
 ## Debug with VS Code
 

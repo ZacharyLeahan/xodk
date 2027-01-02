@@ -75,7 +75,6 @@ struct CompressedTexture {
     size_t uncompressedBytes = 0;  // the same texture as A8R8G8B8, every level
 };
 
-
 // The compressed image as a new texture of target (GL_TEXTURE_2D or GL_TEXTURE_CUBE_MAP), filtered trilinearly.
 CompressedTexture MakeTexture(const image::CompressedImage &compressed, GLenum target, GLenum wrap, std::string label)
 {
@@ -175,8 +174,10 @@ CompressedTexture MakeSky(double *milliseconds)
     Clock::time_point start = Clock::now();
     bool done = image::CompressCubeMap(faces, image::CompressedFormat::DXT1, image::Mipmaps::ALL, image::CompressionQuality::FAST, &compressed);
     *milliseconds = MillisecondsSince(start);
-    if (!done)
+    if (!done) {
         std::printf("gl_compressed_textures: the sky did not compress\n");
+        return CompressedTexture{0, "sky (not compressed)"};
+    }
     return MakeTexture(compressed, GL_TEXTURE_CUBE_MAP, GL_CLAMP_TO_EDGE, "sky (compressed here)");
 }
 

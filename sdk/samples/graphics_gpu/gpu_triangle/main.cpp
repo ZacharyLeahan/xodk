@@ -66,8 +66,10 @@ bool LoadShaders(shader::VertexProgram &program, shader::PixelSetup &pixels)
         std::printf("gpu_triangle: pixel shader: %s\n", pixels.GetDiagnostic().message);
         return false;
     }
-    if (!program.Load())
+    if (!program.Load()) {
+        std::printf("gpu_triangle: the vertex program did not load\n");
         return false;
+    }
     program.Bind();
     pixels.Bind();
     return true;
@@ -123,6 +125,10 @@ int main()
     std::printf("gpu_triangle: shaders assembled (%u vertex program slots)\n", program.GetSlotCount());
     // The GPU reads the vertices from contiguous memory.
     auto *vertices = static_cast<ColoredVertex *>(gpu::AllocateMemory(sizeof(VERTICES)));
+    if (vertices == nullptr) {
+        std::printf("gpu_triangle: no memory for the vertices\n");
+        return 1;
+    }
     memcpy(vertices, VERTICES, sizeof(VERTICES));
 
     Clock::time_point lastSecond = Clock::now();

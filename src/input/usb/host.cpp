@@ -2,15 +2,17 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // Starting and stopping the USB host, walking its hubs, and its device events, which the library's connection callbacks
-// queue.
-
-#include "input/event_queue.h"
-
-#include "input/usb/front_port.h"
+// queue. Every call into the library is made under the host lock (input/usb/host_lock.h).
 
 #include <xodk/input/usb.hpp>
+
+#include "input/event_queue.h"
+#include "input/usb/front_port.h"
+#include "input/usb/host_lock.h"
 #include "input/usb/usb_host.h"
 #include "runtime/kernel/kernel.h"
+
+#include <mutex>
 
 namespace xodk::input::usb {
 
@@ -21,6 +23,7 @@ constexpr size_t DEVICE_EVENT_CAPACITY = 16;
 bool started = false;
 EventQueue<DeviceEvent, DEVICE_EVENT_CAPACITY> deviceEvents;
 uint32_t hubPollInterval = DEFAULT_HUB_POLL_INTERVAL_MS;
+std::recursive_mutex hostLock;
 
 void QueueEvent(UDEV_T *device, bool connected)
 {
@@ -37,13 +40,55 @@ void DeviceDisconnected(UDEV_T *device, int)
     QueueEvent(device, false);
 }
 
+// --- Starting transfers
+//
+// The library starts a transfer by taking descriptors from a pool and linking them into the controller's lists, and its
+// interrupt handler (a DPC) takes and frees descriptors of the same pool. A DPC between the two steps of taking one
+// gives the same descriptor to two transfers, so transfers are started at the DPC's own level, which keeps it out.
+
+using StartTransfer = int (*)(UTR_T *transfer);
+
+// The library's own routines, by the kind of transfer.
+StartTransfer startControlTransfer = nullptr;
+StartTransfer startBulkTransfer = nullptr;
+StartTransfer startInterruptTransfer = nullptr;
+
+template <StartTransfer *START>
+int StartAtDpcLevel(UTR_T *transfer)
+{
+    KIRQL previous = KeRaiseIrqlToDpcLevel();
+    int result = (*START)(transfer);
+    KfLowerIrql(previous);
+    return result;
+}
+
+// Puts StartAtDpcLevel in the library's table of the controller's routines, once.
+void GuardTransferStarts()
+{
+    if (startControlTransfer != nullptr)
+        return;
+    startControlTransfer = ohci_driver.ctrl_xfer;
+    startBulkTransfer = ohci_driver.bulk_xfer;
+    startInterruptTransfer = ohci_driver.int_xfer;
+    ohci_driver.ctrl_xfer = StartAtDpcLevel<&startControlTransfer>;
+    ohci_driver.bulk_xfer = StartAtDpcLevel<&startBulkTransfer>;
+    ohci_driver.int_xfer = StartAtDpcLevel<&startInterruptTransfer>;
+}
+
 }  // namespace
+
+std::recursive_mutex &GetHostLock()
+{
+    return hostLock;
+}
 
 void Start()
 {
+    std::lock_guard lock(hostLock);
     if (started)
         return;
     deviceEvents.Clear();
+    GuardTransferStarts();
     usbh_core_init();
     usbh_install_conn_callback(DeviceConnected, DeviceDisconnected);
     started = true;
@@ -51,6 +96,7 @@ void Start()
 
 void Stop()
 {
+    std::lock_guard lock(hostLock);
     if (!started)
         return;
     usbh_install_conn_callback(nullptr, nullptr);
@@ -58,8 +104,14 @@ void Stop()
     started = false;
 }
 
+bool IsStarted()
+{
+    return started;
+}
+
 bool PollHubs()
 {
+    std::lock_guard lock(hostLock);
     return usbh_pooling_hubs() != 0;
 }
 

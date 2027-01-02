@@ -168,12 +168,37 @@ test("the dash's title folders: as SITE TITLES lists them, else the deploy folde
     const folders = [
         { folder: 'E:\\XODK-DEV', deploy: true, titles: [{ folder: 'E:\\XODK-DEV\\mesh', xbes: [{ path: 'E:\\XODK-DEV\\mesh\\default.xbe', name: 'Mesh' }] }] },
         { folder: 'F:\\Games', deploy: false, titles: [] },
+        { folder: 'C:', deploy: false, available: true, titles: [], xbes: [{ path: 'C:\\xboxdash.xbe', name: 'Dashboard' }] },
+        { folder: 'K:', deploy: false, available: false, titles: [], xbes: [] },
     ];
     registry.setBuilds(entry.id, ['mesh'], 'E:\\XODK-DEV', 1500, folders);
     assert.deepEqual(registry.consoles(1500)[0].titleFolders, folders);
     registry.setBuilds(entry.id, ['threads'], 'E:\\XODK-DEV', 1600);
     assert.deepEqual(registry.consoles(1600)[0].titleFolders, [{ folder: 'E:\\XODK-DEV', deploy: true,
         titles: [{ folder: 'E:\\XODK-DEV\\threads', xbes: [{ path: 'E:\\XODK-DEV\\threads\\default.xbe', name: 'threads' }] }] }]);
+});
+
+test("a title list the dash still reads is loading, and listed again until it is complete", () => {
+    const registry = new ConsoleRegistry();
+    registry.observeNetwork([dash, debuggerFor(DASH_PATH)], 1000);
+    const [entry] = registry.consoles(1000);
+    assert.equal(entry.titlesLoading, false);
+    assert.equal(entry.titlesListed, false);
+    const partial = [{ folder: 'E:\\Games', deploy: true, titles: [{ folder: 'E:\\Games\\a', xbes: [{ path: 'E:\\Games\\a\\default.xbe', name: 'A' }] }] }];
+    registry.setBuilds(entry.id, ['a'], 'E:\\Games', 1500, partial, false);
+    let now = registry.consoles(1500)[0];
+    assert.equal(now.titlesListed, true);
+    assert.equal(now.titlesLoading, true);
+    assert.deepEqual(now.titleFolders, partial);
+    const whole = [{ folder: 'E:\\Games', deploy: true, titles: [...partial[0].titles,
+        { folder: 'E:\\Games\\b', xbes: [{ path: 'E:\\Games\\b\\default.xbe', name: 'B' }] }] }];
+    registry.setBuilds(entry.id, ['a', 'b'], 'E:\\Games', 1600, whole, true);
+    now = registry.consoles(1600)[0];
+    assert.equal(now.titlesLoading, false);
+    assert.equal(now.titleFolders[0].titles.length, 2);
+    // A tool or a dash from before says nothing of it: its list is complete.
+    registry.setBuilds(entry.id, ['a'], 'E:\\Games', 1700, partial);
+    assert.equal(registry.consoles(1700)[0].titlesLoading, false);
 });
 
 test("listed titles stay while the dash keeps answering, and go when it starts again with another build", () => {

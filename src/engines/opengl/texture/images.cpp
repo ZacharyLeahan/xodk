@@ -112,7 +112,7 @@ void ReplaceStorage(Context &context, TextureObject &texture, const TextureStora
         FreeAfterUse(context, texture.use, texture.storage.memory);
     texture.use = GpuUse{};
     texture.storage = replacement;
-    TextureImagesChanged();
+    TextureImagesChanged(texture);
     // A framebuffer object drawing into the texture draws into the new memory.
     TextureStorageChanged(context, texture);
 }
@@ -432,8 +432,6 @@ void FitCubeMapLevels(Context &context, TextureObject &texture)
 
 // --- Completeness
 
-uint32_t textureLevelGeneration = 1;
-
 namespace {
 
 bool CheckCompleteness(const TextureObject &texture)
@@ -476,11 +474,11 @@ bool CheckCompleteness(const TextureObject &texture)
 bool IsComplete(const TextureObject &texture)
 {
     TextureObject::CompletenessMemo &memo = texture.completeness;
-    if (memo.generation == textureLevelGeneration && memo.memory == texture.storage.memory && memo.levelCount == texture.storage.levelCount
+    if (memo.images == texture.imageSerial && memo.memory == texture.storage.memory && memo.levelCount == texture.storage.levelCount
         && memo.baseLevel == texture.baseLevel && memo.maxLevel == texture.maxLevel && memo.minFilter == texture.minFilter
         && memo.target == texture.target)
         return memo.complete;
-    memo = TextureObject::CompletenessMemo{textureLevelGeneration, texture.storage.memory, texture.storage.levelCount, texture.baseLevel,
+    memo = TextureObject::CompletenessMemo{texture.imageSerial, texture.storage.memory, texture.storage.levelCount, texture.baseLevel,
                                            texture.maxLevel,         texture.minFilter,      texture.target,             CheckCompleteness(texture)};
     return memo.complete;
 }
@@ -503,8 +501,14 @@ BaseFormat BaseFormatOf(const TextureObject &texture)
 
 void MarkTexturesDirty(Context &context)
 {
-    context.MarkDirty(Dirty::TEXTURE_UNITS);
+    MarkTextureStagesDirty(context);
     InvalidateCombinerSetups(context);
+}
+
+void MarkTextureStagesDirty(Context &context)
+{
+    context.MarkDirty(Dirty::TEXTURE_UNITS);
+    context.MarkDirty(Dirty::COMBINERS);
     context.MarkDirty(Dirty::TEXTURE_MATRICES);
 }
 
@@ -513,7 +517,7 @@ void MarkTexturesDirty(Context &context)
 bool DefineImage(Context &context, TextureObject &texture, const ImageSpecification &image)
 {
     TextureLevel &level = texture.levels[image.face][image.level];
-    TextureImagesChanged();
+    TextureImagesChanged(texture);
     // A texture drawn into keeps the texel layout the GPU writes (framebuffer/framebuffers.h).
     Storage storageFormat = texture.drawnInto && image.format.storage == Storage::RGBA8 ? Storage::BGRA8 : image.format.storage;
     level = TextureLevel{true, image.width, image.height, image.depth, image.border, image.internalFormat, image.format.base, storageFormat,
@@ -749,7 +753,7 @@ void FreeTexture(Context &context, TextureObject &texture)
     FreeAfterUse(context, texture.paletteUse, texture.palette.memory);
     texture.storage = TextureStorage{};
     texture.palette = Palette{};
-    TextureImagesChanged();
+    TextureImagesChanged(texture);
 }
 
 // --- Palettes

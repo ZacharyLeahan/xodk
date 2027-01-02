@@ -407,7 +407,9 @@ constexpr float EXTRUSION = 40.0f;
 void BuildShadowVolume(const ShadowCaster &caster, Vector3 lampPosition, ShadowVolumeMethod method, std::vector<Vector3> &volume)
 {
     volume.clear();
-    std::vector<bool> facesLamp(caster.triangles.size());
+    // Kept between frames, so a steady frame allocates nothing.
+    static std::vector<bool> facesLamp;
+    facesLamp.resize(caster.triangles.size());
     for (size_t index = 0; index < caster.triangles.size(); index++) {
         const auto &triangle = caster.triangles[index];
         Vector3 a = caster.corners[triangle[0]];
@@ -905,8 +907,10 @@ int main()
     resources.room = BuildRoom();
     resources.torus = BuildTorus();
     resources.cube = BuildCube();
-    if (!FindEdges(resources.torus) || !FindEdges(resources.cube))
+    if (!FindEdges(resources.torus) || !FindEdges(resources.cube)) {
         std::printf("gl_stencil: FAIL a shadow caster is not closed\n");
+        return 1;
+    }
     SetUpFixedState();
     Settings settings;
     // The settings and the buttons are XODK UI's widgets over the OpenGL frame: the window's swap shows them.

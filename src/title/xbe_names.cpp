@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The title name in an XBE (title.hpp, ReadTitleName). The image header gives its base address (+0x104) and the
-// certificate's address (+0x118); the certificate holds the name as 40 UTF-16 characters at +0x0C (the XBE format as
-// Caustik's and the Xbox-Linux project's public descriptions of it give it).
+// The title ID and the title name in an XBE (title.hpp, ReadXbeTitle, ReadTitleName). The image header gives its base
+// address (+0x104) and the certificate's address (+0x118); the certificate holds the title ID at +0x08 and the name as
+// 40 UTF-16 characters at +0x0C (the XBE format as Caustik's and the Xbox-Linux project's public descriptions of it
+// give it).
 
 #include <xodk/title/title.hpp>
 
@@ -19,6 +20,7 @@ constexpr uint32_t XBE_MAGIC = 0x48454258;  // "XBEH"
 // The certificate is in the XBE's headers, usually in their first page; more is read only when it is past that.
 constexpr size_t XBE_FIRST_READ_BYTES = 4 * 1024;
 constexpr size_t XBE_HEADER_READ_BYTES = 64 * 1024;
+constexpr size_t CERTIFICATE_TITLE_ID_OFFSET = 0x08;
 constexpr size_t CERTIFICATE_NAME_OFFSET = 0x0C;
 
 template <typename Value>
@@ -70,11 +72,11 @@ std::string ConvertUtf16ToUtf8(const uint16_t *text, size_t characters)
     return converted;
 }
 
-std::string ReadTitleName(const char *xbePath)
+bool ReadXbeTitle(const char *xbePath, XbeTitle *title)
 {
     std::FILE *file = std::fopen(xbePath, "rb");
     if (file == nullptr)
-        return "";
+        return false;
     std::vector<uint8_t> header(XBE_FIRST_READ_BYTES);
     header.resize(std::fread(header.data(), 1, header.size(), file));
     uint32_t base = ReadValue<uint32_t>(header, 0x104);
@@ -89,10 +91,18 @@ std::string ReadTitleName(const char *xbePath)
     }
     std::fclose(file);
     if (!valid || nameOffset + nameBytes > header.size())
-        return "";
+        return false;
     uint16_t name[TITLE_NAME_CHARACTERS];
     std::memcpy(name, header.data() + nameOffset, nameBytes);
-    return ConvertUtf16ToUtf8(name, TITLE_NAME_CHARACTERS);
+    title->id = ReadValue<uint32_t>(header, certificate - base + CERTIFICATE_TITLE_ID_OFFSET);
+    title->name = ConvertUtf16ToUtf8(name, TITLE_NAME_CHARACTERS);
+    return true;
+}
+
+std::string ReadTitleName(const char *xbePath)
+{
+    XbeTitle title;
+    return ReadXbeTitle(xbePath, &title) ? title.name : std::string();
 }
 
 }  // namespace xodk::title

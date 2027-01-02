@@ -93,7 +93,7 @@ void SetUpResolveTexture(MultisampleBuffers &multisample, uint32_t samplesWide, 
     storage.bytes = storage.faceBytes;
     texture.levels[0][0] = TextureLevel{true, static_cast<GLsizei>(samplesWide), static_cast<GLsizei>(samplesHigh), 1, 0, GL_RGB8, BaseFormat::RGB,
                                         storage.format, false};
-    TextureImagesChanged();
+    TextureImagesChanged(texture);
 }
 
 }  // namespace

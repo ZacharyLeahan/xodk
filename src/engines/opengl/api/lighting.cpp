@@ -7,7 +7,9 @@
 
 #include "engines/opengl/api/api.h"
 
+#include "engines/opengl/state/display_lists.h"
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 
@@ -77,6 +79,14 @@ void IntegersToFloats(GLenum pname, const GLint *params, GLfloat values[4])
     int count = LightValueCount(pname);
     for (int index = 0; index < count; index++)
         values[index] = IsColorParameter(pname) ? IntegerToColor(params[index]) : static_cast<float>(params[index]);
+}
+
+// The values pname takes, the rest 0: a display list keeps them.
+std::array<GLfloat, 4> CopyValues(GLenum pname, const GLfloat *params)
+{
+    std::array<GLfloat, 4> copy = {};
+    std::copy_n(params, LightValueCount(pname), copy.begin());
+    return copy;
 }
 
 void Copy4(GLfloat destination[4], const GLfloat source[4])
@@ -335,28 +345,35 @@ float IntegerToColor(GLint value)
 
 extern "C" void APIENTRY glLightf(GLenum light, GLenum pname, GLfloat param)
 {
+    if (RecordInList([=] { glLightf(light, pname, param); }))
+        return;
     SetLightValue(light, pname, param);
 }
 
 extern "C" void APIENTRY glLighti(GLenum light, GLenum pname, GLint param)
 {
-    SetLightValue(light, pname, static_cast<GLfloat>(param));
+    glLightf(light, pname, static_cast<GLfloat>(param));
 }
 
 extern "C" void APIENTRY glLightfv(GLenum light, GLenum pname, const GLfloat *params)
 {
-    SetLight(light, pname, params);
+    std::array<GLfloat, 4> copy = CopyValues(pname, params);
+    if (RecordInList([=] { glLightfv(light, pname, copy.data()); }))
+        return;
+    SetLight(light, pname, copy.data());
 }
 
 extern "C" void APIENTRY glLightiv(GLenum light, GLenum pname, const GLint *params)
 {
     GLfloat values[4] = {};
     IntegersToFloats(pname, params, values);
-    SetLight(light, pname, values);
+    glLightfv(light, pname, values);
 }
 
 extern "C" void APIENTRY glLightModelf(GLenum pname, GLfloat param)
 {
+    if (RecordInList([=] { glLightModelf(pname, param); }))
+        return;
     if (pname == GL_LIGHT_MODEL_AMBIENT) {
         if (Context *context = LightingContext(false))
             RecordError(*context, GL_INVALID_ENUM);
@@ -372,18 +389,23 @@ extern "C" void APIENTRY glLightModeli(GLenum pname, GLint param)
 
 extern "C" void APIENTRY glLightModelfv(GLenum pname, const GLfloat *params)
 {
-    SetLightModel(pname, params);
+    std::array<GLfloat, 4> copy = CopyValues(pname, params);
+    if (RecordInList([=] { glLightModelfv(pname, copy.data()); }))
+        return;
+    SetLightModel(pname, copy.data());
 }
 
 extern "C" void APIENTRY glLightModeliv(GLenum pname, const GLint *params)
 {
     GLfloat values[4] = {};
     IntegersToFloats(pname, params, values);
-    SetLightModel(pname, values);
+    glLightModelfv(pname, values);
 }
 
 extern "C" void APIENTRY glMaterialf(GLenum face, GLenum pname, GLfloat param)
 {
+    if (RecordInList([=] { glMaterialf(face, pname, param); }))
+        return;
     if (pname != GL_SHININESS) {
         if (Context *context = LightingContext(true))
             RecordError(*context, GL_INVALID_ENUM);
@@ -399,18 +421,23 @@ extern "C" void APIENTRY glMateriali(GLenum face, GLenum pname, GLint param)
 
 extern "C" void APIENTRY glMaterialfv(GLenum face, GLenum pname, const GLfloat *params)
 {
-    SetMaterial(face, pname, params);
+    std::array<GLfloat, 4> copy = CopyValues(pname, params);
+    if (RecordInList([=] { glMaterialfv(face, pname, copy.data()); }))
+        return;
+    SetMaterial(face, pname, copy.data());
 }
 
 extern "C" void APIENTRY glMaterialiv(GLenum face, GLenum pname, const GLint *params)
 {
     GLfloat values[4] = {};
     IntegersToFloats(pname, params, values);
-    SetMaterial(face, pname, values);
+    glMaterialfv(face, pname, values);
 }
 
 extern "C" void APIENTRY glColorMaterial(GLenum face, GLenum mode)
 {
+    if (RecordInList([=] { glColorMaterial(face, mode); }))
+        return;
     Context *context = LightingContext(false);
     if (context == nullptr)
         return;

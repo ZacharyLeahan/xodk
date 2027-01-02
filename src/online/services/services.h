@@ -14,7 +14,8 @@
 //     BuildRequestHead    the request line and headers; ParseReplyHead reads the reply's
 //     Call                one request and its reply over a Connection, with the 30-second limit
 //     Throttle            the delay a service asks for between requests of one kind
-//     ServiceTransport    the calls of one sign-in: it gives each its port and hands each the packets that are its own
+//     ServiceTransport    the calls of one sign-in: it gives each its port and its way to the service (the sign-in's
+//                         association, or the service's own), and hands each the packets that are its own
 //
 // Nothing here waits or allocates: a title steps the transport once a frame, and every buffer is the caller's or a
 // member. Connection, the HTTP functions, Call and Throttle send through the PacketLink interface and take the time as
@@ -261,7 +262,9 @@ struct ReplyHead {
     bool hasContentLength = false;
     size_t contentLength = 0;
     bool hasServiceCode = false;  // the X-Err header: the service's own result
-    uint32_t serviceCode = 0;
+    uint32_t serviceCode = 0;     // of the last X-Err line; CODE_REPLY_NOT_UNDERSTOOD for a value that cannot be read
+    bool isServiceCodeUnreadable = false;  // that line's value is not 1 to 16 hexadecimal digits and nothing else
+    bool isServiceCodeDecimal = false;     // that line's value was a failure code written in decimal, and read as one
     bool hasDelay = false;        // the X-Delay header: milliseconds between requests of this kind from now on
     uint32_t delayMilliseconds = 0;
     bool hasDelayFlags = false;   // an X-DelayFlags header with a bit above THROTTLE_FLAGS_MASK: this kind's flags from now on
@@ -276,14 +279,21 @@ enum class HeadState : uint8_t {
 };
 
 // Reads the status line and the headers of a reply from the bytes received so far. Header names compare without
-// regard to case. An X-Err that is no hexadecimal number is skipped. X-Delay is read as the decimal digits its value
-// starts with (none: 0) and skipped when negative or above MAXIMUM_DELAY_MILLISECONDS. X-DelayFlags is hexadecimal and
-// skipped unless it sets a bit above THROTTLE_FLAGS_MASK.
+// regard to case; X-Err, X-Delay and X-DelayFlags count only with the colon directly after the name. An X-Err value
+// starts after the line's first space and is 1 to 16 hexadecimal digits to the line's end, of which the low 32 bits
+// count; without a space or without a value it is 0; the last X-Err line stands. A value that is anything else (a
+// 0x prefix, a sign, a blank or text after the digits, 17 digits) makes the reply a failure with
+// CODE_REPLY_NOT_UNDERSTOOD, never a success. One spelling beside the original client's is read: a value of decimal
+// digits alone that is a 32-bit failure code (2147483648 to 4294967295) counts as that code when its hexadecimal
+// reading is none (it does not fit 32 bits, or its top bit is clear); "80151009" stays hexadecimal. X-Delay is read
+// as the decimal digits its value starts with (none: 0) and skipped when negative or above
+// MAXIMUM_DELAY_MILLISECONDS. X-DelayFlags is read as an X-Err value in hexadecimal from behind its colon, and skipped
+// when it cannot be read or sets no bit above THROTTLE_FLAGS_MASK.
 [[nodiscard]] HeadState ParseReplyHead(std::span<const std::byte> bytes, ReplyHead *head);
 
 // --- One request and its reply
 
-// From the start of a request to the end of its reply.
+// From the start of a request to the end of its reply, unless the call names another limit.
 inline constexpr Milliseconds CALL_TIMEOUT{30000};
 // How long a finished call's connection may take to close before it is reset.
 inline constexpr Milliseconds CLOSE_TIMEOUT{5000};
@@ -300,7 +310,7 @@ enum class CallResult : uint8_t {
     CONNECTION_RESET,     // the service reset the connection
     CONNECTION_CLOSED,    // the service closed the connection before the reply was whole
     CONNECTION_TIMED_OUT, // the connection did not open in 20 s, or a segment got no acknowledgement in five sends
-    TIMED_OUT,            // no whole reply within CALL_TIMEOUT
+    TIMED_OUT,            // no whole reply within the call's limit
     REPLY_TOO_LARGE,      // the reply's head is longer than a head may be
     MALFORMED_REPLY,      // the reply is not HTTP
     CANCELLED,
@@ -314,6 +324,8 @@ inline constexpr uint32_t CODE_TIMED_OUT = 0x800705B4;
 inline constexpr uint32_t CODE_CONNECTION_TIMED_OUT = 0x8007274C;
 // And for a reply whose status is 400 or more and that names no code of its own.
 inline constexpr uint32_t CODE_SERVER_ERROR = 0x8007042A;
+// What a reply's code is here when its X-Err value cannot be read: the reply was not understood, and is a failure.
+inline constexpr uint32_t CODE_REPLY_NOT_UNDERSTOOD = 0x80004005;
 
 struct CallTarget {
     uint32_t serviceId = 0;
@@ -324,6 +336,7 @@ struct CallTarget {
 struct CallSettings {
     uint16_t localPort = 0;
     uint32_t initialSequenceNumber = 0;
+    Milliseconds timeout = CALL_TIMEOUT;  // from the start of the request to the end of its reply
 };
 
 class Call {
@@ -443,18 +456,21 @@ inline constexpr size_t MAXIMUM_CALLS = 8;
 inline constexpr uint16_t FIRST_LOCAL_PORT = 1024;
 inline constexpr uint16_t LAST_LOCAL_PORT = 1255;
 
-// Carries the calls of a sign-in on its association. It is the sign-in's packet handler: a segment goes to the call it
-// belongs to, and every other packet to the handler set here.
+// Carries the calls of a sign-in on its associations: the sign-in's own, or for a service that travels on none of the
+// sign-in's the service's own, which the call's first segment starts and which is started again for a call after it was
+// lost. It is the sign-in's packet handler: a segment goes to the call it belongs to, and every other packet to the
+// handler set here.
 class ServiceTransport final : public logon::PacketHandler, public PacketLink {
 public:
     // Both outlive the transport, which makes itself logon's packet handler.
     ServiceTransport(logon::Logon *logon, logon::Environment *environment);
     ~ServiceTransport() override;
 
-    // Starts call toward a service the sign-in was granted behind its gateway. body and replyBuffer outlive the call,
-    // and call stays where it is until it is idle or released. RUNNING, or why it cannot start.
+    // Starts call toward a service the sign-in was granted and can reach. body and replyBuffer outlive the call,
+    // and call stays where it is until it is idle or released. timeout is the call's limit from now to the end of its
+    // reply. RUNNING, or why it cannot start.
     [[nodiscard]] CallResult StartCall(Call *call, uint32_t serviceId, std::string_view path, std::span<const std::byte> body,
-                                       std::span<std::byte> replyBuffer, Milliseconds now);
+                                       std::span<std::byte> replyBuffer, Milliseconds now, Milliseconds timeout = CALL_TIMEOUT);
 
     // Cancels call and forgets it: before a Call that may still be under way is destroyed.
     void Release(Call *call);
@@ -471,10 +487,20 @@ public:
     [[nodiscard]] gateway::Result SendPacket(const gateway::PacketContent &content) override;
 
 private:
+    // A call's way to its service.
+    class ServiceRoute final : public PacketLink {
+    public:
+        [[nodiscard]] gateway::Result SendPacket(const gateway::PacketContent &content) override;
+
+        logon::Logon *logon = nullptr;
+        uint32_t serviceId = 0;
+    };
+
     logon::Logon *logon;
     logon::Environment *environment;
     logon::PacketHandler *controlHandler = nullptr;
     std::array<Call *, MAXIMUM_CALLS> calls{};
+    std::array<ServiceRoute, MAXIMUM_CALLS> routes{};  // of the call in the same place of calls
     Milliseconds currentTime{0};
     uint16_t nextLocalPort = FIRST_LOCAL_PORT;
 };

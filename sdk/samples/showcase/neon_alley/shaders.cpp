@@ -306,7 +306,6 @@ namespace {
 
 // --- The register combiners
 
-
 // One of a stage's inputs: a register, its mapping and the components it reads.
 struct Operand {
     GLenum source;

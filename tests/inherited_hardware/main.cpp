@@ -22,6 +22,12 @@
 // on for every round and then off for every round, by the build's EARLY_RESET (yes, no, both; the Makefile). The
 // earliest look is always the hardware as the kernel handed it over; with the stop on, the later looks show it stopped.
 //
+// AUDIO_STATES=yes (the Makefile) runs the audio round alone, once for each state the APU can be left in: its front end
+// free running, halted or waiting at a trap, each without and with an echo, whose delay line the GP DSP keeps in the
+// title's memory. The finder says what the leaver left and what the kernel handed over, so a kernel that stops the APU
+// at a quick reboot shows. An APU that audio could not start again stays so until the console's power goes off: only the
+// first failing pass counts.
+//
 // Each line goes to the debug output and to inherited_hardware_log.txt in the title's folder, which outlives a hang:
 //     inherited_hardware: INFO <text>
 //     inherited_hardware: PASS|FAIL <check> (<detail>)
@@ -98,6 +104,25 @@ constexpr uint32_t REPEATS = REPEAT_COUNT;
 static_assert(REPEATS >= 1);
 constexpr uint32_t FIRST_RESET_SETTING = EARLY_RESET_MODE == 0 ? 0 : 1;
 
+// How the leaver of an AUDIO_STATES pass leaves the APU's front end, which takes the voice processor's methods.
+enum class FrontEndState : uint32_t {
+    FREE_RUNNING,
+    HALTED,
+    TRAPPED,
+    COUNT,
+};
+
+constexpr const char *FRONT_END_STATE_NAMES[] = {"free running", "halted", "trapped"};
+static_assert(std::size(FRONT_END_STATE_NAMES) == static_cast<size_t>(FrontEndState::COUNT));
+
+// The build's AUDIO_STATES: every state without the echo, then every state with it, a pass each.
+#ifndef AUDIO_STATES
+#define AUDIO_STATES 0
+#endif
+constexpr bool RUNS_AUDIO_STATES = AUDIO_STATES != 0;
+constexpr uint32_t AUDIO_STATE_COUNT = static_cast<uint32_t>(FrontEndState::COUNT);
+static_assert(!RUNS_AUDIO_STATES || (REPEATS == AUDIO_STATE_COUNT * 2 && FIRST_ROUND == static_cast<uint32_t>(Kind::AUDIO) && ROUNDS == FIRST_ROUND + 1));
+
 // A range of physical memory the leaver's hardware was left using, for the finder to claim.
 struct MemoryRange {
     uint32_t address;
@@ -116,6 +141,8 @@ struct RunData {
     uint32_t rangeCount;
     MemoryRange ranges[MAXIMUM_RANGES];
     uint32_t pass;  // which time through the rounds this is, from 0
+    uint32_t frontEndControl;     // the APU's registers just before the quick reboot
+    uint32_t soundEngineControl;
 };
 
 constexpr char MARK[24] = "inherited_hardware run";
@@ -418,11 +445,25 @@ void Report(bool success, const char *check, const char *detail)
     Log("%s %s (%s)", success ? "PASS" : "FAIL", check, detail);
 }
 
+// The state and the echo of this pass, for a build that runs the audio states.
+FrontEndState StateOfPass()
+{
+    return static_cast<FrontEndState>(run.pass % AUDIO_STATE_COUNT);
+}
+
+bool HasEcho()
+{
+    return RUNS_AUDIO_STATES && run.pass >= AUDIO_STATE_COUNT;
+}
+
 // The label of this run's lines: the round and the start-up's setting.
 const char *RoundLabel()
 {
-    static char label[80];
-    if (REPEATS > 1) {
+    static char label[96];
+    if (RUNS_AUDIO_STATES) {
+        std::snprintf(label, sizeof(label), "audio, start-up stop %s, front end %s%s", run.resetOn != 0 ? "on" : "off",
+                      FRONT_END_STATE_NAMES[static_cast<size_t>(StateOfPass())], HasEcho() ? ", echo" : "");
+    } else if (REPEATS > 1) {
         std::snprintf(label, sizeof(label), "%s, start-up stop %s, pass %lu", KIND_NAMES[static_cast<size_t>(run.kind)],
                       run.resetOn != 0 ? "on" : "off", static_cast<unsigned long>(run.pass + 1));
     } else {
@@ -574,6 +615,22 @@ apu::Voice toneVoice;
 // Whether StartTone started the APU and created the voice: only then is there anything to stop.
 bool toneCreated = false;
 
+// Sends the tone's voice through an echo; false with the reason in detail when the GP DSP does not run it.
+bool AddEcho(char *detail, size_t size)
+{
+    apu::Effect echo;
+    apu::Result added = apu::AddEffect(apu::EffectChain::SUBMIX_1, apu::DefaultEffectParameters(apu::EffectType::ECHO), &echo);
+    apu::Result sent = apu::SetVoiceSend(toneVoice, apu::Send::SUBMIX_1, 1.0f);
+    apu::EffectStatistics before{};
+    apu::EffectStatistics after{};
+    static_cast<void>(apu::GetEffectStatistics(&before));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    static_cast<void>(apu::GetEffectStatistics(&after));
+    std::snprintf(detail, size, "AddEffect: %s, SetVoiceSend: %s, %lu frames processed in 100 ms", apu::DescribeResult(added), apu::DescribeResult(sent),
+                  static_cast<unsigned long>(after.framesProcessed - before.framesProcessed));
+    return added == apu::Result::SUCCESS && sent == apu::Result::SUCCESS && after.running && after.framesProcessed != before.framesProcessed;
+}
+
 // Starts the APU and a looping voice; false with the reason in detail.
 bool StartTone(char *detail, size_t size)
 {
@@ -606,8 +663,61 @@ void LeaveAudio(RunData &next)
     char detail[128];
     bool started = StartTone(detail, sizeof(detail));
     Log("INFO [%s] leaver: audio %s (%s)", RoundLabel(), started ? "plays" : "did not start", detail);
+    if (started && HasEcho()) {
+        bool echoing = AddEcho(detail, sizeof(detail));
+        Log("INFO [%s] leaver: the echo %s (%s)", RoundLabel(), echoing ? "runs" : "does not run", detail);
+    }
     // The voice array: 256 voices of 128 bytes.
     AddRange(next, Word(APU + 0x202C), 256 * 128);
+}
+
+// The APU's registers the audio states set (src/audio/apu/registers.h has the driver's own names for them).
+constexpr uintptr_t APU_INTERRUPT_ENABLE = APU + 0x1004;
+constexpr uint32_t APU_INTERRUPT_GLOBAL = 1u << 0;
+constexpr uintptr_t APU_FRONT_END_CONTROL = APU + 0x1100;
+constexpr uint32_t FRONT_END_MODE = 0x000000E0;
+constexpr uint32_t FRONT_END_MODE_FREE_RUNNING = 0x00000000;
+constexpr uint32_t FRONT_END_MODE_HALTED = 0x00000080;
+constexpr uint32_t FRONT_END_MODE_TRAPPED = 0x000000E0;
+// Bit 0 allows writes to the front end's registers; it traps on one otherwise.
+constexpr uintptr_t APU_FRONT_END_WRITES = APU + 0x1510;
+constexpr uintptr_t APU_SOUND_ENGINE_CONTROL = APU + 0x2000;
+constexpr uint32_t SOUND_ENGINE_MODE = 0x00000018;
+
+constexpr uint32_t FRONT_END_MODES[] = {FRONT_END_MODE_FREE_RUNNING, FRONT_END_MODE_HALTED, FRONT_END_MODE_TRAPPED};
+static_assert(std::size(FRONT_END_MODES) == AUDIO_STATE_COUNT);
+
+// Leaves the front end waiting at a trap: a short voice ends with the APU's interrupt off, so nothing releases the trap
+// its end causes. The looping voice's frames go on.
+void TrapFrontEnd()
+{
+    // 20 ms of the tone.
+    static const apu::Buffer buffer{tone.data(), static_cast<uint32_t>(SAMPLE_RATE / 50 * sizeof(int16_t))};
+    static apu::Voice shortVoice;
+    if (apu::CreateVoice(shortVoice, {SAMPLE_RATE, 1, 2, apu::Codec::PCM, apu::VoiceType::STATIC_2D}) != apu::Result::SUCCESS
+        || apu::SubmitBuffer(shortVoice, buffer) != apu::Result::SUCCESS)
+        return;
+    Word(APU_INTERRUPT_ENABLE) = Word(APU_INTERRUPT_ENABLE) & ~APU_INTERRUPT_GLOBAL;
+    static_cast<void>(apu::StartVoice(shortVoice));
+    auto deadline = Clock::now() + std::chrono::milliseconds(200);
+    while ((Word(APU_FRONT_END_CONTROL) & FRONT_END_MODE) != FRONT_END_MODE_TRAPPED && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+// Puts the front end into this pass's state.
+void SetFrontEndState()
+{
+    switch (StateOfPass()) {
+    case FrontEndState::HALTED:
+        Word(APU_FRONT_END_WRITES) = Word(APU_FRONT_END_WRITES) | 1;
+        Word(APU_FRONT_END_CONTROL) = (Word(APU_FRONT_END_CONTROL) & ~FRONT_END_MODE) | FRONT_END_MODE_HALTED;
+        break;
+    case FrontEndState::TRAPPED:
+        TrapFrontEnd();
+        break;
+    default:
+        break;
+    }
 }
 
 // The overlay's registers for buffer 0 (the nouveau driver's NV10 overlay names them): the picture's memory as a base,
@@ -778,6 +888,11 @@ void LeaveModeSet()
     }
     if (run.kind != Kind::MODE_SET)
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    if (RUNS_AUDIO_STATES) {
+        SetFrontEndState();
+        next.frontEndControl = Word(APU_FRONT_END_CONTROL);
+        next.soundEngineControl = Word(APU_SOUND_ENGINE_CONTROL);
+    }
     RebootWithoutStopping(next);
 }
 
@@ -801,6 +916,25 @@ void CheckDevicesStopped()
     std::snprintf(detail, sizeof(detail), "audio %s, overlay %s, GPU %s at the static constructor", AudioRuns(later) ? "running" : "idle",
                   OverlayShows(later) ? "showing" : "off", GpuRuns(later) ? "running" : "idle");
     Report(!AudioRuns(later) && !OverlayShows(later) && !GpuRuns(later), "every device is stopped before the title's first allocation", detail);
+}
+
+// Checks that the leaver left the APU in this pass's state, and says what the kernel handed over: an APU still as it was
+// left, or stopped by the kernel.
+void CheckAudioState()
+{
+    const Snapshot &earliest = snapshots[static_cast<size_t>(Look::EARLIEST)];
+    uint32_t handedControl = ValueOf(earliest, Register::APU_FRONT_END_CONTROL);
+    uint32_t handedEngine = ValueOf(earliest, Register::APU_SOUND_ENGINE_CONTROL);
+    char detail[96];
+    std::snprintf(detail, sizeof(detail), "front end control 0x%08lX, sound engine control 0x%08lX before the quick reboot",
+                  static_cast<unsigned long>(run.frontEndControl), static_cast<unsigned long>(run.soundEngineControl));
+    bool left = (run.frontEndControl & FRONT_END_MODE) == FRONT_END_MODES[static_cast<size_t>(StateOfPass())]
+                && (run.soundEngineControl & SOUND_ENGINE_MODE) != 0;
+    Report(left, "the APU was left running in the pass's state", detail);
+    Log("INFO [%s] the kernel %s the APU: front end control 0x%08lX, sound engine control 0x%08lX, sample count 0x%08lX then 0x%08lX", RoundLabel(),
+        (handedEngine & SOUND_ENGINE_MODE) == 0 ? "stopped" : "did not stop", static_cast<unsigned long>(handedControl),
+        static_cast<unsigned long>(handedEngine), static_cast<unsigned long>(ValueOf(earliest, Register::APU_SAMPLE_COUNT)),
+        static_cast<unsigned long>(ValueOf(earliest, Register::APU_SAMPLE_COUNT_LATER)));
 }
 
 // --- The finder: fresh memory
@@ -951,6 +1085,10 @@ void StartAudio()
     char detail[128];
     bool started = StartTone(detail, sizeof(detail));
     Report(started, "audio starts and a voice plays", detail);
+    if (started && HasEcho()) {
+        bool echoing = AddEcho(detail, sizeof(detail));
+        Report(echoing, "the GP DSP runs an echo", detail);
+    }
 }
 
 struct NamedRegister {
@@ -1085,6 +1223,8 @@ void ShowResult()
     LogSnapshots();
     Log("INFO [%s] encoder settings 0x%08lX, saved picture %s", RoundLabel(), static_cast<unsigned long>(video::GetEncoderSettings()),
         AvGetSavedDataAddress() != nullptr ? "kept by the kernel" : "none");
+    if (RUNS_AUDIO_STATES)
+        CheckAudioState();
     CheckDevicesStopped();
     CheckFreshMemory();
     static_cast<void>(RunStep("start audio", StartAudio, 15));

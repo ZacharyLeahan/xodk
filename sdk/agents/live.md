@@ -1,12 +1,12 @@
 # Writing an Xbox Live title
 
-For a title that signs users in, puts consoles together in sessions, shows friends and invitations or keeps
-leaderboards. The API with every table, limit and code sample is [`docs/live.md`](../docs/live.md); this page is the
+For a title that signs users in, puts consoles together in sessions, shows friends and invitations, sends messages or
+keeps leaderboards. The API with every table, limit and code sample is [`docs/live.md`](../docs/live.md); this page is the
 rules that keep such a title working on two real networks, each with its reason. Names in backticks are relative to
-`xodk/`. Headers: `<xodk/live/live.hpp>`, `sessions.hpp`, `friends.hpp`, `statistics.hpp` (C: the same names with
-`.h`); `xodk.hpp` includes them all.
+`xodk/`. Headers: `<xodk/live/live.hpp>`, `sessions.hpp`, `friends.hpp`, `messages.hpp`, `statistics.hpp`, and for a
+dashboard `profiles.hpp` and `registration.hpp` (C: the same names with `.h`); `xodk.hpp` includes them all.
 
-Not built, so do not design for it: voice, messages, content download, title updates, teams and competitions, storage,
+Not built, so do not design for it: voice, voice messages, content download, title updates, teams and competitions, storage,
 system link, a title's own servers behind the service, accounts on memory units, and the hand-off to the dashboard's
 network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What works today").
 
@@ -14,36 +14,46 @@ network, sign-up and account pages ([`docs/live.md`](../docs/live.md), "What wor
 
 1. **Set `XODK_TITLE_ID` and `XODK_TITLE_VERSION` in the Makefile.** The service is told both at every sign-in, and
    two consoles meet only when both run the same ID and version. Which IDs a service takes is the service's matter.
-2. **Write the ID as two capital letters and a number (`AB-001`), or eight hex digits.** The letters become the upper
-   two bytes of the 32-bit ID as they are typed, so `ab-001` is another title to the service than `AB-001`.
+2. **Write the ID as two capital letters and a number (`AB-4127`), or eight hex digits.** The letters become the upper
+   two bytes of the 32-bit ID as they are typed, so `ab-4127` is another title to the service than `AB-4127`. Choose
+   the letters as [`AGENTS.md`](../AGENTS.md#a-titles-project) says: none in use by a publisher, not `XK`, not `XO`.
 3. **The version is a 32-bit number, 0 when unset.** Raise it when the title's sessions or leaderboards change
    meaning; it is also part of what a cached sign-in ticket is filed under ([Which service](#which-service-and-test-builds)).
 4. **Start from the closest sample:** `samples/live/live_sign_in` (sign-in, state, events), `samples/live/live_session`
-   (host, search, measure, join, sockets), `samples/live/live_friends` (friends, invitations, a leaderboard).
+   (host, search, measure, join, sockets), `samples/live/live_friends` (friends, requests by gamertag, invitations, a
+   leaderboard), `samples/live/live_messages` (the inbox, sending, answering requests and invitations),
+   `samples/live/live_account` (a dashboard's part: registration, gamertags). The first four
+   sign in the most recently used profile of the service the console is set to, without asking: a title adds the
+   choice of the profile ([Signing in](#signing-in)).
 
 ```make
-XODK_TITLE_ID := AB-001
+XODK_TITLE_ID := AB-4127
 XODK_TITLE_VERSION := 3
 ```
+
+5. **Develop against XODK Live.** It takes any title ID, so nothing has to be arranged first. When the person has no
+   service yet, tell them how to put their consoles on it: XODK Dash's XBOX LIVE tab, a key by e-mail, up to three
+   gamertags and consoles a key ([`docs/live.md`](../docs/live.md), "A service to develop against"). The person asks for
+   the key; an agent does not sign anyone up.
 
 ## The frame: one thread, one `Update`
 
 1. **Call `live::Update()` once a frame, signed in or not, then drain `live::NextEvent` until it returns false**
    (`while (live::NextEvent(&event))`). `Update` steps every request and makes the events; only the 32 newest are kept.
-2. **Make every Live call from the thread that calls `Update`.** The API is made for one thread: Live starts none,
-   no call waits for the service and none calls back. Never call Live from an audio callback, a worker thread or a
-   thread that reads sockets: hand the work to the frame's thread.
+2. **Make every Live call from the thread that calls `Update`.** The API is made for one thread: no call waits for the
+   service and none calls back. Never call Live from an audio callback, a worker thread or a thread that reads
+   sockets: hand the work to the frame's thread.
 3. **Sockets to secure addresses work from any thread** (one thread at a time per socket). Packets are sealed on the
    sending thread and opened on the network's thread, so a network thread of the title's own needs no `Update`.
 4. **Start the network behind the loading screen** (`network::Initialize(nullptr)`). The first `StartSignIn` starts it
    otherwise and waits up to 10 s for a DHCP address; with no cable or address it answers `NO_NETWORK`.
 5. **Budget the memory:** about 180 KB from the first `StartSignIn` until `live::Shutdown`, 22 KB more for each user
-   whose friends list is used, and up to 110 KB of heap for the length of a call that reads or writes a list file.
+   whose friends list is used, 22 KB for each whose messages are, and up to 110 KB of heap for the length of a call that reads or writes a list file.
    Reply buffers (searches, leaderboards) are the title's own: allocate them once.
-6. **Keep disk work out of play.** `GetStoredUsers`, `CheckPasscode` and `TakeAcceptedInvite` read the disk, and
-   `StartSignIn` reads the friends and mute list files: call them from a menu, once, never each frame. `Update`
-   itself allocates nothing; a frame that writes a list file (after a sign-in, `StopWatchingFriends`, a mute) pays
-   the write once.
+6. **Keep disk work out of play.** `GetStoredUsers`, `GetStoredUserDetails`, `GetConsoleAccount`, `CheckPasscode` and
+   `TakeAcceptedInvite` read the disk, and `StartSignIn` reads the friends and mute list files: call them from a
+   menu, once, never each frame. `Update` itself allocates nothing; a frame that writes a list file (after a sign-in,
+   `StopWatchingFriends`, a mute) pays the write once.
 7. **On leaving, `live::Shutdown()` before `network::Shutdown`.** `SignOut` alone keeps the memory and the registered
    session keys.
 
@@ -52,6 +62,10 @@ XODK_TITLE_VERSION := 3
 1. **The title picks the users.** `GetStoredUsers` lists the console's accounts with the one that started a sign-in
    last first: offer `stored[0]` first, and let the player choose among the others. It returning 0 means the console
    has no account: say so; accounts are made by a dashboard that signs up with the service, never by a title.
+   **The list holds the profiles of every service the console was used with,** and a service refuses another's
+   (`USER_REFUSED`). Read each one's `domain` once with `GetStoredUserDetails`, offer first those whose domain is
+   `GetConsoleAccount`'s (compared without regard to case), and when the domains differ show each beside its gamertag
+   (`Pilot (example.net)`): two services may each have a user of that name.
 2. **Players go by controller port:** `options.players[port].user`. A guest is `players[port].guestOfPort = hostPort`
    with `user` left 0; guests have no friends list, voice or purchases (`GUEST_NOT_ALLOWED`).
 3. **A `StoredUser` with `requiresPasscode` needs its four inputs** in `players[port].passcode`. Ask for them on a
@@ -71,7 +85,10 @@ XODK_TITLE_VERSION := 3
 | `WRONG_PASSCODE` | the pass code is wrong: ask again |
 | `SERVICE_UNREACHABLE`, `SERVERS_BUSY`, `THROTTLED` | the service cannot be reached now: offer to try again, not in a loop |
 | `UPDATE_REQUIRED` | the service refuses this version: play offline (XODK has no title update) |
-| `USER_REFUSED` | the account is not known to this service: the dashboard's account management |
+| `USER_REFUSED` | the account is not known to this service: name the profile's domain when it is another service's, else the dashboard's account management |
+| `CONSOLE_NOT_REGISTERED` | the service does not know this console: it must be registered there first, in a dashboard |
+| `NO_CONSOLE_CREDENTIALS` | this console cannot use the service |
+| `CLOCK_SKEW` | the date and time need setting in the dashboard. Live sets a wrong clock from the service by itself, so this comes only when that failed |
 | `SERVICE_FAILED` | the service's code (`GetServiceCode()`), for support |
 | `CONNECTION_LOST`, `SIGNED_IN_ELSEWHERE` | the connection to the service ended, or the user signed in on another console |
 
@@ -85,11 +102,14 @@ XODK_TITLE_VERSION := 3
 
 ## Which service, and test builds
 
-1. **Name no server.** The service is the one whose DNS answers the Xbox Live names of the ticket servers, asked of
-   the DNS servers the network runs with: the console's network settings when set by hand, else DHCP's. A shipped
-   build holds no service address or DNS server.
+1. **Follow the service the console is set to, and name no server.** The service is the one whose DNS answers the
+   Xbox Live names of the ticket servers, asked of the DNS servers the network runs with: the console's network
+   settings when set by hand, else DHCP's. The person chooses it in the dashboard (XODK Dash's XBOX LIVE tab), so a
+   title has no service setting, and a shipped build holds no service address or DNS server.
 2. **A test build may set the DNS servers before the sign-in,** from a make variable that is empty by default, so the
-   shipped build cannot carry it: start the network with settings, or call `network::SetDnsServers` once it runs.
+   shipped build cannot carry it: start the network with settings, or call `network::SetDnsServers` once it runs. Log
+   that it does, and never keep the address in the title's saved settings: one title went on signing in at its old
+   test service that way after the console had moved to another.
 
 ```make
 TEST_SERVICE_DNS ?=
@@ -117,9 +137,31 @@ bool StartNetwork()
    address. While that ticket is in the first half of its life a sign-in uses it and its gateway and asks no DNS
    server. A console moved to another service therefore keeps signing in to the old one, while its gateway answers,
    until the ticket has aged or the build has another `XODK_TITLE_VERSION`. Give a build for another service its own
-   version, and read `ticketDatagramsSent` (0: cached tickets were used) before concluding which service answered.
+   version, or call `live::ClearKeptTickets()` before `StartSignIn` (XODK Dash does when it switches the service), and
+   read `ticketDatagramsSent` (0: cached tickets were used) before concluding which service answered. The console's
+   own account is Live's to keep right: it holds a copy for each service and puts the matching one back by itself. A
+   sign-in that ends `CONSOLE_NOT_REGISTERED` with another service's domain in `Diagnostics::machineAccountDomain` is
+   on a console last set up for that service: say whose.
 4. **A sign-in writes to the console** (the machine's account, the ticket and list files, the clock when a server says
    it is off): say so in a test title's README, as the samples do.
+5. **Profiles and console registration are a dashboard's job, not a title's.** When the project is a dashboard, read
+   [`docs/live.md`](../docs/live.md), "For a dashboard", and keep these rules:
+   - Profile requests (`<xodk/live/profiles.hpp>`) and `StartConsoleAccountRequest` run on a sign-in of the console
+     alone. They answer `BUSY` while a user's sign-in is under way or stands, and `StartSignIn`, `DeleteStoredUser`
+     and `ClearKeptTickets` answer `BUSY` while one runs: sign out first, wait for its event, then go on.
+   - After `CONSOLE_NOT_REGISTERED` the service must be told of the console before anything else works:
+     `<xodk/live/registration.hpp>` asks for a key, registers the console with it, and then the profile is created or
+     recovered.
+   - When a switch of service moves the DNS servers, clear the kept tickets and put the service's console account in
+     place (`UseConsoleAccount`), or a title that is not built with XODK presents the old service's. Register the
+     console (`StartConsoleAccountRequest`) only when the person asks to, never as a service is chosen or at the start.
+   - To unregister the console from a service, delete that service's profiles (`DeleteStoredUser`), then its machine
+     account (`DeleteConsoleAccount`), after a warning that names both. Do not ask the service for a new account until
+     the person does: a request at the next start registers the console again.
+   - Show `GetProfileServiceCode()` as a number after `SERVICE_FAILED`. The service chooses its codes: give one a text
+     only when its operator says what it means.
+   - `NO_FREE_SLOT` means eight profiles are stored: offer to delete one.
+   - Never log, show in full or store a pass code or a key a person typed.
 
 ## Hosting a session
 
@@ -254,6 +296,20 @@ bool StartNetwork()
    (`AcknowledgeNewInvite` once shown). The mute list (`GetMutedUsers`, `MuteUser`, `UnmuteUser`) changes when the
    service has taken the change; `FRIENDS_CHANGED` tells that as well.
 
+## Messages
+
+1. **`WatchMessages(port)` once signed in, `GetMessages` again on every `MESSAGES_CHANGED`.** The list has sender, title,
+   time and marks; a text comes on its own with `StartReadMessageText`, so fetch one when the player opens it.
+2. **One request at a time for each user** (`BUSY`): `SendTextMessage`, `StartReadMessageText`, `MarkMessageRead`,
+   `DeleteMessage`, each ended by `MESSAGES_REQUEST_DONE`. Queue them in the title.
+3. **Check each recipient after a send** (`GetMessageSendResult(port, index)`): the request succeeds although the service
+   refused some of them.
+4. **There are no group conversations and no copy for the sender.** Up to 100 recipients get the message each on its own;
+   a conversation on screen needs the title's own copy of what it sent.
+5. **The inbox belongs to the user, not to the title:** never delete or mark messages the player did not open.
+6. **Answer requests and invitations through the friends list,** not through their messages, which not every service sends.
+7. **Limit the typed text to 255 UTF-16 units** (`MAX_MESSAGE_TEXT_UNITS`), not bytes or characters.
+
 ## Leaderboards
 
 1. **Sign in with `options.statistics = true`** and check `GetServiceStatus(Service::STATISTICS)`. Boards and values
@@ -289,7 +345,12 @@ Poll `NextEvent` until false after every `Update`. Every call answers with one `
 | `INVITE_RECEIVED` | `port`: shows the invitation |
 | `FRIENDS_REQUEST_DONE` | `port`, `result`: says a failed change; starts the next one that waits |
 | `GAMERTAG_REQUEST_DONE` | `port`, `result`: says whether the gamertag was found |
+| `MESSAGES_CHANGED` | `port`: reads `GetMessages` again |
+| `MESSAGES_REQUEST_DONE` | `port`, `result`: reads the text or each recipient's result; starts the next request that waits |
 | `STATISTICS_DONE` | `result`: reads the reply; starts the next request that waits |
+| `PROFILE_REQUEST_DONE` | `result`: a dashboard reads `GetNewProfile` or `GetGamertagNames`, or shows why the request failed |
+| `REGISTRATION_REQUEST_DONE` | `result`: a dashboard goes on to the next step of a registration, or shows why the request failed |
+| `CONSOLE_ACCOUNT_REQUEST_DONE` | `result`: a dashboard says whether the console is set for the service, or registers it |
 
 `GetDiagnostics().eventsDropped` above 0 means the title did not drain the events in time.
 
@@ -303,7 +364,9 @@ Poll `NextEvent` until false after every `Update`. Every call answers with one `
    not answer), `serviceCode`, `detailCode` and `ticketServerError` behind a failed sign-in, and `lastKeyExchange`
    on both consoles when two do not connect: `SESSION_NOT_REGISTERED` (the host registered no key), `WRONG_KEY`,
    `OWN_ADDRESS_DIFFERS` (the joining console holds an address from before the host's last sign-in).
-   `longestLockHoldMicroseconds` and `networkStackUsedBytes` of `networkStackBytes` belong on a statistics line.
+   After a failed sign-in, `machineAccountDomain`, `clockSkewSeconds` and `ticketRepliesNotUnderstood` (the ticket
+   servers answered in a form Live cannot use) tell a console set up elsewhere, a wrong clock and a silent service
+   apart. `longestLockHoldMicroseconds` and `networkStackUsedBytes` of `networkStackBytes` belong on a statistics line.
 3. **For a freeze, start the state lines at start-up:** `xodk::debug::output::StartStateLines(10)` prints free
    memory, heap use and every thread's stack use every 10 s; the last lines before the freeze say whether memory or
    a stack ran out. A stack that overflows stops the console without a bug check; `xodk::runtime::threads::GetStackUses`
@@ -333,7 +396,7 @@ Poll `NextEvent` until false after every `Update`. Every call answers with one `
    routers' NAT behaviour, real latency and loss, and the bandwidth limit under load are tested on consoles only.
 5. **Test the unhappy paths on purpose:** the cable pulled while signed in and while hosting, the service stopped,
    the host switched off mid-session, a full session, an invitation accepted in another title, a sign-in on a
-   console with no account and with a pass code.
+   console with no account and with a pass code, a profile of another service, a clock that is a year off.
 
 ## Never
 

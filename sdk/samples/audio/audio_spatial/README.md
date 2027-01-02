@@ -8,7 +8,7 @@ change goes into the other of two HRTF entries (`SetHrtfFilterFromAngles`, `SetH
 complete filters. Listen with headphones.
 
 **Controls:** the right stick moves the sound smoothly, the D-pad in 10-degree steps (left and right the azimuth, up and
-down the elevation); START ends the title.
+down the elevation, -40 to 90 degrees); START ends the title.
 
 A rewrite on XODK's C++ APU API of the spatial_test example of Ryan Wendland's (Ryzee119)
 [nxdk-audio](https://github.com/Ryzee119/nxdk-audio) (2026, MIT). HRTF filters: the SONICOM measurements as nxdk-audio

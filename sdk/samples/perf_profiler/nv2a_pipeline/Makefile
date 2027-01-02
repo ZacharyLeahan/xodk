@@ -1,5 +1,5 @@
 XODK_TITLE := NV2A pipeline
-XODK_TITLE_ID := XO-114
+XODK_TITLE_ID := XK-114
 XODK_SOURCES := main.cpp
 include ../../../xodk.mk
 

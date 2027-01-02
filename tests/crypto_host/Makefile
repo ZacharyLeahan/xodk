@@ -17,14 +17,15 @@ HASH := $(XODK)/src/crypto/hash
 CIPHER := $(XODK)/src/crypto/cipher
 BIGNUM := $(XODK)/src/crypto/bignum
 RSA := $(XODK)/src/crypto/rsa
+BASE64 := $(XODK)/src/crypto/base64
 TEST := $(XODK)/tests/crypto_host
 include $(XODK)/tests/common/host_test.mk
 
 # RSA's platform in a title (console_platform.cpp) is the network area's; the test brings its own (host_platform.cpp).
-SOURCES := $(HASH)/hash.cpp $(HASH)/c_api.cpp $(CIPHER)/cipher.cpp $(CIPHER)/c_api.cpp $(BIGNUM)/bignum.cpp $(BIGNUM)/c_api.cpp \
-    $(RSA)/rsa.cpp $(RSA)/c_api.cpp $(TEST)/main.cpp $(TEST)/rsa_checks.cpp $(TEST)/host_platform.cpp
+SOURCES := $(HASH)/hash.cpp $(HASH)/c_api.cpp $(CIPHER)/cipher.cpp $(CIPHER)/aes_gcm.cpp $(CIPHER)/c_api.cpp $(BIGNUM)/bignum.cpp $(BIGNUM)/c_api.cpp \
+    $(BASE64)/base64.cpp $(BASE64)/c_api.cpp $(RSA)/rsa.cpp $(RSA)/c_api.cpp $(TEST)/main.cpp $(TEST)/rsa_checks.cpp $(TEST)/host_platform.cpp
 HEADERS := $(HASH)/hash.hpp $(HASH)/hash.h $(CIPHER)/cipher.hpp $(CIPHER)/cipher.h $(BIGNUM)/bignum.hpp $(BIGNUM)/bignum.h \
-    $(RSA)/rsa.hpp $(RSA)/rsa.h
+    $(RSA)/rsa.hpp $(RSA)/rsa.h $(BASE64)/base64.hpp $(BASE64)/base64.h
 PRIVATE_HEADERS := $(RSA)/platform.h $(TEST)/checks.hpp
 # The same switches as make/mbedtls/mbedtls.mk. The link drops what the area does not reach; the PSA functions those
 # parts name are stubs (tests/common/mbedtls_psa_stubs.cpp). platform.c holds the snprintf Mbed TLS calls on Windows. The key
@@ -33,7 +34,7 @@ MBEDTLS := $(XODK)/third_party/mbedtls
 MBEDTLS_FLAGS := -isystem $(MBEDTLS)/include -I$(XODK)/make/mbedtls -DMBEDTLS_CONFIG_FILE='"xodk_mbedtls_config.h"'
 MBEDTLS_OBJECTS := $(addprefix $(BUILD)/c/,sha256.o sha1.o md5.o sha512.o md.o des.o bignum.o bignum_core.o constant_time.o \
     platform_util.o rsa.o rsa_alt_helpers.o threading.o oid.o pk.o pk_wrap.o pk_ecc.o pkparse.o asn1parse.o asn1write.o pem.o \
-    base64.o aes.o ecp.o ecp_curves.o ecdsa.o platform.o)
+    base64.o aes.o gcm.o cipher.o cipher_wrap.o chacha20.o chachapoly.o poly1305.o ecp.o ecp_curves.o ecdsa.o platform.o)
 MBEDTLS_OBJECTS += $(BUILD)/c/mbedtls_psa_stubs.o
 FLAGS := -O1 -g -Wall -Wextra -Werror -I$(BUILD)/include -I$(XODK)/src -I$(XODK)/tests/common $(MBEDTLS_FLAGS)
 

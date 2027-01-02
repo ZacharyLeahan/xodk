@@ -17,6 +17,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <strings.h>
 #include <vector>
 #include <xodk.hpp>
 
@@ -65,9 +66,10 @@ enum class Role : uint8_t {
 struct Screen {
     bool running = true;
 
-    // The account that signs in: the first one stored on the console.
+    // The account that signs in (ChooseAccount), and its service's domain when the screen shows it.
     bool hasAccount = false;
     live::StoredUser account{};
+    std::array<char, live::DOMAIN_BYTES> accountDomain{};
     live::SignInState state = live::SignInState::SIGNED_OUT;
     live::Result result = live::Result::SUCCESS;
 
@@ -229,7 +231,39 @@ void RefreshStatus(Screen &screen)
 
 // --- The sign-in
 
-// Starts signing the stored account in, and says on the events panel why when it cannot start.
+// Picks the account that signs in. A console holds the profiles of every service it was used with, and a service
+// refuses another's (USER_REFUSED): the choice is the profile used last among those of the service the console's own
+// account is for, which a dashboard sets with the service. The two domains are compared without regard to case, and
+// GetStoredUsers lists the profile used last first. Without a console account, or without a profile of its domain,
+// it is the first of the list. domain is filled only when the stored profiles are of different domains: the screen then
+// shows it under the gamertag, since two services may each have a user of that name. False when the console stores no profile. Reads the disk: called once.
+bool ChooseAccount(live::StoredUser *account, std::array<char, live::DOMAIN_BYTES> *domain)
+{
+    std::array<live::StoredUser, live::MAX_STORED_USERS> stored{};
+    size_t count = live::GetStoredUsers(stored);
+    if (count == 0)
+        return false;
+    live::ConsoleAccount console{};
+    bool hasConsoleAccount = live::GetConsoleAccount(&console) == live::Result::SUCCESS && console.domain[0] != '\0';
+    std::array<live::StoredUserDetails, live::MAX_STORED_USERS> details{};
+    size_t chosen = count;
+    bool domainsDiffer = false;
+    for (size_t index = 0; index < count; index++) {
+        // A profile whose record cannot be read has an empty domain, which is no service's.
+        if (live::GetStoredUserDetails(stored[index].id, &details[index]) != live::Result::SUCCESS)
+            details[index] = live::StoredUserDetails{};
+        domainsDiffer = domainsDiffer || strcasecmp(details[index].domain.data(), details[0].domain.data()) != 0;
+        if (chosen == count && hasConsoleAccount && strcasecmp(details[index].domain.data(), console.domain.data()) == 0)
+            chosen = index;
+    }
+    if (chosen == count)
+        chosen = 0;
+    *account = stored[chosen];
+    *domain = domainsDiffer ? details[chosen].domain : std::array<char, live::DOMAIN_BYTES>{};
+    return true;
+}
+
+// Starts signing the chosen account in, and says on the events panel why when it cannot start.
 void StartSignIn(Screen &screen)
 {
     if (!screen.hasAccount) {
@@ -537,6 +571,11 @@ void DrawStatusPanel(const Screen &screen, const ui::Rect &area)
         // A gamertag keeps its own letters under a theme of capitals.
         ui::DrawTextAsWritten(panel.x, panel.y, screen.account.gamertag.data(), theme.accentPale, 2);
         panel.y += ui::GetTextHeight(2) + 10;
+        // Its service's domain, when the console holds profiles of several services.
+        if (screen.accountDomain[0] != '\0') {
+            ui::DrawTextAsWritten(panel.x, panel.y - 6, screen.accountDomain.data(), theme.dimText);
+            panel.y += ui::GetTextHeight() + 4;
+        }
     } else {
         ui::DrawText(panel.x, panel.y, "NO ACCOUNT ON THIS CONSOLE", theme.warning);
         panel.y += ui::GetTextHeight() + 10;
@@ -606,9 +645,7 @@ int main()
     canvas::SetLogicalSize(static_cast<int>(WIDTH), static_cast<int>(HEIGHT));
     static Screen screen;
     screen.events.reserve(SHOWN_EVENTS);
-    std::array<live::StoredUser, live::MAX_STORED_USERS> stored{};
-    screen.hasAccount = live::GetStoredUsers(stored) > 0;
-    screen.account = stored[0];
+    screen.hasAccount = ChooseAccount(&screen.account, &screen.accountDomain);
     RefreshStatus(screen);
     // The first frame goes up before the network starts, which the sign-in's start waits for.
     Draw(screen);

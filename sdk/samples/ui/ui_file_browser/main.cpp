@@ -235,7 +235,6 @@ void OpenFirstDrive(Browser &browser)
 
 // --- Input
 
-void Draw(Browser &browser);
 void DrawDrivesPanel(const Browser &browser);
 void DrawTreePanel(Browser &browser);
 
@@ -351,9 +350,8 @@ void DrawDrivesPanel(const Browser &browser)
     const Item &item = *browser.rows[static_cast<size_t>(browser.selected)].item;
     if (item.kind == Kind::MESSAGE)
         return;
-    size_t room = static_cast<size_t>((panel.width - 48) / 8);
     ui::DrawText(panel.x, panel.y, "NAME", theme.dimText);
-    ui::DrawTextAsWritten(panel.x + 48, panel.y, ui::ShortenText(item.name, room), theme.text);
+    ui::DrawTextAsWritten(panel.x + 48, panel.y, ui::ShortenToWidth(item.name, panel.width - 48), theme.text);
     panel.y += 14;
     ui::DrawText(panel.x, panel.y, "KIND", theme.dimText);
     ui::DrawText(panel.x + 48, panel.y, DescribeKind(item.kind), theme.text);

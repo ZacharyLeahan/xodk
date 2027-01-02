@@ -43,8 +43,10 @@ what to trade.
 | Vertex programs and pixel setups from text, on the push buffer or beside SDL's renderer | `docs/shaders.md` |
 | Sound, APU voices, DSP effects, mixing cost | `docs/audio.md` |
 | Files, saves, INI/JSON, archives | `docs/files.md` |
+| A title's icon in dashboards, the picture beside its saves | `docs/system.md`, "Title images" |
 | Network, sockets, TLS, HTTPS | `docs/networking.md` |
-| An Xbox Live title: sign-in, sessions between consoles, sockets over secure addresses, NAT, friends, invitations, leaderboards, test builds, debugging | `agents/live.md` (the rules), `docs/live.md` (the reference) |
+| An Xbox Live title: sign-in, sessions between consoles, sockets over secure addresses, NAT, friends, invitations, messages, leaderboards, test builds, debugging | `agents/live.md` (the rules), `docs/live.md` (the reference) |
+| A dashboard or launcher: Xbox Live profiles, switching services, registering the console; other titles' names and icons, starting them | `docs/live.md`, "For a dashboard"; `docs/system.md` |
 | Video playback | `docs/media.md` |
 | Porting PC/XDK code or bundled libraries | `docs/porting.md` |
 | SDL3 renderer, input, audio backend | `docs/sdl3.md` |
@@ -56,12 +58,14 @@ what to trade.
 - **GPU:** NV2A: vertex programs, eight register combiner stages, four texture units, texture shaders, shadow maps,
   Z-cull, DXT textures. Fast at hardware work, slow at anything the CPU must do for it.
 - **Memory:** 64 MB shared by kernel, title, heap, framebuffers, textures, buffers and sound; the bus is shared.
-- **Audio:** APU hardware voices (up to 256, HRTF 3D) and DSP effects; software mixing costs CPU.
+- **Audio:** APU hardware voices (up to 256, HRTF 3D) that mix, resample and decode Xbox ADPCM, and DSP effects; software
+  mixing and decoding cost CPU.
 - **Video out:** 480i/480p at 640 x 480 or 720 x 480, 720p, 1080i, in 32-bit or 16-bit colour.
-- **Storage:** `D:` is the title's folder or disc, `E:` the hard disk; FATX names at most 42 ASCII characters. Memory units have no
-  drive letter: `<xodk/console/memory_units.hpp>` lists them (after `input::usb::Start` and `memory_units::Start`) and reads
-  their files and sectors. A title sees no unit while OXOS's `oxos_usb` extension runs (it holds the USB host for the remote
-  pad): turn it off to test with one (`bin/xodk console extension oxos_usb off --reboot`).
+- **Storage:** `D:` is the title's folder or disc, `E:` the hard disk; FATX names at most 42 ASCII characters. Memory units
+  are listed and mounted with `<xodk/console/memory_units.hpp>` (after `input::usb::Start` and `memory_units::Start`); a mounted
+  one has a drive letter, H: to O:, for `fopen` and `saves::OpenSave`. While OXOS's `oxos_usb` extension runs, a title sees
+  units only through version 1.0.3 or later; with an older one, turn it off to test with a unit (`bin/xodk console extension
+  oxos_usb off --reboot`).
 
 A title that works with this hardware runs at 60 fps with rich effects: one 3D title lit per pixel, shadowed,
 reflected, misted and bloomed took 11 to 13 ms of GPU time a frame at 720p (`docs/effects.md`). One that treats the
@@ -85,11 +89,16 @@ Keep these from the first line of code. None of them changes the picture.
    blocks show on a picture (a smooth gradient, crisp interface art), show the person both versions and let them
    pick.
 9. **Never read GPU memory back on the CPU** in a frame (`glReadPixels`, CPU copies of render targets).
-10. **Hardware voices for sound**, not CPU mixing.
-11. **Splash first, load behind it**, with a moving meter; allocate up front; touch each texture, program and buffer
+10. **Hardware voices for sound**, not CPU mixing. Encode sound effects as Xbox ADPCM in the build (`bin/adpcm_encoder`,
+    `--loop` for the ones that loop): 28% of PCM's memory, decoded by the voices, so a level's effects stay loaded.
+11. **Per-vertex work runs in vertex programs**: lighting, specular, environment coordinates, waves and wind. The CPU sends
+    buffers and parameters, not recomputed vertices (`PERFORMANCE.md` section 8 has the table of what goes where).
+12. **A fallback keeps the fast path.** When a texture does not fit, bind a small stand-in with the same program, buffer
+    and combiners; never switch to client arrays or CPU lighting. Log each fallback.
+13. **Splash first, load behind it**, with a moving meter; allocate up front; touch each texture, program and buffer
     once behind the loading screen.
-12. **Every wait has a timeout**, and every result is checked and logged.
-13. **Write "title", not "game";** use only art, music and names the user owns or that are openly licensed.
+14. **Every wait has a timeout**, and every result is checked and logged.
+15. **Write "title", not "game";** use only art, music and names the user owns or that are openly licensed.
 
 ## Choices that change the picture: the person decides
 
@@ -124,7 +133,8 @@ Before calling a title done, check:
 4. **It reports on itself:** frame, CPU and GPU time logged once a second with each pass measured, a line for each
    slow frame, regular logging to a file.
 5. **It starts well:** a splash within a fraction of a second, loading behind it, heavy work off the main thread.
-6. **It sounds right:** music and effects balanced against each other.
+6. **It sounds right:** music and effects balanced against each other; effects as Xbox ADPCM unless the person hears the
+   difference, and the whole level's effects in memory.
 7. **It was tried as a player starts it:** `make run`, from XODK Dash, with a screenshot of every screen shown to the
    person, naming the NV2A features behind each look.
 
@@ -132,8 +142,9 @@ Before calling a title done, check:
 
 ```make
 XODK_TITLE := My Title                         # the name the dashboard shows
-XODK_TITLE_ID := AB-001                        # two letters and a number, or eight hex digits (saves folder)
+XODK_TITLE_ID := AB-4127                       # a prefix and number of the title's own: see below
 XODK_TITLE_VERSION := 1                        # the version an online service is told at sign-in (optional)
+XODK_TITLE_IMAGE := assets/icon.png            # the icon dashboards show, any size (unset: XODK's mark; none: no picture)
 XODK_SOURCES := src/main.cpp src/world/world.cpp  # every source, relative to the Makefile
 XODK_DISC_FILES := assets/sounds assets/music  # files and folders copied into build/xbox/ (the title's D:)
 XODK_TEXTURES := assets/textures/wall.png      # pictures compressed into DDS files at build time
@@ -142,9 +153,38 @@ include /path/to/xodk/xodk.mk
 
 Lay the folder out as style guide section 3.1 shows: `src/` by functional area with headers beside code, `assets/`,
 `third_party/` for pinned other people's code, `build/` for output. Settings are at the top of `xodk.mk`:
-`XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
+`XODK_SAVE_IMAGE`, `XODK_XBE_FILES`, `XODK_EXCEPTIONS`, `XODK_THREAD_STACK_SIZE`, `XODK_MEMORY_128MB`, `XODK_CA_BUNDLE`, `XODK_CXXFLAGS_EXTRA`,
 `XODK_CFLAGS_EXTRA`, `XODK_LIBRARIES_EXTRA`, `XODK_TEXTURE_OPTIONS`, `XODK_DEBUG`. Start a title by copying
 `hello_world/` or the closest sample; keep its `CLAUDE.md`/`AGENTS.md` import.
+
+**Give every title its own ID.** `XODK_TITLE_ID` is a prefix of two capital letters and a number from 1 to 65535. Before
+you assign one:
+
+1. Ask the person whether they have a prefix for their titles. If they do, use it with a number none of their titles has.
+2. If not, read the list of prefixes in use at https://xboxdevwiki.net/Xbe#Title_ID and propose one that is not on it. If you
+   cannot open the page, say so and ask the person to check it.
+3. Never take a prefix from that list (retail publishers), `XK` (XODK's and OXOS's own titles) or `XO` (`hello_world` and
+   titles without an ID). `AB` in these guides is only an example.
+4. Tell the person the ID you set.
+
+Replace the ID that comes with `hello_world/` or a sample: titles with one ID share their saves and are one title to an
+online service. Never change the ID of a title people already play: its saves stay under the old one.
+
+**Settle the icon at the start.** When you set up or build a title whose Makefile sets no `XODK_TITLE_IMAGE`, ask the
+person once, before the first build, whether they want their own icon in dashboards, and offer to put it in: they give
+a picture file, you copy it to `assets/icon.png` in the title's folder and add `XODK_TITLE_IMAGE := assets/icon.png`
+before the `include`. Tell them what the picture should be:
+
+- a PNG, JPEG, BMP or TGA file; any size works, best square and 256 x 256 or larger;
+- the build scales it to 128 x 128 and compresses it (DXT1): bold shapes and strong contrast survive, thin lines,
+  small lettering and smooth gradients do not;
+- no transparency: transparent parts become black, so it is drawn on the background it should have; a picture that is
+  not square gets black bars;
+- it must read small: a dashboard's list draws it at about 23 pixels.
+
+If they have none or decline, leave the setting out, tell them dashboards will show XODK's mark for the title, and do
+not ask again in the session. `XODK_SAVE_IMAGE` (the picture beside saved data, 64 x 64, by default the icon scaled
+down), `none` and where the pictures end up: `docs/system.md`, "Title images".
 
 ## The loop: build, run, look, debug, measure
 
@@ -257,8 +297,9 @@ shipped before and after captures and a README that walks the diagnosis. Read th
 | A hang | `bin/xodk status HOST`, `bin/xodk log HOST --all`; attach gdb and take `bt` of each thread | every wait needs a timeout |
 | Right in xemu, wrong or stopped on a console | the NV2A's hardware rules; xemu checks none | `PERFORMANCE.md` section 9 |
 | Bands in a 16-bit xemu screenshot | xemu does not dither; judge on a console | `PERFORMANCE.md` section 2 |
-| A load fails or memory runs out | the GPU heap's line on the debug output; `--for memory` | `PERFORMANCE.md` section 11 |
-| Stutter with a good average | `--for hitch`; the slow-frame lines of the frame statistics | `agents/optimize.md` |
+| A load fails or memory runs out | the GPU heap's line on the debug output; `--for memory`; the console's kernel extensions, which take their memory from the title (`bin/xodk console extensions`) | `PERFORMANCE.md` section 11 |
+| Stutter with a good average | `--for hitch`; the slow-frame lines of the frame statistics; sounds or textures evicted and read again | `agents/optimize.md`; `PERFORMANCE.md` section 10 |
+| Surfaces black or wrong from some viewpoints only | a texture or combiner input left on by another kind of draw | `PERFORMANCE.md` section 5 |
 | Sound crackles or drops | the audio findings of a `quick` capture; crackle on loud effects only is the mix's level | `docs/audio.md`, `PERFORMANCE.md` section 10 |
 | `profile` prints a warning or fails | the message's row | `docs/profiler/reference/messages.md` |
 | The link fails on a kernel import | the title uses an export the retail kernel lacks | `README.md`, "Rules a title is held to" |

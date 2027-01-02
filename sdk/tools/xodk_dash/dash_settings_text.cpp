@@ -6,6 +6,7 @@
 
 #include "dash_settings.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 namespace dash::settings {
@@ -64,6 +65,21 @@ bool ReadPortRange(const std::string &text, uint16_t *first, uint16_t *last)
     return true;
 }
 
+// The values of a list with commas, without the spaces around them; empty ones are left out.
+std::vector<std::string> ReadList(const std::string &text)
+{
+    std::vector<std::string> values;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = std::min(text.find(',', start), text.size());
+        size_t first = text.find_first_not_of(" \t", start);
+        if (first < end)
+            values.push_back(text.substr(first, text.find_last_not_of(" \t", end - 1) + 1 - first));
+        start = end + 1;
+    }
+    return values;
+}
+
 // Whether text is an IPv4 address as four numbers (192.0.2.10).
 bool IsIpv4Address(const std::string &text)
 {
@@ -94,6 +110,7 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
     std::string numbered[MOST_TITLE_FOLDERS];
     std::string devFolder;
     std::string deploy;
+    live_services::Service liveServices[live_services::MOST_SERVICES];
     DashSettings settings;
     for (const std::string &name : file.ListKeyNames("")) {
         std::string key = LowerCase(name);
@@ -109,6 +126,19 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
             }
         } else if (key == "ftp_passive_address") {
             settings.ftpPassiveAddress = IsIpv4Address(value) ? value : "";
+        } else if (key == "stay_logged_in") {
+            settings.stayLoggedIn = ReadList(value);
+        } else if (key.rfind("live_service", 0) == 0) {
+            int number = std::atoi(key.c_str() + 12);
+            live_services::Service service;
+            settings.liveServicesListed = true;
+            std::string problem = number >= 1 && number <= live_services::MOST_SERVICES && key == "live_service" + std::to_string(number)
+                                      ? live_services::ParseService(value, &service)
+                                      : "its number is not 1 to " + std::to_string(live_services::MOST_SERVICES);
+            if (problem.empty())
+                liveServices[number - 1] = service;
+            else
+                settings.problems.push_back(name + " is ignored: " + problem);
         } else if (key.rfind("title_folder", 0) == 0 && IsDrivePath(value)) {
             int number = std::atoi(key.c_str() + 12);
             if (number >= 1 && number <= MOST_TITLE_FOLDERS && key == "title_folder" + std::to_string(number))
@@ -120,6 +150,10 @@ DashSettings Parse(const xodk::runtime::files::ini::Document &file)
             continue;
         settings.titleFolders.push_back(numbered[index]);
         settings.titleFolderNumbers.push_back(index + 1);
+    }
+    for (const live_services::Service &service : liveServices) {
+        if (!service.label.empty())
+            settings.liveServices.push_back(service);
     }
     if (settings.titleFolders.empty()) {
         settings.titleFolders.push_back(devFolder.empty() ? DEFAULT_DEV_FOLDER : devFolder);

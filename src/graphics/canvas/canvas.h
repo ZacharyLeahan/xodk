@@ -173,6 +173,8 @@ bool xodk_canvas_load_bitmap_font(const xodk_canvas_bitmap_font *bitmap, float h
 bool xodk_canvas_set_fallback_font_file(xodk_canvas_font font, const char *path, int glyph_capacity);
 // Makes the fallback glyphs text needs now.
 void xodk_canvas_prepare_glyphs(xodk_canvas_font font, const char *text);
+// Whether font, with its fallback, draws every character of text; one it lacks is drawn as '?'.
+bool xodk_canvas_has_glyphs(xodk_canvas_font font, const char *text);
 void xodk_canvas_unload_font(xodk_canvas_font font);
 void xodk_canvas_draw_text(float x, float y, xodk_canvas_colour colour, const char *text, xodk_canvas_font font);
 typedef struct xodk_canvas_frame_statistics {

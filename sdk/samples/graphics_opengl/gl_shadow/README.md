@@ -10,7 +10,8 @@ torus and four pillars cast shadows on a floor and on each other under a circlin
 2. the scene from the camera in ambient light;
 3. the light's colour added through the shadow map (`GL_COMPARE_R_TO_TEXTURE`: 1 where the light reaches, 0 in shadow).
 
-Matrices from `xodk::math`. After the first frames it checks that the floor in the torus's shadow is darker than a lit spot
+The shapes never change, so each is a display list: its vertices stay in GPU memory for all three passes. Matrices from
+`xodk::math`. After the first frames it checks that the floor in the torus's shadow is darker than a lit spot
 and prints PASS or FAIL to the debug output.
 
 **Controls:** BACK (or Escape) ends the title.

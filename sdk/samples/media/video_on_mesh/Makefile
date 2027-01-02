@@ -1,5 +1,5 @@
 XODK_TITLE := Video on Mesh
-XODK_TITLE_ID := XO-071
+XODK_TITLE_ID := XK-071
 XODK_SOURCES := main.cpp
 include ../../../xodk.mk
 

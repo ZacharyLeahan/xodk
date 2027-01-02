@@ -239,6 +239,9 @@ Result TakeChangeStart(int port, presence::ChangeResult started)
     Result result = ResultOfChange(started, *state.client);
     if (result == Result::SUCCESS)
         EndChange(static_cast<size_t>(port), Result::SUCCESS);
+    else
+        Log(LogLevel::STATES, "a friends change was refused at its start: \"%s\", code 0x%08X", DescribeResult(result),
+            static_cast<unsigned>(state.client->GetChangeCode()));
     return result;
 }
 
@@ -428,6 +431,28 @@ void BeginFriendsOfSignIn()
     }
 }
 
+// A STATES line for each item of the service's queues that the list took in: a list change's operation and result
+// with the entry's state before and after it, or a presence item's state. The user's id shows its last four
+// hexadecimal digits alone.
+void LogAppliedItems(presence::Friends &client)
+{
+    std::array<presence::AppliedItem, presence::APPLIED_ITEMS_KEPT> items;
+    size_t count = client.TakeAppliedItems(items);
+    for (size_t index = 0; index < count; index++) {
+        const presence::AppliedItem &item = items[index];
+        unsigned user = static_cast<unsigned>(item.userId & 0xFFFF);
+        if (item.queue == presence::QUEUE_NUMBER_REQUESTS || item.queue == presence::QUEUE_NUMBER_CHANGES) {
+            Log(LogLevel::STATES, "friends list change: queue %u, operation %u, code 0x%08X, user ...%04X, state 0x%08X to 0x%08X%s",
+                static_cast<unsigned>(item.queue), static_cast<unsigned>(item.operation), static_cast<unsigned>(item.code), user,
+                static_cast<unsigned>(item.stateBefore), static_cast<unsigned>(item.stateAfter), item.isOwnRequest ? ", this sign-in's own request" : "");
+        } else {
+            Log(LogLevel::STATES, "friends queue %u item: user ...%04X, item state 0x%08X, entry state 0x%08X to 0x%08X",
+                static_cast<unsigned>(item.queue), user, static_cast<unsigned>(item.itemState), static_cast<unsigned>(item.stateBefore),
+                static_cast<unsigned>(item.stateAfter));
+        }
+    }
+}
+
 void StepFriends(logon::Milliseconds now)
 {
     SignIn *signIn = GetSignIn();
@@ -436,8 +461,14 @@ void StepFriends(logon::Milliseconds now)
         bool hasListChanged = false;
         if (state.isOpen) {
             state.client->Update(now);
-            if (state.isChangeRunning && state.client->GetChangeResult() != presence::ChangeResult::RUNNING)
-                EndChange(port, ResultOfChange(state.client->GetChangeResult(), *state.client));
+            LogAppliedItems(*state.client);
+            if (state.isChangeRunning && state.client->GetChangeResult() != presence::ChangeResult::RUNNING) {
+                Result ended = ResultOfChange(state.client->GetChangeResult(), *state.client);
+                if (ended != Result::SUCCESS)
+                    Log(LogLevel::STATES, "a friends change failed: \"%s\", code 0x%08X", DescribeResult(ended),
+                        static_cast<unsigned>(state.client->GetChangeCode()));
+                EndChange(port, ended);
+            }
             if (state.isNameRequestRunning && state.client->GetNameRequestResult() != presence::ChangeResult::RUNNING) {
                 EndNameRequest(port, ResultOfChange(state.client->GetNameRequestResult(), state.client->GetNameRequestCode(),
                                                     state.client->GetNameRequestCall()));

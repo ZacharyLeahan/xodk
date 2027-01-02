@@ -298,19 +298,20 @@ void Press(Screen &screen, Button button)
         screen.before = box.text;
         box.caret = box.text.size();
         ui::OpenKeyboard(screen.keyboard, FindLayout(field));
+        screen.keyboard.title = DescribeField(field);
+        screen.keyboard.password = field == Field::PASSWORD;
         screen.typing = true;
     }
 }
 
 // --- Drawing
 
-// The form at the left; returns the selected row's rectangle, for the keyboard.
-ui::Rect DrawForm(Screen &screen, ui::Panel panel)
+// The form at the left.
+void DrawForm(Screen &screen, ui::Panel panel)
 {
     const ui::Theme &theme = ui::GetTheme();
     std::vector<Field> fields = VisibleFields(screen);
     Field selected = fields[static_cast<size_t>(screen.selected)];
-    ui::Rect selectedRow{panel.x, panel.y, FORM_WIDTH, ROW_HEIGHT};
     for (Field field : fields) {
         if (field == Field::URL || field == Field::LOGIN)
             panel.y += SECTION_GAP;
@@ -324,8 +325,6 @@ ui::Rect DrawForm(Screen &screen, ui::Panel panel)
             panel.y += ui::SECTION_HEIGHT + 4;
         bool isSelected = field == selected && screen.dialog == Dialog::NONE;
         ui::Rect row{panel.x, panel.y, FORM_WIDTH, ROW_HEIGHT};
-        if (field == selected)
-            selectedRow = row;
         if (field == Field::CONNECT) {
             panel.y += SECTION_GAP;
             ui::DrawBoxButton(ui::Rect{panel.x + LABEL_WIDTH, panel.y, CONTROL_WIDTH, 30}, "CONNECT", isSelected);
@@ -344,7 +343,6 @@ ui::Rect DrawForm(Screen &screen, ui::Panel panel)
         }
         panel.y += ROW_HEIGHT;
     }
-    return selectedRow;
 }
 
 // The status block at the right: a lamp for each step of the connection and a progress bar.
@@ -364,7 +362,7 @@ void DrawStatusBlock(const Screen &screen, const ui::Panel &panel)
         if (lamp == ui::Lamp::WAITING)
             lines.push_back({"WAITING", theme.warning});
         else if (lamp == ui::Lamp::ON)
-            lines.push_back({ui::ShortenText(values[step], static_cast<size_t>(width / 8) - 2), theme.text});
+            lines.push_back({ui::ShortenToWidth(values[step], width - 16), theme.text});
         else if (lamp == ui::Lamp::FAILED)
             lines.push_back({screen.failure, theme.error});
         y = ui::DrawStatus(x, y, width, names[step], lamp, lines);
@@ -407,15 +405,11 @@ void Draw(Screen &screen)
     ui::BeginFrame();
     UpdateConnection(screen);
     ui::Panel panel = ui::DrawPanel(PANEL);
-    ui::Rect row = DrawForm(screen, panel);
+    DrawForm(screen, panel);
     DrawStatusBlock(screen, panel);
-    if (screen.typing) {
-        // Under the row typed into when the keyboard fits there, else over it.
-        ui::Rect keyboard = ui::PlaceKeyboard(screen.keyboard, PANEL, row.y + row.h + 6);
-        if (keyboard.y + keyboard.h > PANEL.y + PANEL.h)
-            keyboard.y = row.y - keyboard.h - 6;
-        ui::DrawKeyboard(keyboard, screen.keyboard);
-    }
+    // The keyboard over the screen, with the field's name and the text being typed (a password as stars).
+    if (screen.typing)
+        ui::DrawModalKeyboard(screen.keyboard, *FindTextBox(screen, SelectedField(screen)));
     if (screen.dialog == Dialog::CONNECTED) {
         ui::Dialog dialog;
         dialog.kind = ui::DialogKind::NOTICE;

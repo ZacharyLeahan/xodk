@@ -1,4 +1,5 @@
-# The online area (src/online: the console's stored sign-in records, the Kerberos messages and the ticket caches), built
+# The online area (src/online: the console's stored sign-in records, the Kerberos messages, the ticket caches and the
+# accounts service's messages), built
 # and run on the build machine:
 #     make -C tests/online_host        builds build/tests/online_host/online_host and runs it
 # It compiles the area's sources but the console's own (keys/console_access.cpp, ticket_cache/console_storage.cpp) with
@@ -20,10 +21,11 @@ SOURCES := $(ONLINE)/keys/storage_keys.cpp $(ONLINE)/keys/configuration_sectors.
     $(ONLINE)/keys/machine_credentials.cpp $(ONLINE)/keys/account_store.cpp $(ONLINE)/kerberos/der.cpp $(ONLINE)/kerberos/encryption.cpp \
     $(ONLINE)/kerberos/message_parts.cpp $(ONLINE)/kerberos/requests.cpp $(ONLINE)/kerberos/replies.cpp \
     $(ONLINE)/kerberos/service_authentication.cpp $(ONLINE)/kerberos/ticket_cache.cpp \
-    $(ONLINE)/ticket_cache/cache_file.cpp $(ONLINE)/ticket_cache/cache_records.cpp $(ONLINE)/ticket_cache/cache_store.cpp $(CRYPTO)/hash/hash.cpp $(CRYPTO)/cipher/cipher.cpp \
+    $(ONLINE)/ticket_cache/cache_file.cpp $(ONLINE)/ticket_cache/cache_records.cpp $(ONLINE)/ticket_cache/cache_store.cpp \
+    $(ONLINE)/accounts/messages.cpp $(CRYPTO)/hash/hash.cpp $(CRYPTO)/cipher/cipher.cpp \
     $(XODK)/tests/online_host/main.cpp
 HEADERS := $(ONLINE)/byte_fields.h $(ONLINE)/keys/keys.h $(ONLINE)/kerberos/kerberos.h $(ONLINE)/kerberos/der.h $(ONLINE)/kerberos/message_parts.h \
-    $(ONLINE)/ticket_cache/ticket_cache.h
+    $(ONLINE)/ticket_cache/ticket_cache.h $(ONLINE)/accounts/accounts.h
 PUBLIC_HEADERS := $(CRYPTO)/hash/hash.hpp $(CRYPTO)/cipher/cipher.hpp
 # The same switches as make/mbedtls/mbedtls.mk. The link drops what the hashes do not reach (md.c's PSA error mapping).
 MBEDTLS := $(XODK)/third_party/mbedtls

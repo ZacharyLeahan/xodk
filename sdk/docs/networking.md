@@ -98,7 +98,12 @@ POSIX and Windows code builds without changes.
 - The SDK ships Mozilla's root certificates as `share/certificates/mozilla_ca_bundle.pem`.
 - `XODK_CA_BUNDLE := yes` in the Makefile puts it on the disc as `D:\ca_bundle.pem` (`tls::DISC_CA_BUNDLE_PATH`).
 - `tls::LoadCertificateAuthorities` reads it (about 140 certificates).
-- The file is MPL 2.0 (`LICENSES/MPL-2.0.txt`): a data file beside the title, never compiled in; ship it unchanged.
+- A title that must be one file carries it inside its XBE instead: `XODK_XBE_FILES := ca_bundle=...` in the Makefile,
+  `title::ReadOwnSection("ca_bundle", ...)` and `AddCertificateAuthorities` on the bytes, which are freed right after
+  ([system](system.md#files-inside-the-xbe)); XODK Dash does. The section is never loaded, so the list takes memory
+  only while it is parsed.
+- The file is MPL 2.0 (`LICENSES/MPL-2.0.txt`): a data file beside the title or a data section of its XBE, never
+  compiled into code; ship it unchanged.
 - A title talking to its own server can load only its own authority, from a file or memory (`AddCertificateAuthorities`).
 
 **The clock**

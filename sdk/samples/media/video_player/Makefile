@@ -1,5 +1,5 @@
 XODK_TITLE := Video Player
-XODK_TITLE_ID := XO-070
+XODK_TITLE_ID := XK-070
 XODK_SOURCES := main.cpp
 include ../../../xodk.mk
 

@@ -98,6 +98,9 @@ bool Friends::Start()
     if (presence->GetResult() != Result::ALIVE || port >= logon::PORT_COUNT || presence->GetUser(port).userId == 0)
         return false;
     list.Reset(presence->GetFriends(port), presence->GetUser(port).friendsVersion, logon->GetTitleIdentity().titleId);
+    requestedIdCount = 0;
+    requestedNameCount = 0;
+    appliedItemsWaiting = 0;
     inviteSession = SessionId{};
     std::span<const uint64_t> muted = presence->GetMutedUsers(port);
     mutedUserCount = muted.size();
@@ -231,13 +234,22 @@ void Friends::TakeDequeueReply(Milliseconds now)
         const FriendEntry *known = list.Find(item.userId);
         bool wasKnown = known != nullptr;
         FriendEntry before = wasKnown ? *known : FriendEntry{};
-        uint32_t changed = list.Apply(replyHead.queue, item, presence->GetUserSession(port));
+        bool isListChange = replyHead.queue == QUEUE_NUMBER_REQUESTS || replyHead.queue == QUEUE_NUMBER_CHANGES;
+        bool addsRequest = isListChange && (item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_SENT) ||
+                                            item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_RECEIVED));
+        bool isNamedRequest = addsRequest && IsNamedRequest(item);
+        bool isOwnRequest = addsRequest && TakeOwnRequest(item);
+        uint32_t changed = list.Apply(replyHead.queue, item, presence->GetUserSession(port), isOwnRequest);
         known = list.Find(item.userId);
         hasChanged = hasChanged || (known != nullptr) != wasKnown || (known != nullptr && !(*known == before));
-        if (replyHead.queue == QUEUE_NUMBER_REQUESTS || replyHead.queue == QUEUE_NUMBER_CHANGES) {
+        NoteAppliedItem(replyHead.queue, item, wasKnown ? before.state : 0, known != nullptr ? known->state : 0, isOwnRequest);
+        if (isListChange) {
             outcome = changed;
-            // A request sent, applied or refused, is the outcome a request by gamertag waits for.
-            if (item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_SENT) && nameResult == ChangeResult::RUNNING)
+            // A request sent, applied or refused, is the outcome a request by gamertag waits for: the item of the
+            // operation "this user asked", whatever user it names, and, for a service that numbers the two requests'
+            // operations the other way round, the item that adds a request with the gamertag that was asked for.
+            bool answersName = item.operation == static_cast<uint16_t>(ListOperation::ADD_REQUEST_SENT) || isNamedRequest;
+            if (answersName && nameResult == ChangeResult::RUNNING)
                 FinishNameRequest(item.code);
         }
         appliedItemCount++;
@@ -252,6 +264,60 @@ void Friends::TakeDequeueReply(Milliseconds now)
         return;
     }
     isDequeueRunning = false;
+}
+
+// True when this sign-in asked the item's user to be a friend, by the user's id or by the item's gamertag. The record
+// is used up: the entry the item makes keeps its side from then on, and a request that the same user sends later,
+// after this one was taken back, is that user's.
+bool Friends::TakeOwnRequest(const QueueItem &item)
+{
+    for (size_t index = 0; index < requestedIdCount; index++) {
+        if (requestedIds[index] == item.userId) {
+            std::copy(requestedIds.begin() + index + 1, requestedIds.begin() + requestedIdCount, requestedIds.begin() + index);
+            requestedIdCount--;
+            return true;
+        }
+    }
+    for (size_t index = 0; index < requestedNameCount; index++) {
+        if (AreGamertagsEqual(requestedNames[index].data(), item.gamertag.data())) {
+            std::copy(requestedNames.begin() + index + 1, requestedNames.begin() + requestedNameCount, requestedNames.begin() + index);
+            requestedNameCount--;
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when the item's gamertag is the one the request by gamertag that waits was made for.
+bool Friends::IsNamedRequest(const QueueItem &item) const
+{
+    return requestedNameCount > 0 && AreGamertagsEqual(requestedNames[requestedNameCount - 1].data(), item.gamertag.data());
+}
+
+void Friends::NoteAppliedItem(uint16_t queue, const QueueItem &item, uint32_t stateBefore, uint32_t stateAfter, bool isOwnRequest)
+{
+    if (appliedItemsWaiting == appliedItems.size()) {
+        std::copy(appliedItems.begin() + 1, appliedItems.end(), appliedItems.begin());
+        appliedItemsWaiting--;
+    }
+    AppliedItem &applied = appliedItems[appliedItemsWaiting];
+    applied.queue = queue;
+    applied.operation = item.operation;
+    applied.code = item.code;
+    applied.itemState = item.stateFlags;
+    applied.userId = item.userId;
+    applied.stateBefore = stateBefore;
+    applied.stateAfter = stateAfter;
+    applied.isOwnRequest = isOwnRequest;
+    appliedItemsWaiting++;
+}
+
+size_t Friends::TakeAppliedItems(std::span<AppliedItem> items)
+{
+    size_t taken = std::min(appliedItemsWaiting, items.size());
+    std::copy_n(appliedItems.begin(), taken, items.begin());
+    appliedItemsWaiting = 0;
+    return taken;
 }
 
 // The user's own invites end when the user's session is no longer the one they were for.
@@ -375,6 +441,11 @@ void Friends::FinishChange()
     }
     changeResult = ChangeResult::DONE;
     changeCode = 0;
+    // An accept the service took makes the entry a friend at once; the list change that follows says the same.
+    if (changeType == MESSAGE_FRIEND_ACCEPT) {
+        list.ConfirmFriend(changeTarget);
+        hasChanged = true;
+    }
     bool isMuted = std::find(mutedUsers.begin(), mutedUsers.begin() + mutedUserCount, changeTarget) != mutedUsers.begin() + mutedUserCount;
     if (changeType == MESSAGE_MUTE_ADD && !isMuted) {
         if (mutedUserCount == mutedUsers.size()) {
@@ -415,7 +486,17 @@ ChangeResult Friends::RequestFriend(uint64_t userId, Milliseconds now)
         return RefuseChange(ChangeResult::REFUSED, CODE_LIST_FULL);
     size_t size = 0;
     BuildUserMessage(MESSAGE_FRIEND_REQUEST, MakeSender(), userId, changeMessage, &size);
-    return SendChange(MESSAGE_FRIEND_REQUEST, userId, size, now);
+    ChangeResult sent = SendChange(MESSAGE_FRIEND_REQUEST, userId, size, now);
+    // The request is the user's own: the list change that adds it finds it here.
+    if (sent == ChangeResult::RUNNING) {
+        if (requestedIdCount == requestedIds.size()) {
+            std::copy(requestedIds.begin() + 1, requestedIds.end(), requestedIds.begin());
+            requestedIdCount--;
+        }
+        requestedIds[requestedIdCount] = userId;
+        requestedIdCount++;
+    }
+    return sent;
 }
 
 ChangeResult Friends::RemoveFriend(uint64_t userId, Milliseconds now)
@@ -643,6 +724,14 @@ ChangeResult Friends::RequestFriendByGamertag(std::string_view gamertag, Millise
     if (decision.admission == services::Admission::FAIL)
         return RefuseNameRequest(ChangeResult::THROTTLED, services::CODE_THROTTLED);
     BuildNameRequestMessage(MakeSender(), gamertag, nameMessage, &nameBytes);
+    // The request is the user's own: the list change that adds it finds it here, by its gamertag.
+    if (requestedNameCount == requestedNames.size()) {
+        std::copy(requestedNames.begin() + 1, requestedNames.end(), requestedNames.begin());
+        requestedNameCount--;
+    }
+    requestedNames[requestedNameCount] = {};
+    std::copy(gamertag.begin(), gamertag.end(), requestedNames[requestedNameCount].begin());
+    requestedNameCount++;
     isNameStarted = false;
     isNameAnswered = false;
     nameStartAt = now + decision.wait;

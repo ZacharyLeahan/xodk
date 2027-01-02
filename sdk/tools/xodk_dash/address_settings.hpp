@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The network settings the IP ADDRESS tab edits, two independent sets:
-// - the console's own: DHCP, or a fixed address with its subnet mask, gateway and DNS servers. They are the console's
-//   settings (xodk::network::LoadNetworkSettings and SaveNetworkSettings, the hard disk's network config sector the
+// - the console's own: DHCP, or a fixed address with its subnet mask and gateway; and the DNS servers, the network's
+//   own (DHCP's) or two set by hand, which the XBOX LIVE tab sets as well (a service is its DNS servers). They are the
+//   console's settings (xodk::network::LoadNetworkSettings and SaveNetworkSettings, the hard disk's network config sector the
 //   dashboard keeps, signed as it expects), so the dash's FTP server and every title that starts the network with the
 //   console's settings use them.
 // - OXOS's debugger's (oxos_gdb, which has a network card address of its own): DHCP, or a fixed address, as static_ip in
@@ -30,10 +31,20 @@ enum class Address : uint8_t {
 inline constexpr int ADDRESS_COUNT = 5;
 
 struct Editable {
-    bool manual;  // a fixed address; else DHCP
+    bool manual;     // a fixed address; else DHCP
+    bool manualDns;  // the DNS servers below; else the network's own (DHCP's)
     std::array<xodk::network::Ipv4Address, ADDRESS_COUNT> addresses;
     bool operator==(const Editable &other) const = default;
 };
+
+// Whether an address is one of the DNS servers.
+[[nodiscard]] inline bool IsDnsServer(Address address)
+{
+    return address == Address::PRIMARY_DNS || address == Address::SECONDARY_DNS;
+}
+
+// Whether two settings have the same DNS servers: both the network's own, or the same two set by hand.
+[[nodiscard]] bool HasSameDns(const Editable &first, const Editable &second);
 
 // The debugger's address setting.
 struct DebuggerAddress {
@@ -47,8 +58,8 @@ struct DebuggerAddress {
 // STATIC starts from them.
 [[nodiscard]] Editable Load();
 
-// Saves values as the console's settings: a fixed address with its own DNS servers, or DHCP for both. Empty when saved,
-// else why not (shown on screen).
+// Saves values as the console's settings: a fixed address or DHCP, and the DNS servers set by hand or the network's
+// own. Empty when saved, else why not (shown on screen).
 [[nodiscard]] std::string Save(const Editable &values);
 
 // The debugger's setting as its settings file has it; DHCP when the file or the line is not there, with the address

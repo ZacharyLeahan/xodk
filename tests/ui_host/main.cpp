@@ -333,6 +333,14 @@ void TestAccents()
     keypad.row = 3;
     keypad.column = 2;
     Check("the DEL key still deletes", ui::PressKeyboard(keypad, address, Button::A) == ui::KeyboardResult::NONE && address.text == "10.0.2.", address.text);
+    // A loaded font of Latin-1 alone (fake_platform.cpp).
+    theme.font = static_cast<ui::Font>(3);
+    ui::SetTheme(theme);
+    keyboard.row = 4;
+    keyboard.column = 2;
+    static_cast<void>(ui::PressKeyboard(keyboard, box, Button::A));
+    Check("keyboard with a loaded font of Latin-1 alone shows Latin-1's accents", keyboard.layout == ui::KeyboardLayout::LATIN1_ACCENTS);
+    ui::OpenKeyboard(keyboard, ui::KeyboardLayout::TEXT);
     ui::SetTheme(ui::PlainTheme());
     keyboard.row = 4;
     keyboard.column = 2;
@@ -400,6 +408,8 @@ void TestWords()
     dialog.showCountdown = false;
     ui::GetDialogHints(dialog, kept);
     Check("dialog hints shrink with the dialog", kept.size() == 1 && kept[0].label == "OK" && ui::GetDialogHints(dialog).size() == 1);
+    CheckNumber("a dialog's text width over a wide area", ui::GetDialogTextWidth(ui::Rect{0, 0, 640, 480}), 376);
+    CheckNumber("and over an area narrower than the box", ui::GetDialogTextWidth(ui::Rect{0, 0, 300, 480}), 236);
 }
 
 // --- The keyboard's letters-and-digits layout and its enter word
@@ -1378,6 +1388,21 @@ void TestFlatShading()
         Check("a status block's lamp follows onLampFill (" + look + ")", fake_platform::GetDrawnChecksum() != statusOwn);
     }
     Check("the plain theme leaves onLampFill unset", ui::PlainTheme().onLampFill.a == 0);
+    // buttonAFill colours the A button's glyph and no other; unset, it is the controller's green.
+    ui::SetTheme(flat);
+    auto isColour = [](ui::Colour colour, uint32_t expected) {
+        ui::Colour wanted = ui::MakeColour(expected);
+        return colour.r == wanted.r && colour.g == wanted.g && colour.b == wanted.b && colour.a == wanted.a;
+    };
+    ui::Colour plainB = ui::GamepadGlyph(Button::B).colour;
+    Check("an unset buttonAFill is the controller's green", isColour(ui::GamepadGlyph(Button::A).colour, 0x47C83E));
+    ui::Theme ownButton = flat;
+    ownButton.buttonAFill = ui::MakeColour(0x459936);
+    ui::SetTheme(ownButton);
+    Check("buttonAFill colours the A button", isColour(ui::GamepadGlyph(Button::A).colour, 0x459936));
+    ui::Colour ownB = ui::GamepadGlyph(Button::B).colour;
+    Check("buttonAFill leaves the B button alone", ownB.r == plainB.r && ownB.g == plainB.g && ownB.b == plainB.b);
+    Check("the plain theme leaves buttonAFill unset", ui::PlainTheme().buttonAFill.a == 0);
     ui::SetTheme(flat);
     // A dark face (BLACK's, or a title's own) gets a ring as large as the face, one more draw; a light face none.
     auto readGlyph = [](const ui::ButtonGlyph &glyph, float size) {
@@ -1803,6 +1828,349 @@ void TestPartSizes()
 
 }  // namespace
 
+// --- The modal keyboard
+
+// The modal keyboard is centred on the screen and inside it at both widths, on the letters' and the keypads' layouts,
+// with a title and hints or without; its preview shows the end of a text longer than it, whole characters only, and
+// stars for a password; and the clip and offset of where it is drawn neither cut nor move it.
+void TestModalKeyboard()
+{
+    namespace canvas = xodk::graphics::canvas;
+    constexpr float MARGIN = 16;
+    for (int width : {854, 640}) {
+        canvas::SetLogicalSize(width, 480);
+        for (ui::KeyboardLayout layout : {ui::KeyboardLayout::TEXT, ui::KeyboardLayout::URL, ui::KeyboardLayout::NUMBER, ui::KeyboardLayout::IPV4}) {
+            for (int variant = 0; variant < 4; variant++) {
+                bool hints = (variant & 1) != 0;
+                bool titled = (variant & 2) != 0;
+                ui::KeyboardState keyboard;
+                ui::OpenKeyboard(keyboard, layout);
+                keyboard.title = titled ? "ADDRESS" : nullptr;
+                ui::ModalKeyboard modal = ui::PlaceModalKeyboard(keyboard, hints);
+                std::string name = "modal keyboard " + std::to_string(width) + " wide, layout " + std::to_string(static_cast<int>(layout)) +
+                                   (hints ? ", hints" : "") + (titled ? ", title" : "");
+                std::string box = std::to_string(modal.box.x) + ", " + std::to_string(modal.box.y) + ", " + std::to_string(modal.box.w) + ", " +
+                                  std::to_string(modal.box.h);
+                CheckNumber(name + ": centred across", modal.box.x + modal.box.w / 2, static_cast<float>(width) / 2, 0.01f);
+                CheckNumber(name + ": centred down", modal.box.y + modal.box.h / 2, 240, 0.01f);
+                Check(name + ": inside the screen's margin", modal.box.x >= MARGIN && modal.box.y >= MARGIN &&
+                                                                 modal.box.x + modal.box.w <= static_cast<float>(width) - MARGIN &&
+                                                                 modal.box.y + modal.box.h <= 480 - MARGIN,
+                      box);
+                bool keypad = layout == ui::KeyboardLayout::NUMBER || layout == ui::KeyboardLayout::IPV4;
+                CheckNumber(name + ": as wide as its layout or the screen lets it", modal.box.w,
+                            keypad ? 280 : std::min(620.0f, static_cast<float>(width) - 2 * MARGIN));
+                Check(name + ": the title's line only with a title", (modal.title.h > 0) == titled);
+                Check(name + ": the preview under the title, the keys under the preview",
+                      modal.title.y > modal.box.y && modal.preview.y == modal.title.y + modal.title.h && modal.preview.h >= 22 &&
+                          modal.keys.y == modal.preview.y + modal.preview.h && modal.keys.y + modal.keys.h == modal.box.y + modal.box.h);
+                Check(name + ": the preview inside the panel, the keys as wide as it",
+                      modal.preview.x > modal.box.x && modal.preview.x + modal.preview.w < modal.box.x + modal.box.w && modal.keys.x == modal.box.x &&
+                          modal.keys.w == modal.box.w);
+                ui::Rect alone = ui::PlaceKeyboard(keyboard, ui::Rect{0, 0, static_cast<float>(width), 0}, 0, hints);
+                CheckNumber(name + ": the keys' area is the keyboard's own height", modal.keys.h, alone.h);
+            }
+        }
+    }
+
+    // The preview of a text longer than it shows the text's end, where the caret is (on a keypad without a pattern).
+    canvas::SetLogicalSize(640, 480);
+    ui::KeyboardState keyboard;
+    ui::OpenKeyboard(keyboard, ui::KeyboardLayout::NUMBER);
+    ui::TextBoxState box;
+    for (int index = 0; index < 20; index++)
+        box.text += "0123456789";
+    box.caret = box.text.size();
+    auto findPreview = [](const std::string &whole) {
+        std::string found;
+        for (const fake_platform::DrawnText &text : fake_platform::GetDrawnTexts()) {
+            bool tail = !text.text.empty() && text.text.size() <= whole.size() &&
+                        whole.compare(whole.size() - text.text.size(), std::string::npos, text.text) == 0;
+            if (tail && text.text.size() > found.size())
+                found = text.text;
+        }
+        return found;
+    };
+    fake_platform::ResetDrawnBounds();
+    ui::DrawModalKeyboard(keyboard, box, false);
+    std::string shown = findPreview(box.text);
+    ui::ModalKeyboard modal = ui::PlaceModalKeyboard(keyboard, false);
+    Check("modal preview shows the end of a long text", shown.size() >= 10 && shown.size() < box.text.size(), shown);
+    Check("modal preview fits its box", ui::MeasureText(shown) <= modal.preview.w, std::to_string(ui::MeasureText(shown)));
+    box.caret = 0;
+    fake_platform::ResetDrawnBounds();
+    ui::DrawModalKeyboard(keyboard, box, false);
+    bool showsStart = false;
+    for (const fake_platform::DrawnText &text : fake_platform::GetDrawnTexts())
+        showsStart = showsStart || (text.text.size() >= 10 && text.text.size() < box.text.size() && box.text.compare(0, text.text.size(), text.text) == 0);
+    Check("modal preview follows the caret to the text's start", showsStart);
+    ui::TextBoxState accents;
+    for (int index = 0; index < 120; index++)
+        accents.text += "\xC3\xA9";
+    accents.caret = accents.text.size();
+    fake_platform::ResetDrawnBounds();
+    ui::DrawModalKeyboard(keyboard, accents, false);
+    shown = findPreview(accents.text);
+    Check("modal preview never cuts a character", !shown.empty() && shown.size() % 2 == 0 && shown.size() < accents.text.size() &&
+                                                      static_cast<unsigned char>(shown[0]) == 0xC3,
+          std::to_string(shown.size()) + " bytes");
+    ui::TextBoxState secret{"secret", 6, 0};
+    keyboard.password = true;
+    fake_platform::ResetDrawnBounds();
+    ui::DrawModalKeyboard(keyboard, secret, false);
+    bool stars = false;
+    bool plain = false;
+    for (const fake_platform::DrawnText &text : fake_platform::GetDrawnTexts()) {
+        stars = stars || text.text == "******";
+        plain = plain || text.text.find("secret") != std::string::npos;
+    }
+    Check("modal preview masks a password", stars && !plain);
+    keyboard.password = false;
+
+    // Drawn from inside a clip and an offset, it is where it is without them, and both are as they were after it.
+    keyboard.title = "ADDRESS";
+    ui::TextBoxState address{"192.0.2.10", 10, 15};
+    fake_platform::ResetDrawnBounds();
+    ui::DrawModalKeyboard(keyboard, address);
+    canvas::Rect plainBounds = fake_platform::GetDrawnBounds();
+    std::vector<fake_platform::DrawnText> plainTexts = fake_platform::GetDrawnTexts();
+    Check("modal keyboard dims the whole screen", plainBounds.x == 0 && plainBounds.y == 0 && plainBounds.w == 640 && plainBounds.h == 480);
+    bool titleDrawn = false;
+    for (const fake_platform::DrawnText &text : plainTexts)
+        titleDrawn = titleDrawn || text.text == "ADDRESS";
+    Check("modal keyboard draws its title", titleDrawn);
+    {
+        ui::OffsetScope moved(120, 60);
+        ui::ClipScope cut(ui::Rect{10, 10, 50, 50});
+        canvas::ClipRect clipBefore{};
+        static_cast<void>(canvas::GetClip(&clipBefore));
+        fake_platform::ResetDrawnBounds();
+        ui::DrawModalKeyboard(keyboard, address);
+        canvas::Rect bounds = fake_platform::GetDrawnBounds();
+        const std::vector<fake_platform::DrawnText> &texts = fake_platform::GetDrawnTexts();
+        Check("modal keyboard in a clip is not clipped", fake_platform::GetDrawnCounts().clippedDraws == 0 && fake_platform::GetDrawnCounts().draws > 0);
+        Check("modal keyboard in an offset is not moved", bounds.x == plainBounds.x && bounds.y == plainBounds.y && bounds.w == plainBounds.w &&
+                                                              bounds.h == plainBounds.h);
+        bool sameTexts = texts.size() == plainTexts.size();
+        for (size_t index = 0; sameTexts && index < texts.size(); index++)
+            sameTexts = texts[index].x == plainTexts[index].x && texts[index].y == plainTexts[index].y && texts[index].text == plainTexts[index].text;
+        Check("modal keyboard's texts are where they are without the offset", sameTexts);
+        canvas::ClipRect clipAfter{};
+        canvas::Point offset = canvas::GetOffset();
+        Check("the clip and the offset are as they were after it",
+              canvas::GetClip(&clipAfter) && clipAfter.x == clipBefore.x && clipAfter.y == clipBefore.y && clipAfter.w == clipBefore.w &&
+                  clipAfter.h == clipBefore.h && offset.x == 120 && offset.y == 60);
+    }
+    canvas::SetLogicalSize(854, 480);
+}
+
+// --- Input patterns
+
+// A check of a text against the one wanted; the text got is shown when it fails.
+void Check(const std::string &name, const std::string &got, const char *wanted)
+{
+    Check(name, got == wanted, got);
+}
+
+// What a run of keys gives in a pattern: each key's text typed in turn ("<" deletes).
+std::string TypeKeys(std::string_view pattern, bool shortGroups, std::initializer_list<const char *> keys, std::string text = {})
+{
+    for (const char *key : keys) {
+        if (std::string_view(key) == "<")
+            ui::DeletePatternText(pattern, text);
+        else
+            static_cast<void>(ui::TypePatternText(pattern, shortGroups, text, key));
+    }
+    return text;
+}
+
+// A pattern writes its separators by itself: after a full group, and with short groups when the separator is typed
+// in a group that has a character; it ignores what does not belong, stops at its end, deletes a separator with the
+// character before it, and gives a text handed in its form.
+void TestInputPatterns()
+{
+    constexpr std::string_view ADDRESS = ui::IPV4_PATTERN;
+    constexpr std::string_view KEY = "____-____-____";
+    Check("pattern: three digits get their dot", TypeKeys(ADDRESS, true, {"1", "9", "2"}), "192.");
+    Check("pattern: the next key goes into the next group", TypeKeys(ADDRESS, true, {"1", "9", "2", "1"}), "192.1");
+    Check("pattern: a dot ends a group early", TypeKeys(ADDRESS, true, {"1", "0", "."}), "10.");
+    Check("pattern: a dot in an empty group is ignored", TypeKeys(ADDRESS, true, {".", "1", "9", "2", ".", "."}), "192.");
+    Check("pattern: a whole address", TypeKeys(ADDRESS, true, {"1", "9", "2", "1", "6", "8", "1", ".", "1", "0"}), "192.168.1.10");
+    Check("pattern: the last group has no dot and takes three digits", TypeKeys(ADDRESS, true, {"1", ".", "2", ".", "3", ".", "2", "5", "4", "9", "."}),
+          "1.2.3.254");
+    Check("pattern: an address typed with its dots, as before", TypeKeys(ADDRESS, true, {"1", "9", "2", ".", "0", ".", "2", ".", "5", "3"}), "192.0.2.53");
+    Check("pattern: deleting a digit", TypeKeys(ADDRESS, true, {"1", "9", "2", "1", "<"}), "192.");
+    Check("pattern: deleting after a dot takes the digit before it too", TypeKeys(ADDRESS, true, {"1", "9", "2", "<"}), "19");
+    Check("pattern: deleting after an early dot", TypeKeys(ADDRESS, true, {"1", "0", ".", "<"}), "1");
+    Check("pattern: deleting an empty text", TypeKeys(ADDRESS, true, {"<", "<"}), "");
+    Check("pattern: a space is ignored", TypeKeys(ADDRESS, true, {"1", " ", "0"}), "10");
+    Check("pattern: a key of several characters is typed one by one", TypeKeys(ADDRESS, true, {"1921"}), "192.1");
+    Check("pattern: a key without short groups gets its dashes", TypeKeys(KEY, false, {"A", "B", "C", "D", "E", "F", "G", "H", "J", "K", "M", "N"}),
+          "ABCD-EFGH-JKMN");
+    Check("pattern: its dash cannot end a group early", TypeKeys(KEY, false, {"A", "B", "-", "C"}), "ABC");
+    Check("pattern: it stops at its end", TypeKeys(KEY, false, {"ABCDEFGHJKMNPQ", "R", "-"}), "ABCD-EFGH-JKMN");
+    Check("pattern: deleting over its dash", TypeKeys(KEY, false, {"A", "B", "C", "D", "E", "<", "<"}), "ABC");
+    Check("pattern: another pattern's separator is not typed", TypeKeys("__/__-__", true, {"1", "-", "2", "/", "3", "/", "4", "-"}), "12/34-");
+    Check("pattern: characters of several bytes count as one", TypeKeys("__-__", false, {"\xC3\xA9", "\xC3\xA9", "\xC3\xA9", "<"}),
+          "\xC3\xA9\xC3\xA9-");
+    std::string unchanged = "19";
+    bool refused = !ui::TypePatternText(ADDRESS, true, unchanged, " ");
+    bool taken = ui::TypePatternText(ADDRESS, true, unchanged, "2x");
+    Check("pattern: a key that is not taken says so", refused && taken && unchanged == "192.x", unchanged);
+
+    Check("pattern: an address handed in stays as it is", ui::FormatPatternText(ADDRESS, true, "192.168.1.10"), "192.168.1.10");
+    Check("pattern: one with full groups", ui::FormatPatternText(ADDRESS, true, "192.168.100.200"), "192.168.100.200");
+    Check("pattern: digits handed in without dots", ui::FormatPatternText(ADDRESS, true, "192168001010"), "192.168.001.010");
+    Check("pattern: a key handed in with its dashes", ui::FormatPatternText(KEY, false, "ABCD-EFGH-JKMN"), "ABCD-EFGH-JKMN");
+    Check("pattern: a key handed in without them, or with spaces", ui::FormatPatternText(KEY, false, "ABCDEFGHJKMN") == "ABCD-EFGH-JKMN" &&
+                                                                       ui::FormatPatternText(KEY, false, "ABCD EFGH JK") == "ABCD-EFGH-JK");
+    Check("pattern: a text longer than the pattern is cut at its end", ui::FormatPatternText(KEY, false, "ABCDEFGHJKMNPQRS"), "ABCD-EFGH-JKMN");
+    Check("pattern: the rest after nothing is the pattern", std::string(ui::GetPatternRest(ADDRESS, "")), "___.___.___.___");
+    Check("pattern: the rest within a group", std::string(ui::GetPatternRest(ADDRESS, "192.16")), "_.___.___");
+    Check("pattern: the rest after a full group", std::string(ui::GetPatternRest(ADDRESS, "192.")), "___.___.___");
+    Check("pattern: the rest after an early dot is the next group's", std::string(ui::GetPatternRest(ADDRESS, "10.")), "___.___.___");
+    Check("pattern: no rest after the last position", std::string(ui::GetPatternRest(KEY, "ABCD-EFGH-JKMN")).empty() &&
+                                                         std::string(ui::GetPatternRest(ADDRESS, "1.2.3.254")).empty());
+    Check("pattern: the rest of a short last group", std::string(ui::GetPatternRest(ADDRESS, "1.2.3.4")), "__");
+
+    // The IPv4 keypad has the address pattern by itself; the other layouts have none, and a title sets its own.
+    ui::KeyboardState keypad;
+    ui::OpenKeyboard(keypad, ui::KeyboardLayout::IPV4);
+    Check("the IPv4 layout has the address pattern with short groups", keypad.pattern != nullptr && std::string_view(keypad.pattern) == ADDRESS &&
+                                                                         keypad.patternShortGroups);
+    ui::TextBoxState address{"", 0, 15};
+    auto pressKey = [&keypad, &address](int row, int column) {
+        keypad.row = row;
+        keypad.column = column;
+        static_cast<void>(ui::PressKeyboard(keypad, address, Button::A));
+    };
+    pressKey(0, 0);
+    pressKey(2, 2);
+    pressKey(0, 1);
+    Check("the keypad's third digit writes the dot", address.text == "192." && address.caret == 4, address.text);
+    pressKey(0, 0);
+    static_cast<void>(ui::PressKeyboard(keypad, address, Button::X));
+    Check("X's dot ends a group early", address.text == "192.1.", address.text);
+    static_cast<void>(ui::PressKeyboard(keypad, address, Button::X));
+    Check("a second dot is ignored", address.text == "192.1.", address.text);
+    static_cast<void>(ui::PressKeyboard(keypad, address, Button::B));
+    Check("B deletes the dot with the digit before it", address.text == "192." && address.caret == 4, address.text);
+    static_cast<void>(ui::PressKeyboard(keypad, address, Button::LEFT_TRIGGER));
+    Check("the triggers do not move the caret in a pattern", address.caret == 4);
+    pressKey(3, 2);
+    Check("the DEL key deletes the same way", address.text == "19", address.text);
+    ui::TextBoxState handed{"010.000.002.015", 3, 15};
+    keypad.row = 0;
+    keypad.column = 0;
+    static_cast<void>(ui::PressKeyboard(keypad, handed, Button::B));
+    Check("an address handed in is typed at its end, wherever its caret was", handed.text == "010.000.002.01" && handed.caret == handed.text.size(),
+          handed.text);
+    ui::OpenKeyboard(keypad, ui::KeyboardLayout::NUMBER);
+    Check("the other layouts have no pattern", keypad.pattern == nullptr && !keypad.patternShortGroups);
+
+    // The modal keyboard's preview: the text, then the rest of the pattern.
+    xodk::graphics::canvas::SetLogicalSize(640, 480);
+    ui::KeyboardState modal;
+    ui::OpenKeyboard(modal, ui::KeyboardLayout::IPV4);
+    ui::TextBoxState typed{"192.16", 6, 15};
+    fake_platform::ResetDrawnBounds();
+    ui::DrawModalKeyboard(modal, typed, false);
+    float textX = -1;
+    float restX = -1;
+    for (const fake_platform::DrawnText &text : fake_platform::GetDrawnTexts()) {
+        if (text.text == "192.16")
+            textX = text.x;
+        if (text.text == "_.___.___")
+            restX = text.x;
+    }
+    Check("modal preview shows the typed text and the rest of the pattern after it", textX >= 0 && restX >= textX + ui::MeasureText("192.16"),
+          std::to_string(textX) + ", " + std::to_string(restX));
+    xodk::graphics::canvas::SetLogicalSize(854, 480);
+}
+
+// --- A form as a modal page
+
+// The form page is centred on the screen and inside it at both widths, draws its title, its fields' labels and its
+// reason, and the clip and offset of where it is drawn neither cut nor move it.
+void TestFormPage()
+{
+    namespace canvas = xodk::graphics::canvas;
+    ui::TextBoxState name{"Somebody", 8, 15};
+    ui::TextBoxState key{"ABCD-EF", 7, 14};
+    std::vector<ui::Field> fields(3);
+    fields[0] = ui::Field{.kind = ui::FieldKind::TEXT, .label = "GAMERTAG", .text = &name};
+    fields[1] = ui::Field{.kind = ui::FieldKind::TEXT, .label = "REGISTRATION KEY", .text = &key};
+    fields[2] = ui::Field{.kind = ui::FieldKind::BUTTON, .label = "CREATE", .usable = false};
+    for (int width : {854, 640}) {
+        canvas::SetLogicalSize(width, 480);
+        ui::FormPage page = ui::PlaceFormPage(fields.size());
+        std::string name = "form page " + std::to_string(width) + " wide";
+        CheckNumber(name + ": centred across", page.box.x + page.box.w / 2, static_cast<float>(width) / 2, 0.01f);
+        CheckNumber(name + ": centred down", page.box.y + page.box.h / 2, 240, 0.01f);
+        Check(name + ": inside the screen's margin", page.box.x >= 16 && page.box.y >= 16 && page.box.x + page.box.w <= static_cast<float>(width) - 16 &&
+                                                         page.box.y + page.box.h <= 480 - 16);
+        CheckNumber(name + ": a row a field", page.rows.h, 3 * 30);
+        Check(name + ": the rows and the reason inside the panel, the reason under the rows",
+              page.rows.x > page.box.x && page.rows.x + page.rows.w < page.box.x + page.box.w && page.rows.y > page.box.y &&
+                  page.reason.y == page.rows.y + page.rows.h && page.reason.y + page.reason.h < page.box.y + page.box.h);
+    }
+    canvas::SetLogicalSize(640, 480);
+    ui::FormState form;
+    fake_platform::ResetDrawnBounds();
+    ui::DrawFormPage("CREATE PROFILE", fields, form, "REGISTRATION KEY NOT VALID");
+    canvas::Rect plainBounds = fake_platform::GetDrawnBounds();
+    std::vector<fake_platform::DrawnText> plainTexts = fake_platform::GetDrawnTexts();
+    auto drew = [&plainTexts](std::string_view wanted) {
+        for (const fake_platform::DrawnText &text : plainTexts) {
+            if (text.text == wanted)
+                return true;
+        }
+        return false;
+    };
+    Check("form page draws its title, labels, texts and reason", drew("CREATE PROFILE") && drew("GAMERTAG") && drew("REGISTRATION KEY") && drew("Somebody") &&
+                                                                     drew("ABCD-EF") && drew("CREATE") && drew("REGISTRATION KEY NOT VALID"));
+    auto colourOf = [](std::string_view wanted) {
+        for (const fake_platform::DrawnText &text : fake_platform::GetDrawnTexts()) {
+            if (text.text == wanted)
+                return text.colour;
+        }
+        return canvas::Colour{};
+    };
+    auto sameColour = [](const canvas::Colour &first, const canvas::Colour &second) {
+        return first.r == second.r && first.g == second.g && first.b == second.b && first.a == second.a;
+    };
+    Check("form page draws a reason in the warning colour", sameColour(colourOf("REGISTRATION KEY NOT VALID"), ui::GetTheme().warning));
+    fake_platform::ResetDrawnBounds();
+    ui::DrawFormPage("CREATE PROFILE", fields, form, "NAME@DOMAIN", ui::FormLine::HINT);
+    Check("form page draws a hint in the dim text colour", sameColour(colourOf("NAME@DOMAIN"), ui::GetTheme().dimText) &&
+                                                               !sameColour(ui::GetTheme().dimText, ui::GetTheme().warning));
+    Check("form page dims the whole screen", plainBounds.x == 0 && plainBounds.y == 0 && plainBounds.w == 640 && plainBounds.h == 480);
+    Check("form page moves the selection past a button that is not usable",
+          ui::PressForm(fields, form, Button::DPAD_DOWN).result == ui::FormResult::NONE && form.selected == 1 &&
+              ui::PressForm(fields, form, Button::DPAD_DOWN).result == ui::FormResult::PAST_END && form.selected == 1);
+    Check("A on a text field asks the title to type", ui::PressForm(fields, form, Button::A).result == ui::FormResult::ACTIVATED);
+    form.selected = 0;
+    {
+        ui::OffsetScope moved(120, 60);
+        ui::ClipScope cut(ui::Rect{10, 10, 50, 50});
+        fake_platform::ResetDrawnBounds();
+        ui::DrawFormPage("CREATE PROFILE", fields, form, "REGISTRATION KEY NOT VALID");
+        canvas::Rect bounds = fake_platform::GetDrawnBounds();
+        const std::vector<fake_platform::DrawnText> &texts = fake_platform::GetDrawnTexts();
+        Check("form page's panel and veil are not clipped or moved", bounds.x == plainBounds.x && bounds.y == plainBounds.y && bounds.w == plainBounds.w &&
+                                                                         bounds.h == plainBounds.h);
+        bool sameTexts = texts.size() == plainTexts.size();
+        for (size_t index = 0; sameTexts && index < texts.size(); index++)
+            sameTexts = texts[index].x == plainTexts[index].x && texts[index].y == plainTexts[index].y && texts[index].text == plainTexts[index].text;
+        Check("form page's texts are where they are without the offset", sameTexts);
+        canvas::ClipRect clipAfter{};
+        canvas::Point offset = canvas::GetOffset();
+        Check("the clip and the offset are as they were after the form page",
+              canvas::GetClip(&clipAfter) && clipAfter.w > 0 && offset.x == 120 && offset.y == 60);
+    }
+    canvas::SetLogicalSize(854, 480);
+}
+
 int main()
 {
     TestUtf8();
@@ -1833,6 +2201,9 @@ int main()
     TestStatusSpacing();
     TestKeptStorage();
     TestPartSizes();
+    TestModalKeyboard();
+    TestInputPatterns();
+    TestFormPage();
     std::printf("ui_host: done, %d failed\n", failures);
     return failures;
 }

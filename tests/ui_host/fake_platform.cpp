@@ -145,6 +145,8 @@ void DrawGeometry(const Texture *, const Vertex *vertices, int vertexCount, cons
         shaded = shaded || std::memcmp(&vertices[index].colour, &vertices[0].colour, sizeof(Colour)) != 0;
     if (shaded)
         drawnCounts.shadedDraws++;
+    if (clipped)
+        drawnCounts.clippedDraws++;
     for (int index = 0; index < vertexCount; index++) {
         Point position{vertices[index].position.x + offset.x, vertices[index].position.y + offset.y};
         drawnLow = drawn ? Point{std::min(drawnLow.x, position.x), std::min(drawnLow.y, position.y)} : position;
@@ -185,6 +187,13 @@ int GetTextureHeight(const Texture *)
 void DrawText(float x, float y, Colour colour, const char *text, Font font)
 {
     drawnTexts.push_back(fake_platform::DrawnText{x * renderScale + offset.x, y * renderScale + offset.y, renderScale, text, colour, font});
+}
+
+// Font 2 has every character, every other font Latin-1's alone (in UTF-8 no byte above 0xC3).
+bool HasGlyphs(Font font, const char *text)
+{
+    const std::string_view characters(text);
+    return font == static_cast<Font>(2) || std::ranges::none_of(characters, [](char byte) { return static_cast<uint8_t>(byte) > 0xC3; });
 }
 
 float GetFontHeight(Font font)

@@ -880,7 +880,7 @@ int main()
     double frameSum = 0.0;
     int framesSummed = 0;
     double frameMilliseconds = 0.0;
-    std::vector<std::string> hudLines;
+    std::vector<std::string> hudLines = HudLines(culling, seen, waiting, cost, sun, frameMilliseconds);
     bool running = true;
     while (running) {
         SDL_Event event;
@@ -901,14 +901,16 @@ int main()
         else if (frame % MEASURE_EVERY == MEASURE_EVERY - 1)
             measurement = Measurement::ALL;
 
-        // The answers given since the last frame: a ring is drawn while its last answer counted pixels (or it has none yet).
+        // The answers given since the last frame: a ring is drawn while its last answer counted pixels (or it has none
+        // yet). The culled measurement culls even while the culling is switched off.
+        bool cull = measurement == Measurement::CULLED || (culling && measurement != Measurement::ALL);
         waiting = 0;
         seen = 0;
         for (FieldRing &ring : field) {
             if (!Collect(ring.query))
                 waiting++;
             bool inSight = !ring.query.answered || ring.query.pixels > 0;
-            ring.drawn = inSight || !culling || measurement == Measurement::ALL;
+            ring.drawn = inSight || !cull;
             if (inSight)
                 seen++;
         }

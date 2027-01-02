@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// The titles in the title folders (titles.hpp), each named from its XBE's certificate (xodk::title::ReadTitleName).
+// The title list on the console (titles.hpp): the disk read through XODK's storage, each XBE named from its certificate
+// and given its title ID (xodk::title::ReadXbeTitle), the worker thread that carries the list's jobs out, and the
+// answer the FTP server gives to SITE TITLES.
 
 #include "titles.hpp"
 
-#include <algorithm>
-#include <cstdio>
-#include <cstring>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
-#include <strings.h>
-#include <sys/stat.h>
+#include <thread>
 #include <xodk.hpp>
 #include "dash_settings.hpp"
 
@@ -18,146 +19,211 @@ namespace dash::titles {
 
 namespace {
 
-// Everything in folder and its subfolders, in bytes.
+namespace storage = xodk::console::storage;
+
+// Set while the worker is being stopped: the job that runs ends at its next step.
+std::atomic<bool> workerStopping{false};
+
+// Everything in folder and its subfolders, in bytes; what was counted so far when the worker is stopped meanwhile.
 uint64_t MeasureFolder(const std::string &folder)
 {
     uint64_t bytes = 0;
-    std::vector<xodk::console::storage::DirectoryEntry> entries;
-    if (xodk::console::storage::ListDirectory(folder.c_str(), &entries) != xodk::console::storage::ListResult::SUCCESS)
+    std::vector<storage::DirectoryEntry> entries;
+    if (storage::ListDirectory(folder.c_str(), &entries) != storage::ListResult::SUCCESS)
         return 0;
-    for (const xodk::console::storage::DirectoryEntry &entry : entries)
-        bytes += entry.isDirectory ? MeasureFolder(folder + "\\" + entry.name) : entry.size;
+    for (const storage::DirectoryEntry &entry : entries) {
+        if (workerStopping.load())
+            break;
+        bytes += entry.isDirectory ? MeasureFolder(JoinPath(folder, entry.name)) : entry.size;
+    }
     return bytes;
 }
 
-bool IsXbe(const std::string &name)
+bool ListConsoleFolder(const std::string &folder, std::vector<FolderEntry> *entries)
 {
-    if (name.size() < 4)
+    entries->clear();
+    std::vector<storage::DirectoryEntry> found;
+    // A drive's top folder is listed by its letter and colon, "E:", as any other folder by its path.
+    if (storage::ListDirectory(folder.c_str(), &found) != storage::ListResult::SUCCESS)
         return false;
-    std::string ending = name.substr(name.size() - 4);
-    for (char &character : ending) {
-        if (character >= 'A' && character <= 'Z')
-            character = static_cast<char>(character - 'A' + 'a');
-    }
-    return ending == ".xbe";
+    for (const storage::DirectoryEntry &entry : found)
+        entries->push_back(FolderEntry{entry.name, entry.isDirectory, entry.size, static_cast<time_t>(entry.lastWriteTime)});
+    return true;
 }
 
-// Puts titles (one folder's) in the order the TITLES tab shows them: by folder name, a folder's XBEs together by file
-// name, letters in either case alike.
-void SortTitles(std::vector<InstalledTitle> &titles)
+Certificate ReadCertificate(const std::string &xbe)
 {
-    std::sort(titles.begin(), titles.end(), [](const InstalledTitle &left, const InstalledTitle &right) {
-        if (left.folder != right.folder)
-            return strcasecmp(left.folder.c_str(), right.folder.c_str()) < 0;
-        return strcasecmp(left.file.c_str(), right.file.c_str()) < 0;
-    });
+    xodk::title::XbeTitle title;
+    if (!xodk::title::ReadXbeTitle(xbe.c_str(), &title))
+        return Certificate{};
+    return Certificate{title.name, title.id};
+}
+
+// The XBE's title image, when it is a DXT1 texture: its section read and decoded to pixels.
+bool ReadPicture(const std::string &xbe, TitlePicture *picture)
+{
+    xodk::graphics::image::Image image;
+    if (!xodk::title::ReadXbeImage(xbe.c_str(), xodk::title::TitleImageKind::TITLE, &image))
+        return false;
+    picture->width = image.width;
+    picture->height = image.height;
+    picture->pixels = std::move(image.pixels);
+    return true;
+}
+
+// The console's disk, as the list reads it.
+const Disk CONSOLE_DISK{ListConsoleFolder, ReadCertificate, MeasureFolder, ReadPicture};
+
+// --- The worker
+
+// How long the worker waits for a job before it looks again whether it should stop or is held back, and how long a
+// stop waits for the job that runs.
+constexpr std::chrono::milliseconds WORKER_WAIT{100};
+constexpr uint32_t STOP_WAIT_MS = 5000;
+
+// What the main thread and the worker share: the lock is held to move a job or a result in or out, never while the
+// disk is read.
+struct Worker {
+    std::mutex lock;
+    std::condition_variable wake;  // a job came, or the worker should stop
+    std::condition_variable idle;  // the worker finished a job
+    std::deque<Job> jobs;
+    std::deque<JobResult> results;
+    bool running = false;          // a job is being carried out
+    bool paused = false;
+    std::thread thread;
+};
+Worker worker;
+
+void RunWorker()
+{
+    // Below the main thread and the FTP server's: the worker runs while they wait (the main thread sleeps until each
+    // vertical blank), and never takes the processor from a frame or a transfer for a picture's arithmetic.
+    if (!xodk::runtime::threads::SetCurrentThreadPriority(xodk::runtime::threads::Priority::BELOW_NORMAL))
+        xodk::debug::output::Print("dash: the title list's worker keeps the normal priority\n");
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock lock(worker.lock);
+            worker.wake.wait_for(lock, WORKER_WAIT, [] {
+                return workerStopping.load() || (!worker.paused && !worker.jobs.empty());
+            });
+            if (workerStopping.load())
+                return;
+            if (worker.paused || worker.jobs.empty())
+                continue;
+            job = std::move(worker.jobs.front());
+            worker.jobs.pop_front();
+            worker.running = true;
+        }
+        JobResult result = RunJob(CONSOLE_DISK, job, &workerStopping);
+        {
+            std::lock_guard lock(worker.lock);
+            worker.results.push_back(std::move(result));
+            worker.running = false;
+        }
+        worker.idle.notify_all();
+    }
 }
 
 std::mutex publishedLock;
-std::vector<InstalledTitle> published;
+std::string publishedReply = "200-Titles\r\n scan\tloading\t0\t0\r\n200 End\r\n";
 
 }  // namespace
 
-std::optional<InstalledTitle> DescribeTitle(const std::string &path, bool measure)
+void StartWorker()
 {
-    struct stat status{};
-    if (stat(path.c_str(), &status) != 0 || S_ISDIR(status.st_mode))
-        return std::nullopt;
-    size_t lastSeparator = path.find_last_of('\\');
-    std::string folderPath = lastSeparator == std::string::npos ? path : path.substr(0, lastSeparator);
-    std::string file = lastSeparator == std::string::npos ? path : path.substr(lastSeparator + 1);
-    size_t folderStart = folderPath.find_last_of('\\');
-    std::string location = folderStart == std::string::npos ? folderPath : folderPath.substr(0, folderStart);
-    std::string folder = folderStart == std::string::npos ? folderPath : folderPath.substr(folderStart + 1);
-    std::string certificateName = xodk::title::ReadTitleName(path.c_str());
-    std::string name = certificateName.empty() ? folder : certificateName;
-    return InstalledTitle{name, certificateName, folder, file, path, location, location, false, measure ? MeasureFolder(folderPath) : 0, status.st_mtime};
-}
-
-void ListFolder(const std::string &folder, const std::string &location, bool deployFolder, TitleList *list)
-{
-    list->listedFolders.push_back(ListedFolder{folder, location});
-    std::vector<xodk::console::storage::DirectoryEntry> folders;
-    if (xodk::console::storage::ListDirectory(folder.c_str(), &folders) != xodk::console::storage::ListResult::SUCCESS)
+    if (worker.thread.joinable())
         return;
-    std::vector<InstalledTitle> found;
-    std::vector<Subfolder> subfolders;
-    for (const xodk::console::storage::DirectoryEntry &entry : folders) {
-        if (!entry.isDirectory)
-            continue;
-        // A drive's top folder is "E:\", which keeps its backslash; any other folder has none at its end.
-        std::string folderPath = folder.back() == '\\' ? folder + entry.name : folder + "\\" + entry.name;
-        std::vector<xodk::console::storage::DirectoryEntry> files;
-        if (xodk::console::storage::ListDirectory(folderPath.c_str(), &files) != xodk::console::storage::ListResult::SUCCESS)
-            continue;
-        size_t firstTitle = found.size();
-        for (const xodk::console::storage::DirectoryEntry &file : files) {
-            if (file.isDirectory || !IsXbe(file.name))
-                continue;
-            std::optional<InstalledTitle> title = DescribeTitle(folderPath + "\\" + file.name, false);
-            if (title) {
-                title->location = location;
-                title->parent = folder;
-                title->inDeployFolder = deployFolder;
-                found.push_back(*title);
-            }
+    workerStopping = false;
+    worker.thread = std::thread(RunWorker);
+}
+
+void StopWorker()
+{
+    if (!worker.thread.joinable())
+        return;
+    {
+        std::unique_lock lock(worker.lock);
+        worker.jobs.clear();
+        workerStopping = true;
+        worker.wake.notify_all();
+        // The job that runs ends at its next disk read's return; a worker that does not end in time is left to end by
+        // itself (the title that follows starts either way).
+        worker.idle.wait_for(lock, std::chrono::milliseconds(STOP_WAIT_MS), [] {
+            return !worker.running;
+        });
+        if (worker.running) {
+            worker.thread.detach();
+            return;
         }
-        bool hasTitle = found.size() > firstTitle;
-        // A deploy folder's titles show their folder's size: the folder is walked once, however many XBEs it holds (a
-        // port's folder of thousands of files with many test XBEs was walked once for each).
-        if (hasTitle && deployFolder) {
-            uint64_t bytes = MeasureFolder(folderPath);
-            for (size_t index = firstTitle; index < found.size(); index++)
-                found[index].bytes = bytes;
-        }
-        if (!hasTitle)
-            subfolders.push_back(Subfolder{entry.name, folderPath, folder, location, deployFolder});
     }
-    SortTitles(found);
-    std::sort(subfolders.begin(), subfolders.end(), [](const Subfolder &left, const Subfolder &right) {
-        return strcasecmp(left.name.c_str(), right.name.c_str()) < 0;
+    worker.thread.join();
+    std::lock_guard lock(worker.lock);
+    worker.results.clear();
+}
+
+void SubmitJob(Job &&job)
+{
+    {
+        std::lock_guard lock(worker.lock);
+        worker.jobs.push_back(std::move(job));
+    }
+    worker.wake.notify_one();
+}
+
+size_t CountWaitingJobs()
+{
+    std::lock_guard lock(worker.lock);
+    return worker.jobs.size() + (worker.running ? 1 : 0);
+}
+
+bool TakeResult(JobResult *result)
+{
+    std::lock_guard lock(worker.lock);
+    if (worker.results.empty())
+        return false;
+    *result = std::move(worker.results.front());
+    worker.results.pop_front();
+    return true;
+}
+
+void PauseWorker(bool paused)
+{
+    {
+        std::lock_guard lock(worker.lock);
+        if (worker.paused == paused)
+            return;
+        worker.paused = paused;
+    }
+    worker.wake.notify_one();
+}
+
+bool HoldWorker(uint32_t milliseconds)
+{
+    std::unique_lock lock(worker.lock);
+    worker.paused = true;
+    return worker.idle.wait_for(lock, std::chrono::milliseconds(milliseconds), [] {
+        return !worker.running;
     });
-    list->titles.insert(list->titles.end(), found.begin(), found.end());
-    list->subfolders.insert(list->subfolders.end(), subfolders.begin(), subfolders.end());
 }
 
-TitleList FindTitles(const std::function<bool(const std::string &location, const std::string &path)> &isOpen)
-{
-    const settings::DashSettings dashSettings = settings::Get();
-    TitleList list;
-    for (const std::string &location : dashSettings.titleFolders) {
-        bool deployFolder = dashSettings.IsDeployFolder(location);
-        size_t firstSubfolder = list.subfolders.size();
-        ListFolder(location, location, deployFolder, &list);
-        // The open subfolders, and the open ones in them: the list grows while it is walked, so by index.
-        for (size_t index = firstSubfolder; index < list.subfolders.size(); index++) {
-            const Subfolder subfolder = list.subfolders[index];
-            if (isOpen(location, subfolder.path))
-                ListFolder(subfolder.path, location, deployFolder, &list);
-        }
-    }
-    return list;
-}
-
-bool IsListed(const TitleList &list, const std::string &location, const std::string &folder)
-{
-    for (const ListedFolder &listed : list.listedFolders) {
-        if (strcasecmp(listed.path.c_str(), folder.c_str()) == 0 && strcasecmp(listed.location.c_str(), location.c_str()) == 0)
-            return true;
-    }
-    return false;
-}
-
-void Publish(const std::vector<InstalledTitle> &titles)
+void PublishReply(std::string &&reply)
 {
     std::lock_guard lock(publishedLock);
-    published = titles;
+    publishedReply = std::move(reply);
 }
 
-std::vector<InstalledTitle> GetPublished()
+std::string GetPublishedReply()
 {
     std::lock_guard lock(publishedLock);
-    return published;
+    return publishedReply;
+}
+
+std::string ReadTitleName(const std::string &path)
+{
+    std::string certificateName = xodk::title::ReadTitleName(path.c_str());
+    return certificateName.empty() ? GetFallbackName(path) : certificateName;
 }
 
 }  // namespace dash::titles

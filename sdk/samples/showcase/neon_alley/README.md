@@ -15,7 +15,7 @@ XODK's tech demo: a rain-slicked alley at night, made at start-up from nothing b
   and the dashboard's HD settings.
 
 **Controls:** the left stick flies (the right trigger speeds it up), the right stick looks, A steps through the render
-modes from wireframe to full beauty, B pauses the animation, D-pad right calls a lightning strike, START opens the options
+modes from wireframe to full beauty and X steps back, B pauses the animation, D-pad right calls a lightning strike, START opens the options
 (video mode, volumes, effects; saved with `xodk::console::saves`), BACK ends the title. The options are XODK UI's
 widgets over the OpenGL frame (`ui::OpenOverlay`: a list with switches, sliders and selectors, and hints) in the HUD's
 colours and font, set through the theme.

@@ -60,3 +60,26 @@ extern "C" void xodk_cipher_rc4_process(xodk_cipher_rc4 *stream, const void *inp
 {
     stream->Process(BytesOf(input, size), std::span(static_cast<std::byte *>(output), size));
 }
+
+static_assert(XODK_CIPHER_AES_256_KEY_BYTES == cipher::AES_256_KEY_BYTES && XODK_CIPHER_GCM_NONCE_BYTES == cipher::GCM_NONCE_BYTES);
+static_assert(XODK_CIPHER_GCM_TAG_BYTES == cipher::GCM_TAG_BYTES);
+
+extern "C" bool xodk_cipher_seal_aes_gcm(const void *key, const void *nonce, const void *additional_data, size_t additional_size,
+                                         const void *message, size_t size, void *output)
+{
+    return cipher::SealAESGCM(std::span<const std::byte, cipher::AES_256_KEY_BYTES>(static_cast<const std::byte *>(key), cipher::AES_256_KEY_BYTES),
+                              std::span<const std::byte, cipher::GCM_NONCE_BYTES>(static_cast<const std::byte *>(nonce), cipher::GCM_NONCE_BYTES),
+                              BytesOf(additional_data, additional_size), BytesOf(message, size),
+                              std::span(static_cast<std::byte *>(output), size + cipher::GCM_TAG_BYTES));
+}
+
+extern "C" bool xodk_cipher_open_aes_gcm(const void *key, const void *nonce, const void *additional_data, size_t additional_size,
+                                         const void *sealed, size_t sealed_size, void *output)
+{
+    if (sealed_size < cipher::GCM_TAG_BYTES)
+        return false;
+    return cipher::OpenAESGCM(std::span<const std::byte, cipher::AES_256_KEY_BYTES>(static_cast<const std::byte *>(key), cipher::AES_256_KEY_BYTES),
+                              std::span<const std::byte, cipher::GCM_NONCE_BYTES>(static_cast<const std::byte *>(nonce), cipher::GCM_NONCE_BYTES),
+                              BytesOf(additional_data, additional_size), BytesOf(sealed, sealed_size),
+                              std::span(static_cast<std::byte *>(output), sealed_size - cipher::GCM_TAG_BYTES));
+}

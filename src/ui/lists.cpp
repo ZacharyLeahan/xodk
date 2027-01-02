@@ -21,6 +21,9 @@ namespace {
 constexpr float TREE_INDENT = 18;
 constexpr float TREE_ICON_X = 13;
 constexpr float TREE_LABEL_X = 32;
+// A row's picture stays this far from the row's top and bottom, and its label starts this far after it.
+constexpr float TREE_PICTURE_MARGIN = 1;
+constexpr float TREE_PICTURE_GAP = 6;
 // The room left of a list's rows for the selection bar's chevron, and the scrollbar's width.
 constexpr float SCROLLBAR_WIDTH = 4;
 
@@ -32,15 +35,25 @@ void DrawTreeNode(const TreeNode &node, const Rect &row, bool selected, float se
     float middle = row.y + row.h / 2;
     float textHeight = GetTextHeight();
     float infoWidth = MeasureText(node.info);
-    float textX = nodeX + TREE_LABEL_X;
+    // A picture takes the icon's place and is as tall as the row allows, so its label starts further right.
+    float pictureSide = row.h - 2 * TREE_PICTURE_MARGIN;
+    float textX = node.picture != nullptr ? nodeX + TREE_ICON_X + pictureSide + TREE_PICTURE_GAP : nodeX + TREE_LABEL_X;
     float room = row.x + row.w - infoWidth - 12 - textX;
     if (node.expandable)
         DrawTreeArrow(nodeX + 5, middle, node.open, FadeColour(theme.accentLight, selected ? 1.0f : 0.7f));
     Colour iconColour = node.highlighted ? theme.accent : node.depth == 0 ? theme.accentLight : FadeColour(theme.accentLight, 0.7f);
-    if (node.icon == TreeIcon::FOLDER)
-        DrawFolderIcon(nodeX + TREE_ICON_X, middle - 6, selected ? theme.accentPale : iconColour);
+    if (node.dimmed)
+        iconColour = theme.dimText;
+    else if (selected)
+        iconColour = theme.accentPale;
+    if (node.picture != nullptr) {
+        float shade = node.dimmed ? 0.5f : 1.0f;
+        canvas::DrawTexture(node.picture, Rect{nodeX + TREE_ICON_X, row.y + TREE_PICTURE_MARGIN, pictureSide, pictureSide}, Colour{shade, shade, shade, 1},
+                            canvas::Blend::NONE);
+    } else if (node.icon == TreeIcon::FOLDER)
+        DrawFolderIcon(nodeX + TREE_ICON_X, middle - 6, iconColour);
     else if (node.icon == TreeIcon::FILE)
-        DrawFileIcon(nodeX + TREE_ICON_X + 3, middle - 6, selected ? theme.accentPale : iconColour);
+        DrawFileIcon(nodeX + TREE_ICON_X + 3, middle - 6, iconColour);
     bool large = node.labelScale > 1;
     if (large) {
         // A large label is the theme's font stretched, or the theme's treeLabelFont at scale 1 (a loaded font stretched is soft).
@@ -50,15 +63,19 @@ void DrawTreeNode(const TreeNode &node, const Rect &row, bool selected, float se
         float labelWidth = MeasureText(node.label, scale);
         if (selected && labelWidth > room) {
             ClipScope clip(Rect{textX, row.y, room, row.h});
-            DrawProminentText(textX - FindMarqueeOffset(labelWidth - room, GetTime() - selectedSince), labelY, node.label, theme.accentPale, scale);
+            DrawProminentText(textX - FindMarqueeOffset(labelWidth - room, GetTime() - selectedSince), labelY, node.label,
+                              node.dimmed ? theme.dimText : theme.accentPale, scale);
         } else {
             static std::string shortened;
-            DrawProminentText(textX, labelY, ShortenInto(node.label, room, scale, shortened), selected ? theme.accentPale : theme.text, scale);
+            DrawProminentText(textX, labelY, ShortenInto(node.label, room, scale, shortened),
+                              node.dimmed ? theme.dimText : selected ? theme.accentPale : theme.text, scale);
         }
     } else {
         float labelY = middle - textHeight / 2;
-        // The label, then its detail (dim) and its note (in the warning colour), as far as they fit.
+        // The label, then its detail (dim) and its note (in the warning colour), as far as they fit; all dim in a dimmed row.
         Colour labelColour = selected ? theme.accentPale : node.icon == TreeIcon::FILE ? theme.text : theme.accentLight;
+        if (node.dimmed)
+            labelColour = theme.dimText;
         // The pieces, kept between frames so a steady tree allocates nothing.
         static std::string labelScratch;
         static std::string detailText;
@@ -75,7 +92,7 @@ void DrawTreeNode(const TreeNode &node, const Rect &row, bool selected, float se
             x += MeasureText(detail);
         }
         if (!node.note.empty())
-            DrawText(x + 8, labelY, node.note, theme.warning);
+            DrawText(x + 8, labelY, node.note, node.dimmed ? theme.dimText : theme.warning);
     }
     if (!node.info.empty())
         DrawText(row.x + row.w - infoWidth, middle - textHeight / 2, node.info,

@@ -26,6 +26,7 @@ typedef struct xodk_usb_device_event {
 
 void xodk_usb_start(void);
 void xodk_usb_stop(void);
+bool xodk_usb_is_started(void);
 bool xodk_usb_poll_hubs(void);
 bool xodk_usb_next_device_event(xodk_usb_device_event *event);
 void xodk_usb_set_hub_poll_interval(uint32_t milliseconds);

@@ -20,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -36,6 +37,8 @@ enum class Result : uint8_t {
     INVALID_FIELD,  // a field breaks a rule of the stored form
     READ_FAILED,    // the console could not read the sector
     WRITE_FAILED,   // the console could not write the sector
+    NO_ACCOUNT,     // no slot of the hard disk holds a whole record of the user
+    NO_FREE_SLOT,   // every slot of the hard disk holds a whole record of another user
 };
 
 [[nodiscard]] const char *DescribeResult(Result result);
@@ -206,6 +209,10 @@ struct ConsoleIdentity {
     // The online key as the EEPROM holds it, still encrypted.
     bool hasOnlineKey = false;
     std::array<std::byte, KEY_BYTES> storedOnlineKey{};
+
+    // The kernel's status of each of the two reads: 0 for a read that succeeded.
+    uint32_t serialNumberStatus = 0;
+    uint32_t onlineKeyStatus = 0;
 };
 
 // The name and key a machine asks for its account with.
@@ -217,13 +224,12 @@ struct MachineCredentials {
 // The EEPROM's online key in the clear: RC4 under an HMAC-SHA1 of the hard-disk key.
 [[nodiscard]] AccountKey UnwrapOnlineKey(std::span<const std::byte, KEY_BYTES> storedOnlineKey, const ConsoleKey &hardDiskKey);
 
-// True for a console that has credentials of its own: not a development kit, with a serial number, an online key and a
-// hard-disk key that is not all zeros.
+// True for a console that has credentials of its own: not reported as a development kit by its kernel, with a serial
+// number and an online key that could be read. Its hard-disk key may be all zeros, as an unlocked disk's is.
 [[nodiscard]] bool HasRetailCredentials(const ConsoleIdentity &identity);
 
 // A retail console's credentials: its serial number and its online key. A development kit, or a console whose serial
-// number or online key could not be read or whose hard-disk key is all zeros, gets twelve digits made from its Ethernet
-// address and a fixed key instead.
+// number or online key could not be read, gets twelve digits made from its Ethernet address and a fixed key instead.
 [[nodiscard]] MachineCredentials SelectMachineCredentials(const ConsoleIdentity &identity,
                                                           std::span<const std::byte, ETHERNET_ADDRESS_BYTES> ethernetAddress);
 
@@ -270,9 +276,45 @@ public:
 [[nodiscard]] Result SaveMachineAccount(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,
                                         const AccountRecord &account);
 
+// Writes an empty payload over the machine account's sector, so that neither the record nor its encrypted key stays on
+// the disk: LoadMachineAccount then finds none. WRITE_FAILED when the disk refuses the write.
+[[nodiscard]] Result DeleteMachineAccount(ConsoleAccess &console, std::string_view environmentTag);
+
 // The user accounts in the hard disk's slots whose records are whole, into users; returns how many. Of two slots with
 // one user id the record with the larger stamp is kept. users takes at most USER_SLOT_COUNT.
 [[nodiscard]] size_t LoadUserAccounts(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,
                                       std::span<AccountRecord> users);
+
+// The slot (0 to USER_SLOT_COUNT - 1) that holds the record LoadUserAccounts gives for userId, with that record in
+// account: of two slots with whole records of the user, the one with the larger stamp. None, and account all zeros,
+// when no slot in the index holds a whole record of the user.
+[[nodiscard]] std::optional<uint32_t> FindUserAccount(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,
+                                                      uint64_t userId, AccountRecord *account);
+
+// Removes a user from the hard disk: every slot in the index that holds a whole record of userId has its sector
+// written over with an empty payload, so that neither the record nor its encrypted key stays on the disk, and is then
+// freed in the index with its vector zeroed. The sectors are written before the index: a write that fails or a power
+// cut in between leaves a slot the index names and no record in it, which reads as no account. The other slots and the
+// rest of the index's sector stay as they are. NO_ACCOUNT, with nothing written, when no slot holds the user;
+// READ_FAILED, NOT_A_SECTOR or BAD_CHECKSUM when the index cannot be read; WRITE_FAILED.
+[[nodiscard]] Result DeleteUserAccount(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey, uint64_t userId);
+
+// The slot a record of userId would be stored in, as the retail dashboard chooses it: the slot that holds a whole record
+// of the user, which is replaced in place; else the first slot that the index names unused or whose record is not
+// whole. No userId asks for a slot for a user the disk does not hold yet. An index sector that is not a sector reads as
+// an empty index. NO_FREE_SLOT when every slot holds a whole record of another user; READ_FAILED when the disk refuses
+// the index.
+[[nodiscard]] Result FindUserStoreSlot(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,
+                                       std::optional<uint64_t> userId, uint32_t *slot);
+
+// Stores a user's account in the slot FindUserStoreSlot gives for its user id, signed and with its key encrypted under
+// vector, which the caller draws at random for every store: the record's user flags and memory-unit option bits are
+// stored as 0, the rest of the slot's payload stays for a replaced account and is zeros otherwise. The slot's sector
+// is written before the index names the slot in use with the vector: after a write that fails in between, a slot that
+// was unused still is, and a replaced account's slot holds a record its old vector does not open, which reads as no
+// account. NO_FREE_SLOT, READ_FAILED, INVALID_FIELD (a text of the record is not terminated) with nothing
+// written, or WRITE_FAILED. slot, when not null, takes the slot on SUCCESS.
+[[nodiscard]] Result StoreUserAccount(ConsoleAccess &console, std::string_view environmentTag, const ConsoleKey &hardDiskKey,
+                                      const AccountRecord &account, const CipherVector &vector, uint32_t *slot);
 
 }  // namespace xodk::online::keys

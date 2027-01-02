@@ -56,16 +56,21 @@ bool Fail(NTSTATUS status)
     return false;
 }
 
-// Writes totalBytes from offset on, bufferBytes at a time from buffer, advancing offset. With clearAfterWrite, the buffer
-// is zeroed after each write, so only the first write has its contents.
+// Writes totalBytes from offset on, from buffer, advancing offset. Each write ends at a multiple of bufferBytes, or at the
+// end: flash memory rewrites whole blocks, and a write that crosses into one costs another. With clearAfterWrite, the
+// buffer is zeroed after each write, so only the first write has its contents.
 NTSTATUS WriteRepeated(HANDLE volume, uint8_t *buffer, uint32_t bufferBytes, uint32_t totalBytes, LARGE_INTEGER &offset, bool clearAfterWrite)
 {
     IO_STATUS_BLOCK ioStatus;
-    for (uint32_t remaining = totalBytes; remaining > 0; remaining -= bufferBytes) {
-        NTSTATUS status = NtWriteFile(volume, nullptr, nullptr, nullptr, &ioStatus, buffer, bufferBytes, &offset);
+    while (totalBytes > 0) {
+        uint32_t writeBytes = bufferBytes - static_cast<uint32_t>(offset.QuadPart % bufferBytes);
+        if (writeBytes > totalBytes)
+            writeBytes = totalBytes;
+        NTSTATUS status = NtWriteFile(volume, nullptr, nullptr, nullptr, &ioStatus, buffer, writeBytes, &offset);
         if (!NT_SUCCESS(status))
             return status;
-        offset.QuadPart += bufferBytes;
+        offset.QuadPart += writeBytes;
+        totalBytes -= writeBytes;
         if (clearAfterWrite)
             memset(buffer, 0, bufferBytes);
     }
@@ -120,12 +125,15 @@ bool FormatFATXVolume(const char *volumePath, uint32_t bytesPerCluster)
         return false;
     }
 
-    uint8_t *buffer = static_cast<uint8_t *>(malloc(alignment));
+    constexpr uint32_t WRITE_BYTES = 64 * 1024;
+    uint32_t bufferBytes = alignment > WRITE_BYTES ? alignment : WRITE_BYTES / alignment * alignment;
+    uint8_t *buffer = static_cast<uint8_t *>(malloc(bufferBytes));
     if (buffer == nullptr)
         return Fail(STATUS_INSUFFICIENT_RESOURCES);
     volume.written = true;
 
     // The superblock, padded with 0xFF in its first page and zeros after it.
+    memset(buffer, 0, bufferBytes);
     memset(buffer, 0xFF, alignment);
     auto *superblock = reinterpret_cast<FatxSuperblock *>(buffer);
     superblock->signature = FATX_SIGNATURE;
@@ -138,7 +146,7 @@ bool FormatFATXVolume(const char *volumePath, uint32_t bytesPerCluster)
     superblock->volumeId = now.LowPart;
     LARGE_INTEGER offset;
     offset.QuadPart = 0;
-    status = WriteRepeated(volume.handle, buffer, alignment, superblockBytes, offset, true);
+    status = WriteRepeated(volume.handle, buffer, bufferBytes, superblockBytes, offset, true);
 
     // The cluster table (the buffer is all zeros now): the media entry and the root directory's one-cluster chain, then
     // free clusters.
@@ -151,13 +159,13 @@ bool FormatFATXVolume(const char *volumePath, uint32_t bytesPerCluster)
             memcpy(buffer, entries, sizeof(entries));
         }
         offset.QuadPart = superblockBytes;
-        status = WriteRepeated(volume.handle, buffer, alignment, clusterTableBytes, offset, true);
+        status = WriteRepeated(volume.handle, buffer, bufferBytes, clusterTableBytes, offset, true);
     }
 
     // The root directory, empty.
     if (NT_SUCCESS(status)) {
-        memset(buffer, EMPTY_DIRECTORY_BYTE, alignment);
-        status = WriteRepeated(volume.handle, buffer, alignment, bytesPerCluster, offset, false);
+        memset(buffer, EMPTY_DIRECTORY_BYTE, bufferBytes);
+        status = WriteRepeated(volume.handle, buffer, bufferBytes, bytesPerCluster, offset, false);
     }
 
     free(buffer);

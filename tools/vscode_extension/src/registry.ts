@@ -20,7 +20,7 @@ interface Heard<T> {
 }
 
 // XODK Dash's title folders as `xodk console info` lists them (SITE TITLES): each with its titles, each title a folder
-// with its XBEs.
+// with its XBEs, and the XBEs directly in the title folder, which are titles without a folder of their own.
 export interface TitleXbe {
     path: string;
     name: string;
@@ -35,6 +35,10 @@ export interface TitleFolder {
     folder: string;
     deploy: boolean;
     titles: Title[];
+    // The XBEs directly in the folder; absent from a dash that lists none.
+    xbes?: TitleXbe[];
+    // False when the dash cannot list the folder (no such drive or folder); absent from a dash that does not say.
+    available?: boolean;
 }
 
 interface Entry {
@@ -46,7 +50,8 @@ interface Entry {
     // The times of the last two scans that reached it (older first), and of the latest one it answered.
     asked: [number, number];
     lastSeen?: number;
-    builds?: { names: string[]; deployFolder: string; titleFolders: TitleFolder[]; at: number };
+    // complete is false while the dash still reads its title folders: titleFolders is then what it has read so far.
+    builds?: { names: string[]; deployFolder: string; titleFolders: TitleFolder[]; at: number; complete: boolean };
     // When the dash began answering this time (after a silence or a restart of a new build): titles listed before it
     // are someone else's.
     dashSince?: number;
@@ -69,6 +74,9 @@ export interface ConsoleState extends Console {
     titleFolders: TitleFolder[];
     // The titles were listed since the dash began answering this time: they are kept, not listed again every scan.
     titlesListed: boolean;
+    // The dash still reads its title folders: the list holds what it has read so far, and is listed again at every
+    // scan until it is complete.
+    titlesLoading: boolean;
 }
 
 // The title folders of an older dash, which answers no SITE TITLES: its deploy folder with its builds' default.xbe.
@@ -186,11 +194,13 @@ export class ConsoleRegistry {
         }
     }
 
-    // The dash's dev builds and title folders as `xodk console info` listed them at time now (an older tool: its builds only).
-    setBuilds(id: string, names: string[], deployFolder: string, now: number, titleFolders?: TitleFolder[]): void {
+    // The dash's dev builds and title folders as `xodk console info` listed them at time now (an older tool: its builds
+    // only). complete is the tool's titlesComplete: false while the dash still reads its title folders (a tool or a dash
+    // from before does not say, and its list is all there is).
+    setBuilds(id: string, names: string[], deployFolder: string, now: number, titleFolders?: TitleFolder[], complete = true): void {
         const entry = this.entries.get(id);
         if (entry) {
-            entry.builds = { names, deployFolder, titleFolders: titleFolders ?? titleFoldersOf(names, deployFolder), at: now };
+            entry.builds = { names, deployFolder, titleFolders: titleFolders ?? titleFoldersOf(names, deployFolder), at: now, complete };
         }
     }
 
@@ -281,6 +291,7 @@ export class ConsoleRegistry {
             deployFolderShown: dashAnswering ? entry.builds?.deployFolder ?? console.deployFolder : undefined,
             titleFolders: listed ? listed.titleFolders : [],
             titlesListed: listed !== undefined,
+            titlesLoading: listed !== undefined && !listed.complete,
         };
     }
 }

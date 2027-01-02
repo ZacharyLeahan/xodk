@@ -1337,6 +1337,37 @@ check(xemu_report["verdict"]["status"] == "counts_only"
       and xemu_report["findings"][0]["id"] == "timings_from_xemu"
       and not any(f["id"] in ("over_budget", "hitches", "cpu_bound", "gpu_bound") for f in xemu_report["findings"]),
       f"profile findings: xemu reports counts and trust only ({[f['id'] for f in xemu_report['findings']]})")
+# The GPU's time fills the frame in both: the CPU that waits for it in the swap is held up by the GPU, and the one that
+# hardly waits is the limit itself.
+def bound_capture(swap_milliseconds):
+    events = []
+    for frame in range(8):
+        start = frame * 20
+        events += [[1, start * million, 7, 7, 3, 0, 0], [2, (start + swap_milliseconds) * million, 7, 8, 3, 0, 0],
+                   [3, (start + 20) * million, 7, 6, 0, frame + 1, 0], [4, (start + 20) * million, 7, 9, 0, 19.9 * million, frame + 1]]
+    return {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "outer", "inner", "swap"],
+            "events": [[number] + event[1:] for number, event in enumerate(events, 1)]}
+for waited, expected in ((5, "gpu"), (0.1, "cpu")):
+    bound_report = xodk.profile_report_data(bound_capture(waited), budget_ms=16.7)
+    check(bound_report["verdict"]["bottleneck"] == expected,
+          f"profile verdict: {waited} ms of swap wait in a 20 ms frame is {expected}-bound ({bound_report['verdict']['bottleneck']}, {bound_report['gpu']})")
+# A title that finishes the GPU each frame and records no GPU times: the wait alone decides, also inside a span that holds
+# the whole frame, and a short one leaves the CPU as the limit.
+def finish_capture(finish_milliseconds, wait_name):
+    events = []
+    for frame in range(8):
+        start = frame * 20
+        events += [[1, start * million, 7, 1, 1, 0, 0], [2, (start + 1) * million, 7, 7, 2, 0, 0],
+                   [3, (start + 1 + finish_milliseconds) * million, 7, 8, 2, 0, 0], [4, (start + 20) * million, 7, 2, 1, 0, 0],
+                   [5, (start + 20) * million, 7, 6, 0, frame + 1, 0]]
+    return {"format": "xodk-profile", "version": 1, "cyclesPerSecond": 1000 * million, "names": ["", "render", wait_name],
+            "events": [[number] + event[1:] for number, event in enumerate(events, 1)]}
+for waited, wait_name, expected in ((18, "glFinish", "gpu"), (18, "glFinishFenceNV", "gpu"), (2, "glFinish", "cpu")):
+    finish_report = xodk.profile_report_data(finish_capture(waited, wait_name), budget_ms=16.7)
+    finish_waits = finish_report["waits"].get(wait_name, {})
+    check(finish_report["verdict"]["bottleneck"] == expected and finish_waits.get("calls") == 8,
+          f"profile verdict: {waited} ms in {wait_name} of a 20 ms frame without GPU times is {expected}-bound "
+          f"({finish_report['verdict']['bottleneck']}, {finish_waits}, {[f['summary'] for f in finish_report['findings'][:1]]})")
 summary_report = xodk.profile_report_summary(budget_report)
 check(summary_report["reportVersion"] == 1 and summary_report["verdict"]["status"] == "over_budget"
       and "findings" in summary_report and len(summary_report["topSpans"]) <= 5 and len(summary_report["topFunctions"]) <= 5,
@@ -1831,7 +1862,8 @@ with tempfile.TemporaryDirectory() as eeprom_folder:
 
 # A new EEPROM comes from an xemu started for it (a script stands in for xemu: it notes its PID and SDL's video driver,
 # writes the 256 bytes and waits to be stopped). Started with -qmp, as `xemu start` does, it serves QMP there instead:
-# its greeting, an empty answer to each command, and its exit at quit.
+# its greeting, an empty answer to each command, and its exit at quit. With a file no_network in its folder it refuses
+# every forward, as an xemu does that found a port of its settings file taken and runs without a network, and then exits.
 STAND_IN_XEMU = """import json, os, pathlib, re, socket, sys, time
 config = pathlib.Path(sys.argv[sys.argv.index("-config_path") + 1]).read_text(encoding="utf-8")
 eeprom = pathlib.Path(re.search(r"eeprom_path = '(.*)'", config).group(1))
@@ -1851,6 +1883,8 @@ else:
     server.bind((address.rpartition(":")[0], int(address.rpartition(":")[2])))
 server.listen(4)
 asked = eeprom.with_name("asked")
+no_network = eeprom.with_name("no_network").exists()
+refused = False
 while True:
     connection, _ = server.accept()
     stream = connection.makefile("rw")
@@ -1862,11 +1896,15 @@ while True:
             record.write(json.dumps(request) + "\\n")
         if request["execute"] == "human-monitor-command":
             stream.write(json.dumps({"event": "STAND_IN", "data": {}}) + "\\n")
-        stream.write(json.dumps({"return": "" if request["execute"] == "human-monitor-command" else {}}) + "\\n")
+            refused = no_network
+        answer = "unrecognized netdev id 'xemu-netdev'" if refused else ""
+        stream.write(json.dumps({"return": answer if request["execute"] == "human-monitor-command" else {}}) + "\\n")
         stream.flush()
         if request["execute"] == "quit":
             sys.exit(0)
     connection.close()
+    if refused:
+        sys.exit(0)
 """
 if True:
     with tempfile.TemporaryDirectory() as eeprom_folder:
@@ -1992,17 +2030,21 @@ if True:
             except RuntimeError as error:
                 held = str(error)
             check("stayed taken" in held, f"xemu start: --lock's file is taken while the xemu runs ({held})")
-            stand_in_pid = int((started_folder / "started").read_text().split()[0])
+
+            def stand_in_ends():
+                """Waits up to 10 s for the stand-in started last to end; False when it still runs."""
+                stand_in_pid = int((started_folder / "started").read_text().split()[0])
+                deadline = time.monotonic() + 10
+                while xodk.process_runs(stand_in_pid) and time.monotonic() < deadline:
+                    if hasattr(os, "waitpid") and sys.platform != "win32":
+                        try:
+                            os.waitpid(stand_in_pid, os.WNOHANG)  # started from this process here, so it is this one's to reap
+                        except ChildProcessError:
+                            pass
+                    time.sleep(0.1)
+                return not xodk.process_runs(stand_in_pid)
             xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
-            deadline = time.monotonic() + 10
-            while xodk.process_runs(stand_in_pid) and time.monotonic() < deadline:
-                if hasattr(os, "waitpid") and sys.platform != "win32":
-                    try:
-                        os.waitpid(stand_in_pid, os.WNOHANG)  # started from this process here, so it is this one's to reap
-                    except ChildProcessError:
-                        pass
-                time.sleep(0.1)
-            check(not xodk.process_runs(stand_in_pid) and xodk.running_pid(run / "xemu.pid") is None
+            check(stand_in_ends() and xodk.running_pid(run / "xemu.pid") is None
                   and not (run / "status.json").exists() and not (run / "xemu.pid").exists() and not (run / "qmp.port").exists(),
                   f"xemu stop: the stand-in is gone, with the folder's PID, status and QMP port files ({said[-1:]})")
             if sys.platform == "win32":
@@ -2014,6 +2056,29 @@ if True:
             except RuntimeError as error:
                 held = str(error)
             check(held == "free", f"xemu stop: --lock's file is free again ({held})")
+
+            # An xemu that runs without a network, as it does when a port of its settings file is taken: the start fails
+            # with that reason and the ports, and leaves nothing behind.
+            (started_folder / "no_network").write_text("")
+            start.lock = None
+            start.ftp_port = start.gdb_port = start.http_port = start.launcher_discovery_port = start.debugger_discovery_port = 0
+            try:
+                xodk.xemu_start(start)
+                outcome = "no error"
+            except Exception as error:
+                outcome = f"{type(error).__name__}: {error}"
+            # Windows deletes the log, and so this test's folder, only once the stand-in and its launcher have ended.
+            ended = stand_in_ends()
+            deadline = time.monotonic() + 10
+            while (run / "xemu.log").exists() and time.monotonic() < deadline:
+                try:
+                    (run / "xemu.log").unlink()
+                except PermissionError:
+                    time.sleep(0.1)
+            check(ended and outcome.startswith("RuntimeError: xemu has no network: another program holds a port")
+                  and f"FTP {start.ftp_port}," in outcome and f"HTTP {start.http_port}," in outcome
+                  and not (run / "xemu.pid").exists() and not (run / "status.json").exists(),
+                  f"xemu start: an xemu without a network is reported with the ports it forwards, and no instance is left ({outcome})")
             xodk.xemu_stop(argparse.Namespace(folder=str(started_folder)))
             check(said[-1] == "no xemu of this folder runs", f"xemu stop: a folder whose xemu does not run says so ({said[-1]!r})")
             xodk.process_command, xodk.say = saved_command, saved_say
@@ -2381,6 +2446,76 @@ with tempfile.TemporaryDirectory() as instances:
         check(said[-1].startswith("no xemu instance"), f"xemu delete: a folder without an instance is left as it is ({said[-1]!r})")
     finally:
         xodk.say, xodk.fail, xodk.running_pid = saved_say, saved_fail, saved_running
+
+# XODK Dash's SITE TITLES as `console info` gives it: a title folder's titles by their own folders, the XBEs directly
+# in it (a drive's top folder too) apart, and a title folder the dash cannot list marked.
+class TitlesAnswer:
+    def __init__(self, lines):
+        self.lines = lines
+
+    def sendcmd(self, command):
+        return "\r\n".join(["200-Titles"] + [" " + "\t".join(line) for line in self.lines] + ["200 End"])
+
+
+listed = xodk.console_titles(TitlesAnswer([
+    ("folder", "E:\\XODK-DEV", "deploy", "available"), ("folder", "C:", "other", "available"), ("folder", "K:", "other", "unavailable"),
+    ("folder", "F:\\Old", "other"),
+    ("title", "E:\\XODK-DEV", "E:\\XODK-DEV\\demo\\default.xbe", "Demo"), ("title", "E:\\XODK-DEV", "E:\\XODK-DEV\\demo\\other.xbe", "Demo"),
+    ("title", "E:\\XODK-DEV", "E:\\xodk-dev\\tool.xbe", "Tool"), ("title", "C:", "C:\\xboxdash.xbe", "Dashboard")]))
+check(listed[0] == {"folder": "E:\\XODK-DEV", "deploy": True, "available": True,
+                    "titles": [{"folder": "E:\\XODK-DEV\\demo", "xbes": [{"path": "E:\\XODK-DEV\\demo\\default.xbe", "name": "Demo"},
+                                                                       {"path": "E:\\XODK-DEV\\demo\\other.xbe", "name": "Demo"}]}],
+                    "xbes": [{"path": "E:\\xodk-dev\\tool.xbe", "name": "Tool"}]},
+      f"console titles: a title's folder holds its XBEs, an XBE directly in the title folder is the folder's own ({listed[0]})")
+check(listed[1] == {"folder": "C:", "deploy": False, "available": True, "titles": [], "xbes": [{"path": "C:\\xboxdash.xbe", "name": "Dashboard"}]},
+      f"console titles: an XBE in a drive's top folder is the drive's own, never a title whose folder is the drive ({listed[1]})")
+check(listed[2]["available"] is False and listed[3]["available"] is True,
+      f"console titles: a title folder the dash cannot list is unavailable; a dash that does not say lists it ({listed[2:]})")
+
+# The dash reads its title folders a piece at a time: its "scan" line says whether the list is complete, a dash from
+# before sends none and is complete, and a tool from before skips the line as it skips any it does not know.
+folders, scan = xodk.read_console_titles(TitlesAnswer([
+    ("scan", "loading", "120", "850"), ("folder", "E:\\XODK-DEV", "deploy", "available"),
+    ("title", "E:\\XODK-DEV", "E:\\XODK-DEV\\demo\\default.xbe", "Demo")]))
+check(scan == {"complete": False, "read": 120, "entries": 850} and len(folders) == 1 and len(folders[0]["titles"]) == 1,
+      f"console titles: a list the dash still reads is incomplete, with what was read so far ({scan}, {folders})")
+folders, scan = xodk.read_console_titles(TitlesAnswer([("scan", "complete", "850", "850"), ("folder", "E:\\XODK-DEV", "deploy", "available")]))
+check(scan == {"complete": True, "read": 850, "entries": 850}, f"console titles: a list the dash has read whole is complete ({scan})")
+folders, scan = xodk.read_console_titles(TitlesAnswer([("folder", "E:\\XODK-DEV", "deploy", "available")]))
+check(scan["complete"] is True and len(folders) == 1, f"console titles: a dash from before says nothing of it and is complete ({scan})")
+folders, scan = xodk.read_console_titles(TitlesAnswer([("scan", "loading"), ("later", "a", "line", "of", "a", "newer", "dash")]))
+check(scan["complete"] is False and scan["entries"] == 0 and folders == [], f"console titles: a line the tool does not know is skipped ({scan})")
+
+
+# Waiting for the whole list: asked again until it is complete, and no longer than the time given.
+class FillingAnswer:
+    """A dash whose list is complete at the third answer."""
+
+    def __init__(self):
+        self.asked = 0
+
+    def sendcmd(self, command):
+        self.asked += 1
+        state = "complete" if self.asked >= 3 else "loading"
+        return "\r\n".join(["200-Titles", f" scan\t{state}\t{self.asked}\t3", " folder\tE:\\XODK-DEV\tdeploy\tavailable", "200 End"])
+
+
+filling = FillingAnswer()
+folders, scan = xodk.wait_for_console_titles(filling, 5, pause=0.01)
+check(scan["complete"] and filling.asked == 3, f"console titles: waiting asks again until the list is complete ({filling.asked} answers)")
+filling = FillingAnswer()
+folders, scan = xodk.wait_for_console_titles(filling, 0)
+check(not scan["complete"] and filling.asked == 1, f"console titles: without a wait the dash is asked once ({filling.asked} answers)")
+
+
+class NeverComplete:
+    def sendcmd(self, command):
+        return "\r\n".join(["200-Titles", " scan\tloading\t1\t850", "200 End"])
+
+
+started = time.monotonic()
+folders, scan = xodk.wait_for_console_titles(NeverComplete(), 0.2, pause=0.05)
+check(not scan["complete"] and time.monotonic() - started < 2, "console titles: a wait ends at its limit with the list as it is")
 
 print(f"xodk_tool_host: done, {failures} failed", flush=True)
 sys.exit(1 if failures else 0)

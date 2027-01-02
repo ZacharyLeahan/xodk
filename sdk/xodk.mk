@@ -15,11 +15,28 @@
 # build/. The SDK is used as it ships: its libraries are prebuilt
 # (lib/), its headers complete (include/), and nothing of it is built here. Optional settings, before the include:
 #
-#     XODK_TITLE_ID := XO-001                 the title ID (two letters and a number, or eight hex digits), which names the
-#                                             title's saves folder E:\UDATA\<ID> (<xodk/console/saves.hpp>); FFFF0002 if unset
+#     XODK_TITLE_ID := AB-001                 the title ID: two letters and a number of the title's own (or eight hex
+#                                             digits), which names its saves folder E:\UDATA\<ID>. Take no prefix listed at
+#                                             https://xboxdevwiki.net/Xbe#Title_ID, nor XK or XO
+#                                             (<xodk/console/saves.hpp>); XO-000, shared by every such title, if unset
 #     XODK_TITLE_VERSION := 3                 the title's version in its certificate, a 32-bit number (decimal, or
 #                                             hexadecimal as 0x00010002), which an online service is told with the title
 #                                             ID when the title signs in (<xodk/live/live.hpp>); 0 if unset
+#     XODK_TITLE_IMAGE := assets/icon.png     the title's icon, which dashboards show beside its name: a picture (PNG, JPEG,
+#                                             BMP or TGA, any size, relative to the Makefile) scaled to 128 x 128 and
+#                                             compressed (DXT1; transparent parts become black) into the XBE's section
+#                                             $$XTIMAGE (bin/title_image). Unset: XODK's own mark
+#                                             (share/images/default_title_image.png); none: the XBE carries no picture
+#     XODK_SAVE_IMAGE := assets/save.png      the picture dashboards show beside the title's saved data, 64 x 64, in the
+#                                             section $$XSIMAGE. Unset: the title image scaled down; none: no picture.
+#                                             <xodk/console/saves.hpp> puts both beside the title's saves. What a
+#                                             picture should be: docs/system.md, "Title images"
+#     XODK_XBE_FILES := ca_bundle=assets/roots.pem   files carried inside the XBE, each as NAME=file (the file relative to
+#                                             the Makefile; NAME is its section's name, 1 to 15 characters, none used
+#                                             twice). The kernel never loads such a section, so the file costs the running
+#                                             title no memory: title::ReadOwnSection("ca_bundle", ...) reads it from the
+#                                             XBE on disk when it is needed (<xodk/title/title.hpp>). For a title that
+#                                             must be one file
 #     XODK_DISC_FILES := assets music.ogg       files and folders (relative to the Makefile) copied into build/xbox/; files
 #                                             inside the folders may have spaces in their names, the names listed here not
 #     XODK_TEXTURES := art/wall.png art/sky.jpg  pictures (PNG, JPEG, BMP, TGA, relative to the Makefile, sides powers of two)
@@ -128,6 +145,7 @@ $(filter $(XODK)/lib/%,$(XODK_LINKED)):
 	@test -s $@ || { echo "XODK: $@ is missing or empty: reinstall the SDK" >&2; exit 1; }
 endif
 CXBE := $(XODK_HOST_TOOLS)/cxbe$(XODK_EXE)
+TITLE_IMAGE_TOOL := $(XODK_HOST_TOOLS)/title_image$(XODK_EXE)
 EXTRACT_XISO := $(XODK_HOST_TOOLS)/extract-xiso$(XODK_EXE)
 TEXTURE_COMPRESSOR := $(XODK_HOST_TOOLS)/texture_compressor$(XODK_EXE)
 
@@ -218,23 +236,74 @@ $(BUILD)/main.exe: $(TITLE_OBJECTS) $(XODK_LINKED) $(XODK_LIBRARIES_EXTRA) $(XOD
 	    || { rm -f $@; exit 1; }
 	$(QUIET)$(XODK_PYTHON) -I $(XODK_HOST_TOOLS)/compact_unwind_tables.py $@ || { rm -f $@; exit 1; }
 
-# What cxbe writes into the XBE besides the image (the title, its ID, its version, the memory limit), kept in a file
-# rewritten only when one of them changes, so that changing XODK_TITLE_ID alone builds the XBE again.
+# The title image and the save image: the picture each setting names (relative to the Makefile, or a full path), the
+# SDK's own when the title names none, the title's for its save image; nothing for none.
+XODK_TITLE_IMAGE := $(strip $(XODK_TITLE_IMAGE))
+XODK_SAVE_IMAGE := $(strip $(XODK_SAVE_IMAGE))
+XODK_DEFAULT_TITLE_IMAGE := $(XODK)/share/images/default_title_image.png
+TITLE_IMAGE_PICTURE := $(if $(XODK_TITLE_IMAGE),$(if $(filter none,$(XODK_TITLE_IMAGE)),,$(abspath $(XODK_TITLE_IMAGE))),$(XODK_DEFAULT_TITLE_IMAGE))
+SAVE_IMAGE_PICTURE := $(if $(XODK_SAVE_IMAGE),$(if $(filter none,$(XODK_SAVE_IMAGE)),,$(abspath $(XODK_SAVE_IMAGE))),$(TITLE_IMAGE_PICTURE))
+TITLE_IMAGE := $(if $(TITLE_IMAGE_PICTURE),$(BUILD)/title_image.xbx)
+SAVE_IMAGE := $(if $(SAVE_IMAGE_PICTURE),$(BUILD)/save_image.xbx)
+
+# The files carried inside the XBE (XODK_XBE_FILES): each NAME=file with the file's full path, as cxbe takes it, and
+# the files themselves, which the XBE is built again after. One that is not there fails the build with the setting's
+# name (and is looked for again at every build).
+ifneq ($(filter-out $(foreach pair,$(XODK_XBE_FILES),$(if $(findstring =,$(pair)),$(pair))),$(XODK_XBE_FILES)),)
+$(error XODK_XBE_FILES takes NAME=file pairs (ca_bundle=assets/roots.pem), not $(XODK_XBE_FILES))
+endif
+xodk_xbe_file_name = $(firstword $(subst =, ,$(1)))
+xodk_xbe_file_path = $(abspath $(patsubst $(call xodk_xbe_file_name,$(1))=%,%,$(1)))
+XBE_FILE_PAIRS := $(foreach pair,$(XODK_XBE_FILES),$(call xodk_xbe_file_name,$(pair))=$(call xodk_xbe_file_path,$(pair)))
+XBE_FILES := $(foreach pair,$(XODK_XBE_FILES),$(call xodk_xbe_file_path,$(pair)))
+XBE_FILES_MISSING := $(filter-out $(wildcard $(XBE_FILES)),$(XBE_FILES))
+.PHONY: xodk_missing_file
+xodk_missing_file:
+	@echo "XODK_XBE_FILES: there is no file at $(firstword $(XBE_FILES_MISSING))" >&2; exit 1
+
+# What cxbe writes into the XBE besides the image (the title, its ID, its version, the memory limit, its pictures, the
+# files it carries), kept in a file rewritten only when one of them changes, so that changing XODK_TITLE_ID alone builds
+# the XBE again.
 XBE_SETTINGS := $(BUILD)/xbe_settings
-$(shell mkdir -p '$(BUILD)' && printf '%s\n' $(XODK_TITLE_WORD) '$(XODK_TITLE_ID)' '$(XODK_MEMORY_128MB)' '$(XODK_TITLE_VERSION)' > '$(XBE_SETTINGS).new' \
+TITLE_ID := $(or $(strip $(XODK_TITLE_ID)),XO-000)
+$(shell mkdir -p '$(BUILD)' && printf '%s\n' $(XODK_TITLE_WORD) '$(TITLE_ID)' '$(XODK_MEMORY_128MB)' '$(TITLE_IMAGE_PICTURE)' \
+    '$(SAVE_IMAGE_PICTURE)' '$(XBE_FILE_PAIRS)' '$(XODK_TITLE_VERSION)' > '$(XBE_SETTINGS).new' \
     && { cmp -s '$(XBE_SETTINGS).new' '$(XBE_SETTINGS)' && rm -f '$(XBE_SETTINGS).new' || mv -f '$(XBE_SETTINGS).new' '$(XBE_SETTINGS)'; })
 
+# A picture as the XBE carries it: one square DXT1 texture in an XPR0 file, made again when the picture, the setting or
+# the tool changes. A picture that is not there fails the build with its setting's name (and is looked for again at
+# every build, since make cannot depend on a file without a rule).
+.PHONY: xodk_missing_picture
+define XODK_IMAGE_RULE
+$(1): $$(if $$(wildcard $(2)),$(2),xodk_missing_picture) $(TITLE_IMAGE_TOOL) $(XBE_SETTINGS)
+	@mkdir -p $$(@D)
+	@echo "[ XPR  ] $$(@F)"
+	$(QUIET)test -f '$(2)' || { rm -f '$$@'; \
+	    echo "$(4): there is no picture at $(2) (name a PNG, JPEG, BMP or TGA file, or set $(4) := none)" >&2; exit 1; }
+	$(QUIET)'$(TITLE_IMAGE_TOOL)' --size $(3) --setting $(4) '$(2)' '$$@' >/dev/null || { rm -f '$$@'; exit 1; }
+endef
+ifneq ($(TITLE_IMAGE),)
+$(eval $(call XODK_IMAGE_RULE,$(TITLE_IMAGE),$(TITLE_IMAGE_PICTURE),128,XODK_TITLE_IMAGE))
+endif
+ifneq ($(SAVE_IMAGE),)
+$(eval $(call XODK_IMAGE_RULE,$(SAVE_IMAGE),$(SAVE_IMAGE_PICTURE),64,$(if $(XODK_SAVE_IMAGE),XODK_SAVE_IMAGE,XODK_TITLE_IMAGE)))
+endif
+
 # The XBE carries no debug information: it is built from a copy of the image without it. A title without its own ID
-# shares the saves folder of every other such title (E:\UDATA\FFFF0002), so the build warns.
-$(XBOX_DIR)/default.xbe: $(BUILD)/main.exe $(CXBE) $(XBE_SETTINGS) $(XODK_SDK_IDENTITY)
+# shares the saves folder of every other such title (XO-000, E:\UDATA\584F0000), so the build warns. The pictures go in as
+# sections of their own that the kernel never loads: they cost a running title no memory.
+$(XBOX_DIR)/default.xbe: $(BUILD)/main.exe $(CXBE) $(XBE_SETTINGS) $(XODK_SDK_IDENTITY) $(TITLE_IMAGE) $(SAVE_IMAGE) \
+    $(if $(XBE_FILES_MISSING),xodk_missing_file,$(XBE_FILES))
 	@mkdir -p $(@D)
 	@echo "[ XBE  ] default.xbe"
-	$(if $(XODK_TITLE_ID),,@echo "warning: XODK_TITLE_ID is not set, so" $(XODK_TITLE_WORD) "shares the saves folder FFFF0002 with every title without one;" \
-	    "set XODK_TITLE_ID := XX-NNN (two letters and a number) or eight hex digits before including xodk.mk" >&2)
+	$(if $(XODK_TITLE_ID),,@echo "warning: XODK_TITLE_ID is not set, so" $(XODK_TITLE_WORD) "has the ID XO-000 and shares its saves with every title without one;" \
+	    "set XODK_TITLE_ID to a prefix and number of its own (docs/system.md, Saves) before including xodk.mk" >&2)
 	$(QUIET)$(OBJCOPY) --strip-debug $< $(BUILD)/main_stripped.exe
-	$(QUIET)$(CXBE) -OUT:$@ -TITLE:$(XODK_TITLE_WORD) $(if $(XODK_TITLE_ID),-TITLEID:'$(XODK_TITLE_ID)') \
+	$(QUIET)$(CXBE) -OUT:$@ -TITLE:$(XODK_TITLE_WORD) -TITLEID:'$(TITLE_ID)' \
 	    $(if $(XODK_TITLE_VERSION),-TITLEVERSION:'$(XODK_TITLE_VERSION)') \
-	    $(if $(filter yes,$(XODK_MEMORY_128MB)),-LIMIT64MB:no) $(BUILD)/main_stripped.exe >/dev/null
+	    $(if $(filter yes,$(XODK_MEMORY_128MB)),-LIMIT64MB:no) $(if $(TITLE_IMAGE),-TITLEIMAGE:'$(TITLE_IMAGE)') \
+	    $(if $(SAVE_IMAGE),-SAVEIMAGE:'$(SAVE_IMAGE)') $(foreach pair,$(XBE_FILE_PAIRS),-INSERTFILE:'$(pair)') \
+	    $(BUILD)/main_stripped.exe >/dev/null
 
 # Mozilla's certificate authorities, a data file of their own licence (MPL-2.0) beside the title's code.
 $(XBOX_DIR)/ca_bundle.pem: $(XODK)/share/certificates/mozilla_ca_bundle.pem

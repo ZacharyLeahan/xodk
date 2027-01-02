@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // Threads: loading on a worker thread while the main thread keeps drawing, the pattern the neon_alley tech demo
-// uses. The worker (std::thread, below the main thread's priority: xodk::runtime::threads) makes sixteen images, slow work standing in for decoding a title's
-// files; the main thread draws a spinner that never stops, a progress bar, and each image as it arrives.
+// uses. The worker (std::thread, below the main thread's priority: xodk::runtime::threads) makes sixteen images, slow
+// work standing in for decoding a title's files; the main thread draws a spinner that never stops, a progress bar, and each image as it arrives.
 //   - std::atomic: the worker counts the images it finished, and the main thread asks it to stop, without a lock;
 //   - std::mutex: the finished images are handed over in a queue under a lock;
 //   - only the main thread touches the renderer: it turns the handed-over pixels into textures between its frames

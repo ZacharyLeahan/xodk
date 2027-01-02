@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The ciphers of <xodk/crypto/cipher.hpp>: DES and triple DES on Mbed TLS's (third_party/mbedtls/library/des.c), and
-// RC4 as its public description gives it (the key schedule, then one swap and one output byte a step).
+// RC4 as its public description gives it (the key schedule, then one swap and one output byte a step). AES-256-GCM is
+// in aes_gcm.cpp.
 
 #include <xodk/crypto/cipher.hpp>
 

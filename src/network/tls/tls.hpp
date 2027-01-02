@@ -94,7 +94,8 @@ private:
 // the readable ones and succeeds; count (or null) gets how many were added.
 [[nodiscard]] Result LoadCertificateAuthorities(CertificateAuthorities &authorities, const char *path, size_t *count = nullptr);
 
-// Adds the certificates of PEM text or one DER certificate in memory.
+// Adds the certificates of PEM text (a bundle, with or without comments before its first certificate, with or without
+// a closing zero) or one DER certificate in memory. The text is not kept: the caller may free it when the call returns.
 [[nodiscard]] Result AddCertificateAuthorities(CertificateAuthorities &authorities, std::span<const std::byte> data, size_t *count = nullptr);
 
 // --- Settings

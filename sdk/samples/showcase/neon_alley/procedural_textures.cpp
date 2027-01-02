@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
 // The alley's textures (procedural_textures.hpp), made from tileable value noise, cellular noise and SDL_ttf's glyphs.
-// Height fields become normal maps through a Sobel filter; every 2D texture but the neon signs repeats, and the GL
-// generates their mipmaps.
+// Height fields become normal maps through a Sobel filter; the surfaces' textures repeat, and the GL generates
+// their mipmaps.
 
 #include "procedural_textures.hpp"
 

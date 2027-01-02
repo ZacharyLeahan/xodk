@@ -107,11 +107,22 @@ bool SameRuns(const std::vector<TextRun> &first, const std::vector<TextRun> &sec
     return true;
 }
 
+// The box's width in area, and the width its text has in it.
+float GetBoxWidth(const Rect &area)
+{
+    return std::min(area.w - 40, DIALOG_WIDTH);
+}
+
+float GetInnerWidth(const Rect &area)
+{
+    return GetBoxWidth(area) - 2 * DIALOG_MARGIN;
+}
+
 DialogLayout LayOut(const Rect &area, const Dialog &dialog)
 {
     DialogLayout layout{};
-    layout.width = std::min(area.w - 40, DIALOG_WIDTH);
-    float inner = layout.width - 2 * DIALOG_MARGIN;
+    layout.width = GetBoxWidth(area);
+    float inner = GetInnerWidth(area);
     float signRoom = dialog.kind == DialogKind::WARNING ? SIGN_WIDTH + 10 : 0;
     // Large, smaller when a long title needs it, down to scale 1; past that over several lines, never cut (FitText).
     constexpr int NEVER_CUT = 1000;
@@ -301,6 +312,11 @@ DialogAnswer RunDialog(Dialog dialog, const DrawBehind &behind, std::optional<Re
 }
 
 }  // namespace
+
+float GetDialogTextWidth(const Rect &area)
+{
+    return GetInnerWidth(area);
+}
 
 void DrawDialog(const Rect &area, const Dialog &dialog)
 {

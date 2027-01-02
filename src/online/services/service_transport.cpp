@@ -27,12 +27,16 @@ ServiceTransport::~ServiceTransport()
 }
 
 CallResult ServiceTransport::StartCall(Call *call, uint32_t serviceId, std::string_view path, std::span<const std::byte> body,
-                                       std::span<std::byte> replyBuffer, Milliseconds now)
+                                       std::span<std::byte> replyBuffer, Milliseconds now, Milliseconds timeout)
 {
     currentTime = now;
     logon::ServiceInfo service = logon->GetService(serviceId);
-    if (!logon->HasAssociation() || service.state != logon::ServiceState::GRANTED || !service.reachable)
+    logon::ServiceLink reached = logon->GetServiceLink(serviceId);
+    if (service.state != logon::ServiceState::GRANTED || reached == logon::ServiceLink::NONE)
         return CallResult::SERVICE_UNAVAILABLE;
+    // An association of the service's own that was lost is started again by this call's first segment.
+    if (reached == logon::ServiceLink::LOST)
+        logon->ConnectService(serviceId);
     auto slot = std::find(calls.begin(), calls.end(), call);
     if (slot == calls.end())
         slot = std::find(calls.begin(), calls.end(), nullptr);
@@ -42,6 +46,7 @@ CallResult ServiceTransport::StartCall(Call *call, uint32_t serviceId, std::stri
     // The next port that no call still uses; a segment of an earlier call's connection then never reaches this one.
     uint16_t portCount = static_cast<uint16_t>(LAST_LOCAL_PORT - FIRST_LOCAL_PORT + 1);
     CallSettings settings;
+    settings.timeout = timeout;
     for (uint16_t tried = 0; tried < portCount && settings.localPort == 0; tried++) {
         uint16_t candidate = nextLocalPort;
         nextLocalPort = nextLocalPort == LAST_LOCAL_PORT ? FIRST_LOCAL_PORT : static_cast<uint16_t>(nextLocalPort + 1);
@@ -61,7 +66,10 @@ CallResult ServiceTransport::StartCall(Call *call, uint32_t serviceId, std::stri
     target.serviceId = serviceId;
     target.port = service.port;
     target.path = path;
-    CallResult started = call->Start(this, target, settings, body, replyBuffer, currentTime);
+    ServiceRoute &route = routes[static_cast<size_t>(slot - calls.begin())];
+    route.logon = logon;
+    route.serviceId = serviceId;
+    CallResult started = call->Start(&route, target, settings, body, replyBuffer, currentTime);
     if (started == CallResult::RUNNING)
         *slot = call;
     return started;
@@ -110,6 +118,11 @@ void ServiceTransport::HandlePacket(const gateway::OpenedPacket &packet)
 gateway::Result ServiceTransport::SendPacket(const gateway::PacketContent &content)
 {
     return logon->SendPacket(content);
+}
+
+gateway::Result ServiceTransport::ServiceRoute::SendPacket(const gateway::PacketContent &content)
+{
+    return logon->SendServicePacket(serviceId, content);
 }
 
 }  // namespace xodk::online::services

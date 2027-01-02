@@ -54,7 +54,9 @@ const char *DescribeResult(Result result)
     case Result::NAME_LOOKUP_FAILED:
         return "a server's name has no address";
     case Result::MACHINE_REFUSED:
-        return "the service refuses this console";
+        return "the console has no credentials to ask for a machine account with";
+    case Result::MACHINE_UNKNOWN:
+        return "the service does not know this console or refused its keys";
     case Result::MACHINE_ACCOUNT_FAILED:
         return "the machine account request failed";
     case Result::MACHINE_ACCOUNT_TIMED_OUT:
@@ -89,6 +91,12 @@ const char *DescribeResult(Result result)
         return "the presence service is busy";
     case Result::PRESENCE_FAILED:
         return "the presence service did not take the users";
+    case Result::CLOCK_SKEW:
+        return "a server refuses the console's time";
+    case Result::MACHINE_ACCOUNT_UNUSABLE:
+        return "the service answers a user and not the console's machine account";
+    case Result::MACHINE_ACCOUNT_PROVEN:
+        return "the service took the console's machine account";
     }
     return "unknown";
 }
@@ -208,6 +216,25 @@ void Logon::Reset()
     kerberosDatagramCount = 0;
     gatewayDatagramCount = 0;
     droppedResponseCount = 0;
+    ignoredErrorCount = 0;
+    ignoredErrorCode = 0;
+    ignoredErrorTextBytes = 0;
+    unreadableErrorCount = 0;
+    clockSkewErrorCount = 0;
+    clockCorrectionCount = 0;
+    serverTimeRefused = false;
+    machineAccountRecoveryTried = false;
+    machineAccountRestored = false;
+    machineAccountCreated = false;
+    machineAccountOnly = false;
+    isMachineCopyOnTrial = false;
+    failedMachineAccounts = {};
+    failedMachineAccountCount = 0;
+    machineCopiesTried = 0;
+    storedMachineDomain = {};
+    unusableReplyCount = 0;
+    unusableReplyType = 0;
+    clockCorrectionSeconds = 0;
     hasMachineAccount = false;
     trustMachineAccount = true;
     users = {};
@@ -225,9 +252,15 @@ void Logon::Reset()
     hasCombinedFallback = false;
     hasServiceTicket = {};
     hasServiceFallback = false;
+    serviceFromCache = {};
+    keptServiceTicketIgnored = false;
+    keptCombinedTicketRefused = false;
+    ticketServerAnswered = false;
     bandwidthLimit = 0;
     gatewayFailures = 0;
     hasAssociation = false;
+    hasGatewayGroup = false;
+    links = {};
     association = gateway::Association{};
     privateValue.fill(std::byte{0});
     pulseRequested = false;
@@ -248,6 +281,11 @@ Result Logon::Start(const Request &request, Milliseconds now)
     }
     identity = interfaces.console->ReadIdentity();
     title = interfaces.console->ReadTitleIdentity();
+    if (request.title.has_value()) {
+        title.titleId = request.title->titleId;
+        title.titleVersion = request.title->titleVersion;
+        title.gameRegion = request.title->gameRegion;
+    }
     Result refusal = Result::INVALID_REQUEST;
     if (!PrepareUsers(request, &refusal) || !PrepareServices(request)) {
         Fail(refusal, 0);
@@ -263,6 +301,7 @@ Result Logon::Start(const Request &request, Milliseconds now)
             hosts[index].name = name;
         }
     }
+    machineAccountOnly = request.machineAccountOnly;
     useCombinedCache = request.useTicketCache;
     useServiceCache = request.useTicketCache;
     allowCachedFallback = request.useTicketCache;
@@ -322,20 +361,49 @@ void Logon::SignOut()
 {
     if (hasAssociation)
         DropAssociation(gateway::DELETE_REASON_CLOSED);
+    CloseServiceLinks();
     phase = Phase::IDLE;
     result = Result::SIGNED_OUT;
     serviceCode = 0;
     DropAwaitedWork();
 }
 
+// The service's own client library leaves its kept tickets as they are when a sign-in fails, so that a console whose
+// kept tickets the service can no longer open (its keys changed) fails the same way at every sign-in until the
+// tickets age. XODK deletes the kept tickets that this sign-in found the service to refuse or ignore, so that the
+// next sign-in starts from its first exchange: the kept combined ticket when the ticket-granting server answered a
+// request made with it with an error, and the kept service ticket when its gateway did not answer the key exchange
+// while the ticket-granting server did answer. A sign-in that got no answer from anybody keeps its tickets: the
+// network may have been down. Only the entries this sign-in used are deleted; other users' and titles' stay.
+void Logon::DropRefusedTickets()
+{
+    bool dropService = keptServiceTicketIgnored && ticketServerAnswered;
+    if (keptCombinedTicketRefused) {
+        work.dropCombinedEntry = true;
+        work.combinedEntryKey = ticket_cache::MakeCombinedKey(combinedTicket.owners);
+    }
+    if (dropService) {
+        work.dropServiceEntry = true;
+        work.serviceEntryKey = ignoredServiceKey;
+    }
+    if (keptCombinedTicketRefused || dropService)
+        NoteSlowWork(WORK_DELETE_REFUSED_TICKETS, Waiting::NONE);
+    keptServiceTicketIgnored = false;
+    keptCombinedTicketRefused = false;
+    ticketServerAnswered = false;
+}
+
 void Logon::Fail(Result reason, uint32_t detail)
 {
+    if (phase != Phase::ESTABLISHED && phase != Phase::FINISHED && phase != Phase::IDLE)
+        DropRefusedTickets();
     phase = Phase::FINISHED;
     result = reason;
     detailCode = detail;
     if (reason != Result::SERVICE_REFUSED)
         serviceCode = GetCodeOf(reason);
     privateValue.fill(std::byte{0});
+    CloseServiceLinks();
     DropAwaitedWork();
 }
 
@@ -391,14 +459,28 @@ void Logon::RunSlowWork()
     // A ticket or a time that cannot be written is fetched or noted again by a later sign-in.
     if ((work.running & WORK_DELETE_SERVICE_TICKETS) != 0)
         static_cast<void>(storage.DeleteCacheFile(ticket_cache::CacheKind::SERVICE_TICKET));
+    if ((work.running & WORK_DELETE_REFUSED_TICKETS) != 0) {
+        if (work.dropCombinedEntry)
+            ticket_cache::DeleteTicket(storage, ticket_cache::CacheKind::COMBINED_TICKET, identity.hardDiskKey, work.combinedEntryKey);
+        if (work.dropServiceEntry)
+            ticket_cache::DeleteTicket(storage, ticket_cache::CacheKind::SERVICE_TICKET, identity.hardDiskKey, work.serviceEntryKey);
+        work.dropCombinedEntry = false;
+        work.dropServiceEntry = false;
+    }
     if ((work.running & WORK_SAVE_MACHINE_ACCOUNT) != 0)
-        work.machineAccountResult = keys::SaveMachineAccount(*interfaces.console, environmentTag, identity.hardDiskKey, machineAccount);
+        work.machineAccountResult = ReplaceStoredMachineAccount(environmentTag, machineAccount);
     if ((work.running & WORK_NOTE_LOGON_TIMES) != 0) {
         static_cast<void>(ticket_cache::StoreLogonTimes(storage, identity.hardDiskKey, std::span(work.logonUserIds).first(work.logonUserCount),
                                                         work.systemTime));
     }
-    if ((work.running & WORK_LOAD_MACHINE_ACCOUNT) != 0)
+    if ((work.running & WORK_LOAD_MACHINE_ACCOUNT) != 0) {
         work.machineAccountResult = keys::LoadMachineAccount(*interfaces.console, environmentTag, identity.hardDiskKey, &machineAccount);
+        RestoreMachineAccount(environmentTag);
+    }
+    if ((work.running & WORK_REMEMBER_MACHINE_ACCOUNT) != 0)
+        RememberMachineAccount(environmentTag);
+    if ((work.running & WORK_FIND_MACHINE_COPY) != 0)
+        FindMachineCopy();
     if ((work.running & WORK_STORE_COMBINED_TICKET) != 0)
         static_cast<void>(ticket_cache::StoreCombinedTicket(storage, identity.hardDiskKey, ownerKeys, combinedTicket));
     if ((work.running & WORK_STORE_SERVICE_TICKET) != 0) {
@@ -444,6 +526,9 @@ void Logon::FinishSlowWork(Milliseconds now)
     case Waiting::MACHINE_ACCOUNT_SAVED:
         FinishAccountSave();
         break;
+    case Waiting::MACHINE_COPY:
+        FinishMachineCopy();
+        break;
     case Waiting::COMBINED_TICKET_LOOKUP:
         FinishCombinedLookup();
         break;
@@ -464,15 +549,21 @@ void Logon::FinishSlowWork(Milliseconds now)
     case Waiting::DETECTION_PUBLIC_VALUE:
         StartDetectionExchange(now);
         break;
-    case Waiting::DETECTION_RESPONSE:
-        ApplyDetectionResponse(work.responseResult, established, now);
+    case Waiting::OTHER_RESPONSE:
+        if (work.linkGroup != SERVICE_GROUPS)
+            ApplyLinkResponse(work.linkGroup, work.responseResult, established, now);
+        else
+            ApplyDetectionResponse(work.responseResult, established, now);
         UpdateAssociation(now);
+        break;
+    case Waiting::SERVICE_PUBLIC_VALUE:
+        StartLinkExchange(work.linkGroup, now);
         break;
     }
 }
 
-// A step that fetches a ticket failed: an older cached ticket serves when there is one that has not expired, and the
-// sign-in fails otherwise.
+// A step that fetches a ticket failed: a cached ticket past the middle of its life serves when there is one that has
+// not expired, and the sign-in fails otherwise.
 void Logon::FailStep(Result reason, uint32_t detail)
 {
     uint64_t systemTime = interfaces.environment->GetSystemTime();
@@ -490,6 +581,7 @@ void Logon::FailStep(Result reason, uint32_t detail)
         const kerberos::TicketGrant &grant = serviceFallback.grant;
         if (kerberos::ClassifyTicketAge(systemTime, grant.startTime, grant.endTime) != kerberos::TicketAge::EXPIRED) {
             AdoptServiceTicket(serviceGroup, serviceFallback);
+            serviceFromCache[serviceGroup] = true;
             FinishServiceTicket(true);
             return;
         }
@@ -635,6 +727,148 @@ void Logon::FinishFirstStep()
         return;
     }
     hasMachineAccount = work.machineAccountResult == keys::Result::SUCCESS;
+    machineAccountRestored = work.machineAccountRestored;
+    if (hasMachineAccount)
+        storedMachineDomain = machineAccount.domain;
+    EnterMachineAccount();
+}
+
+// --- Machine accounts kept by service
+
+keys::Result ReplaceStoredMachineAccount(keys::ConsoleAccess &console, ticket_cache::CacheStorage &storage, std::string_view environmentTag,
+                                         const keys::ConsoleKey &hardDiskKey, const keys::AccountRecord &account)
+{
+    keys::AccountRecord displaced;
+    bool hadOne = keys::LoadMachineAccount(console, environmentTag, hardDiskKey, &displaced) == keys::Result::SUCCESS;
+    if (hadOne && ticket_cache::IsSameMachineAccount(displaced, account))
+        return keys::Result::SUCCESS;
+    if (hadOne) {
+        ticket_cache::MachineAccountKey entryKey = ticket_cache::MakeUnassignedAccountKey(displaced, hardDiskKey);
+        static_cast<void>(ticket_cache::StoreMachineAccount(storage, hardDiskKey, entryKey, displaced));
+    }
+    displaced = keys::AccountRecord{};
+    return keys::SaveMachineAccount(console, environmentTag, hardDiskKey, account);
+}
+
+// The domain this sign-in's service is known by: the one in the account of the first user that signs in; empty for a
+// sign-in without a user.
+std::string_view Logon::GetServiceDomain() const
+{
+    if (chainUserCount == 0)
+        return {};
+    return std::string_view(chainUsers[0].domain.data(), GetTextLength(chainUsers[0].domain));
+}
+
+// Part of the first step's work, after the stored machine account was read. When its domain is not the users' (or
+// the console holds none) and a copy is kept for the users' domain, the copy takes the stored account's place in the
+// console's store, where other software on the console finds it too, and the sign-in uses it. A domain that differs
+// is a hint and no refusal: a service may write one domain into its users' accounts and another into its machine
+// accounts, and then the copy kept for it is the stored account and nothing is written.
+void Logon::RestoreMachineAccount(std::string_view environmentTag)
+{
+    work.machineAccountRestored = false;
+    std::string_view serviceDomain = GetServiceDomain();
+    bool stored = work.machineAccountResult == keys::Result::SUCCESS;
+    if (serviceDomain.empty() || work.machineAccountResult == keys::Result::READ_FAILED)
+        return;
+    std::string_view storedDomain(machineAccount.domain.data(), GetTextLength(machineAccount.domain));
+    if (stored && ticket_cache::IsSameDomain(storedDomain, serviceDomain))
+        return;
+    keys::AccountRecord kept;
+    if (!ticket_cache::FindMachineAccount(*interfaces.ticketCache, identity.hardDiskKey, ticket_cache::MakeServiceAccountKey(serviceDomain), &kept))
+        return;
+    if (stored && ticket_cache::IsSameMachineAccount(kept, machineAccount))
+        return;
+    if (ReplaceStoredMachineAccount(environmentTag, kept) != keys::Result::SUCCESS)
+        return;
+    machineAccount = kept;
+    work.machineAccountResult = keys::Result::SUCCESS;
+    work.machineAccountRestored = true;
+}
+
+keys::Result Logon::ReplaceStoredMachineAccount(std::string_view environmentTag, const keys::AccountRecord &account)
+{
+    return logon::ReplaceStoredMachineAccount(*interfaces.console, *interfaces.ticketCache, environmentTag, identity.hardDiskKey, account);
+}
+
+// The machine's exchange succeeded: the account is this service's. A kept copy on trial goes into the console's
+// store and is no longer without a service; the account is kept for the service's domain, which writes nothing when
+// it is kept already. A copy that cannot be written is written by a later sign-in.
+void Logon::RememberMachineAccount(std::string_view environmentTag)
+{
+    if (work.rememberedIsCopy) {
+        if (ReplaceStoredMachineAccount(environmentTag, machineAccount) != keys::Result::SUCCESS)
+            return;
+        ticket_cache::DeleteMachineAccount(*interfaces.ticketCache, identity.hardDiskKey,
+                                           ticket_cache::MakeUnassignedAccountKey(machineAccount, identity.hardDiskKey));
+        work.rememberedIsCopy = false;
+    }
+    std::string_view serviceDomain = GetServiceDomain();
+    if (serviceDomain.empty())
+        serviceDomain = std::string_view(machineAccount.domain.data(), GetTextLength(machineAccount.domain));
+    if (serviceDomain.empty())
+        return;
+    static_cast<void>(ticket_cache::StoreMachineAccount(*interfaces.ticketCache, identity.hardDiskKey,
+                                                        ticket_cache::MakeServiceAccountKey(serviceDomain), machineAccount));
+}
+
+// The first kept machine account without a service that this sign-in has not found to fail.
+void Logon::FindMachineCopy()
+{
+    work.hasMachineCopy = false;
+    std::array<keys::AccountRecord, ticket_cache::MACHINE_ACCOUNT_SLOTS> copies;
+    size_t count = ticket_cache::ListUnassignedMachineAccounts(*interfaces.ticketCache, identity.hardDiskKey, copies);
+    for (size_t index = 0; index < count && !work.hasMachineCopy; index++) {
+        bool failed = false;
+        for (size_t known = 0; known < failedMachineAccountCount; known++)
+            failed = failed || ticket_cache::IsSameMachineAccount(copies[index], failedMachineAccounts[known]);
+        if (!failed) {
+            work.machineCopy = copies[index];
+            work.hasMachineCopy = true;
+        }
+    }
+    copies = {};
+}
+
+// The machine's exchange failed with the account in use, which may be another service's. The account is noted as
+// failed, and the kept accounts without a service are looked through for one to try; when the trials are used up, the
+// service is asked for a new account.
+void Logon::TurnToAnotherMachineAccount()
+{
+    if (failedMachineAccountCount < failedMachineAccounts.size()) {
+        failedMachineAccounts[failedMachineAccountCount] = machineAccount;
+        failedMachineAccountCount++;
+    }
+    useCombinedCache = false;
+    useServiceCache = false;
+    hasCombinedFallback = false;
+    if (machineCopiesTried < MACHINE_COPY_TRIALS) {
+        NoteSlowWork(WORK_FIND_MACHINE_COPY, Waiting::MACHINE_COPY);
+        return;
+    }
+    work.hasMachineCopy = false;
+    FinishMachineCopy();
+}
+
+// A kept account to try runs the chain again in the stored account's place; the console's store takes it only when
+// its exchange succeeds. Without one, the service is asked for a new account, once.
+void Logon::FinishMachineCopy()
+{
+    if (work.hasMachineCopy) {
+        machineAccount = work.machineCopy;
+        work.machineCopy = keys::AccountRecord{};
+        work.hasMachineCopy = false;
+        hasMachineAccount = true;
+        isMachineCopyOnTrial = true;
+        machineCopiesTried++;
+        EnterCombinedTicket();
+        return;
+    }
+    // The new account takes the place of the stored one, whose other fields it keeps.
+    if (isMachineCopyOnTrial && failedMachineAccountCount > 0)
+        machineAccount = failedMachineAccounts[0];
+    isMachineCopyOnTrial = false;
+    trustMachineAccount = false;
     EnterMachineAccount();
 }
 
@@ -675,8 +909,9 @@ void Logon::EnterCombinedTicket()
     FetchCombinedTicket();
 }
 
-// The cache was asked for the combined ticket: a fresh one is used when the cache may be; any other that has not
-// expired waits to serve when a new one cannot be fetched.
+// The cache was asked for the combined ticket: a fresh one is used when the cache may be; one past the middle of its
+// life waits to serve when a new one cannot be fetched. A fresh one that may not be used is no fallback: a sign-in
+// that turned from the cache goes on with new tickets or fails.
 void Logon::FinishCombinedLookup()
 {
     if (work.lookup == ticket_cache::Lookup::FRESH && useCombinedCache) {
@@ -684,7 +919,7 @@ void Logon::FinishCombinedLookup()
         FinishCombinedTicket(true);
         return;
     }
-    hasCombinedFallback = work.lookup != ticket_cache::Lookup::MISSING && allowCachedFallback;
+    hasCombinedFallback = work.lookup == ticket_cache::Lookup::AGEING && allowCachedFallback;
     FetchCombinedTicket();
 }
 
@@ -702,8 +937,23 @@ void Logon::FinishCombinedTicket(bool fromCache)
 {
     hasCombinedTicket = true;
     combinedFromCache = fromCache;
-    if (!fromCache)
-        NoteSlowWork(WORK_STORE_COMBINED_TICKET, Waiting::NONE);
+    if (!fromCache) {
+        // The new ticket takes the kept one's place in the cache: nothing of the kept one is left to delete.
+        keptCombinedTicketRefused = false;
+        // The machine's exchange succeeded: its account is this service's, and is kept for it.
+        work.rememberedIsCopy = isMachineCopyOnTrial;
+        isMachineCopyOnTrial = false;
+        NoteSlowWork(WORK_STORE_COMBINED_TICKET | WORK_REMEMBER_MACHINE_ACCOUNT, Waiting::NONE);
+    }
+    // A request for the machine account alone ends here: the account is the service's.
+    if (machineAccountOnly) {
+        phase = Phase::FINISHED;
+        result = Result::MACHINE_ACCOUNT_PROVEN;
+        detailCode = 0;
+        serviceCode = CODE_SUCCESS;
+        DropAwaitedWork();
+        return;
+    }
     EnterServiceTicket(0);
 }
 
@@ -752,10 +1002,11 @@ void Logon::FinishServiceLookup()
 {
     if (work.lookup == ticket_cache::Lookup::FRESH && useServiceCache) {
         AdoptServiceTicket(serviceGroup, serviceFallback);
+        serviceFromCache[serviceGroup] = true;
         FinishServiceTicket(true);
         return;
     }
-    hasServiceFallback = work.lookup != ticket_cache::Lookup::MISSING && allowCachedFallback;
+    hasServiceFallback = work.lookup == ticket_cache::Lookup::AGEING && allowCachedFallback;
     FetchServiceTicket();
 }
 
@@ -954,6 +1205,91 @@ const keys::AccountRecord &Logon::GetAccount(size_t port) const
     if (port >= PORT_COUNT || users[port].userId == 0)
         return EMPTY_PORT;
     return chainUsers[chainPositions[port]];
+}
+
+uint32_t Logon::GetIgnoredErrorCount() const
+{
+    return ignoredErrorCount;
+}
+
+int32_t Logon::GetIgnoredErrorCode() const
+{
+    return ignoredErrorCode;
+}
+
+std::span<const std::byte> Logon::GetIgnoredErrorText() const
+{
+    return std::span(ignoredErrorText).first(ignoredErrorTextBytes);
+}
+
+uint32_t Logon::GetLastRequestNonce() const
+{
+    return exchange.nonceCount > 0 ? exchange.nonces[exchange.nonceCount - 1] : 0;
+}
+
+uint32_t Logon::GetUnreadableErrorCount() const
+{
+    return unreadableErrorCount;
+}
+
+uint32_t Logon::GetClockSkewErrorCount() const
+{
+    return clockSkewErrorCount;
+}
+
+uint32_t Logon::GetClockCorrectionCount() const
+{
+    return clockCorrectionCount;
+}
+
+int64_t Logon::GetClockCorrectionSeconds() const
+{
+    return clockCorrectionSeconds;
+}
+
+bool Logon::WasServerTimeRefused() const
+{
+    return serverTimeRefused;
+}
+
+bool Logon::WasMachineAccountRecoveryTried() const
+{
+    return machineAccountRecoveryTried;
+}
+
+bool Logon::WasMachineAccountCreated() const
+{
+    return machineAccountCreated;
+}
+
+bool Logon::WasMachineAccountRestored() const
+{
+    return machineAccountRestored;
+}
+
+uint32_t Logon::GetMachineCopiesTried() const
+{
+    return machineCopiesTried;
+}
+
+std::string_view Logon::GetStoredMachineDomain() const
+{
+    return std::string_view(storedMachineDomain.data(), GetTextLength(storedMachineDomain));
+}
+
+uint32_t Logon::GetUnusableReplyCount() const
+{
+    return unusableReplyCount;
+}
+
+uint8_t Logon::GetUnusableReplyType() const
+{
+    return unusableReplyType;
+}
+
+uint64_t Logon::GetMachineId() const
+{
+    return hasMachineAccount ? machineAccount.userId : 0;
 }
 
 const keys::TitleIdentity &Logon::GetTitleIdentity() const

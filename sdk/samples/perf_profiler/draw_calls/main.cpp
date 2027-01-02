@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// draw_calls: 144 crates, each drawn in immediate mode (glBegin/glEnd) with its texture bound and texturing and
-// blending enabled before the draw and disabled after. Draw records (--draws) show 144 draws per frame at about
+// draw_calls: 484 crates, each drawn in immediate mode (glBegin/glEnd) with its texture bound and texturing and
+// blending enabled before the draw and disabled after. Draw records (--draws) show 484 draws per frame at about
 // 25 µs of CPU each, mostly state emission, with transform, texture stages and blend re-sent by every draw; CPU
 // samples (--samples) put most of the remainder in glVertex3f.
 // Fixes: "Static VBO" draws all crates from one vertex buffer object built at start-up; "Sort by texture" groups

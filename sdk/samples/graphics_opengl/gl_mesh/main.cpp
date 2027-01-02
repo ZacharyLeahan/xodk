@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// GL Mesh: the gpu_mesh sample in OpenGL 1.5. The textured 3D "XODK" of sdk/samples/graphics_gpu/gpu_mesh (its verts.h and texture.h) tumbles
+// GL Mesh: the gpu_mesh sample in OpenGL 1.5. The textured 3D "XODK" of sdk/samples/graphics_gpu/gpu_mesh (its vertices.h and texture.h) tumbles
 // about its X and Y axes at speeds that drift towards new random targets every three seconds, lit per vertex by one
 // white point light (fixed-function lighting with a specular highlight) and textured (GL_MODULATE). Its vertices and
 // indices live in buffer objects (glBufferData once, glDrawElements every frame), the texture is a 256 x 256 BGRA image
@@ -35,11 +35,11 @@ struct [[gnu::packed]] Vertex {
     float textureCoordinates[2];
 };
 
-// The gpu_mesh sample's geometry and texture (verts.h holds two 16-bit indices in each 32-bit word).
+// The gpu_mesh sample's geometry and texture (vertices.h holds two 16-bit indices in each 32-bit word).
 #include "../../graphics_gpu/gpu_mesh/texture.h"
-#include "../../graphics_gpu/gpu_mesh/verts.h"
+#include "../../graphics_gpu/gpu_mesh/vertices.h"
 
-constexpr GLsizei INDEX_COUNT = static_cast<GLsizei>(sizeof(indices) / sizeof(indices[0]) * 2);
+constexpr GLsizei INDEX_COUNT = static_cast<GLsizei>(sizeof(INDICES) / sizeof(INDICES[0]) * 2);
 
 // The camera, its near and far planes and the light, as the gpu_mesh sample has them.
 constexpr GLfloat CAMERA_Z = 165.0f;
@@ -57,10 +57,10 @@ void UploadMesh()
 {
     glGenBuffers(1, &vertexBuffer);
     glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(VERTICES), VERTICES, GL_STATIC_DRAW);
     glGenBuffers(1, &indexBuffer);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(INDICES), INDICES, GL_STATIC_DRAW);
 
     // texture.h's bytes are blue, green, red, alpha.
     glGenTextures(1, &texture);
@@ -70,14 +70,14 @@ void UploadMesh()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(texture_width), static_cast<GLsizei>(texture_height), 0, GL_BGRA,
-                 GL_UNSIGNED_BYTE, texture_rgba);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(TEXTURE_WIDTH), static_cast<GLsizei>(TEXTURE_HEIGHT), 0, GL_BGRA,
+                 GL_UNSIGNED_BYTE, TEXTURE_TEXELS);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
     glEnable(GL_TEXTURE_2D);
     // The mesh's texture coordinates are in texels.
     glMatrixMode(GL_TEXTURE);
     glLoadIdentity();
-    glScalef(1.0f / static_cast<float>(texture_width), 1.0f / static_cast<float>(texture_height), 1.0f);
+    glScalef(1.0f / static_cast<float>(TEXTURE_WIDTH), 1.0f / static_cast<float>(TEXTURE_HEIGHT), 1.0f);
     glMatrixMode(GL_MODELVIEW);
 }
 

@@ -5,7 +5,9 @@
 // none), a chain of Kerberos tickets for each user and then the machine (RFC 4120, online/kerberos/kerberos.h), a
 // service ticket that comes with the security gateway's address and each service's port, and the key exchange with the
 // gateway (online/gateway/gateway.h); then pulses that keep the association and the NAT mapping alive until the title
-// signs out or the gateway falls silent. Tickets that are still fresh in the hard disk's cache
+// signs out or the gateway falls silent. A service that another ticket granted than the one behind that association
+// (and every service of a sign-in without users, which holds no such association) gets an association of its own with
+// its gateway, started by the first packet sent to the service. Tickets that are still fresh in the hard disk's cache
 // (online/ticket_cache/ticket_cache.h) are used instead of asking for new ones: such a sign-in looks no name up and
 // sends nothing to the Kerberos servers. The first step of every sign-in notes its time for each user beside those
 // tickets, whatever becomes of the sign-in.
@@ -39,6 +41,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include "online/gateway/gateway.h"
 #include "online/kerberos/kerberos.h"
@@ -59,10 +62,11 @@ enum class Result : uint8_t {
     STORAGE_FAILED,             // the console's stored records could not be read or written
     NAME_LOOKUP_TIMED_OUT,      // a server's name got no answer
     NAME_LOOKUP_FAILED,         // a server's name has no address
-    MACHINE_REFUSED,            // the service refuses this console, or the console has no credentials to ask with
+    MACHINE_REFUSED,            // the console has no credentials to ask for a machine account with
+    MACHINE_UNKNOWN,            // the service does not know this console or refuses it: a trusted error for its machine account or its request for one
     MACHINE_ACCOUNT_FAILED,     // the machine account request failed in another way
     MACHINE_ACCOUNT_TIMED_OUT,  // the machine account server did not answer
-    INVALID_USER,               // the service does not know a user or refuses the user's key
+    INVALID_USER,               // the service does not know a user or refuses the user: a trusted error for the user's request
     AUTHENTICATION_FAILED,      // the authentication server refused a request, or one could not be sent
     AUTHENTICATION_TIMED_OUT,   // the authentication server did not answer
     SERVICE_TICKET_FAILED,      // the ticket-granting server refused the request
@@ -77,9 +81,19 @@ enum class Result : uint8_t {
     DUPLICATE_LOGON,            // the gateway dropped the association because a user signed in elsewhere
     SERVERS_TOO_BUSY,           // the presence service is busy: try again later
     PRESENCE_FAILED,            // the presence service did not take the users: GetDetailCode has its code
+    CLOCK_SKEW,                 // a server still refuses the console's time after the clock was set from its errors, or its time is not usable
+    MACHINE_ACCOUNT_UNUSABLE,   // a ticket server answered a user and not the stored machine account, and a new one was not had or not answered
+    MACHINE_ACCOUNT_PROVEN,     // a request for the machine account alone: its exchange succeeded, and the sign-in ended there
 };
 
 [[nodiscard]] const char *DescribeResult(Result result);
+
+// Writes account into the console's store as its machine account. The record it takes the place of is kept first,
+// as a copy without a service (ticket_cache.h, "Machine accounts kept by service"), so that no machine account is
+// ever lost: a later sign-in at the service it is for finds and adopts it. Nothing is written when the store holds
+// this account already.
+[[nodiscard]] keys::Result ReplaceStoredMachineAccount(keys::ConsoleAccess &console, ticket_cache::CacheStorage &storage, std::string_view environmentTag,
+                                                       const keys::ConsoleKey &hardDiskKey, const keys::AccountRecord &account);
 
 // The codes the service's own client library gives a title, for a title or a port that reports them.
 inline constexpr uint32_t CODE_SUCCESS = 0;
@@ -233,6 +247,7 @@ inline constexpr size_t PORT_COUNT = 4;
 // The services with numbers of their own in a sign-in.
 inline constexpr uint32_t SERVICE_PRESENCE = 1;
 inline constexpr uint32_t SERVICE_STRING = 2;
+inline constexpr uint32_t SERVICE_ACCOUNTS = 5;
 inline constexpr uint32_t SERVICE_MATCHMAKING = 6;
 inline constexpr uint32_t SERVICE_STATISTICS = 7;
 inline constexpr uint32_t SERVICE_SIGNATURE = 12;
@@ -247,6 +262,13 @@ inline constexpr uint32_t USER_FLAG_GUEST_MASK = 0x00000003;
 // What a guest's flags are given: no voice and no purchases.
 inline constexpr uint32_t USER_FLAGS_OF_GUEST = 0x00030000;
 
+// What the requests of a sign-in say about the title.
+struct TitleNumbers {
+    uint32_t titleId = 0;
+    uint32_t titleVersion = 0;
+    uint32_t gameRegion = 0;
+};
+
 struct Request {
     // The users by controller port, as stored accounts with their keys in the clear; a userId of 0 is an empty port. A
     // guest is a copy of its sponsor's account with a guest number in userFlags, and the sponsor is in the list too.
@@ -258,6 +280,17 @@ struct Request {
 
     // False: fetch new tickets whatever the cache holds, and do not fall back on an older cached ticket.
     bool useTicketCache = true;
+
+    // True: the sign-in is for the machine account alone. It ends, MACHINE_ACCOUNT_PROVEN, once the machine's exchange
+    // with the authentication server has succeeded: no service ticket is asked for and no gateway is spoken to (the
+    // request names a service as any request does, and none is asked for). The
+    // machine accounts kept by service are tried and a new one asked for as in any sign-in, and the store and the
+    // kept copies are left as a sign-in leaves them.
+    bool machineAccountOnly = false;
+
+    // The title the service is told, in place of the running title's own numbers. The servers' names follow the
+    // running title's environment tag either way.
+    std::optional<TitleNumbers> title;
 };
 
 enum class ServiceState : uint8_t {
@@ -273,8 +306,20 @@ struct ServiceInfo {
     uint32_t code = CODE_SERVICE_NOT_REQUESTED;  // the service's own result
     uint16_t port = 0;                           // behind the gateway
     IPv4Address gatewayAddress{};                // the gateway it is behind
-    bool reachable = false;                      // granted, and behind the gateway this sign-in holds an association with
+    bool reachable = false;                      // granted, and the established sign-in can send it packets (GetServiceLink)
 };
+
+// How an established sign-in reaches a granted service.
+enum class ServiceLink : uint8_t {
+    NONE,         // the service was not granted, or the sign-in is not established
+    SIGN_IN,      // on the sign-in's own association: the service's ticket is the one that association was made with
+    IDLE,         // on an association of its own with the service's gateway, which the first packet to the service starts
+    CONNECTING,   // that association's key exchange is under way
+    ESTABLISHED,
+    LOST,         // the exchange got no response, or the gateway fell silent or dropped the association: ConnectService
+};
+
+[[nodiscard]] const char *DescribeServiceLink(ServiceLink link);
 
 struct UserInfo {
     uint64_t userId = 0;     // 0: an empty port
@@ -293,8 +338,10 @@ enum class NATType : uint8_t {
 
 // The last byte of a console's security parameter index is the slot of its association. The sign-in's own
 // associations take the first slots (its gateway's, and the one of a NAT type decision); associations with other
-// consoles take the slots from this one on.
+// consoles take the slots from FIRST_FREE_INDEX_SLOT on, and the associations of the services' own, one for each
+// service ticket, the slots behind those.
 inline constexpr uint8_t FIRST_FREE_INDEX_SLOT = 2;
+inline constexpr uint8_t FIRST_SERVICE_INDEX_SLOT = 32;
 
 // --- Timing
 
@@ -304,6 +351,18 @@ inline constexpr Milliseconds TICKET_TIMEOUT{2000};
 inline constexpr uint32_t REQUEST_ATTEMPTS = 6;
 // A request the server answers with "clock skew" or "pre-authentication required" is sent again at once, this often.
 inline constexpr uint32_t IMMEDIATE_RESENDS = 2;
+
+// How many datagrams from a ticket server that the sign-in cannot accept (not understood, or errors it does not act
+// on) end the machine's exchange at once: the server has answered, and more sends would draw the same. Two, so that
+// one stray datagram does not.
+inline constexpr uint32_t UNACCEPTED_REPLY_LIMIT = 2;
+
+// How many kept machine accounts without a service one sign-in tries in place of a stored one that failed.
+inline constexpr size_t MACHINE_COPY_TRIALS = 2;
+
+// The earliest time a server's clock-skew error may set the console's clock to: 2025-01-01 00:00:00 UTC, before
+// any release of this library. An error with an earlier time (a zero time among them) is not applied.
+inline constexpr uint64_t EARLIEST_SERVER_TIME = 0x01DB5BE019BA4000;
 // A new machine account takes this long to reach the other servers.
 inline constexpr Milliseconds MACHINE_ACCOUNT_SETTLE_TIME{2000};
 // From Start to ESTABLISHED. What a layer above waits for after it before it calls the title signed in (the presence
@@ -442,6 +501,19 @@ public:
     // Sends content to the gateway as the association's next packet. INVALID_PARAMETER without an association.
     [[nodiscard]] gateway::Result SendPacket(const gateway::PacketContent &content);
 
+    // How the service is reached now.
+    [[nodiscard]] ServiceLink GetServiceLink(uint32_t serviceId) const;
+
+    // Sends content toward a service: on the sign-in's association, or on the service's own. The first packet to an
+    // idle association of the service's own starts its key exchange and waits for it, when it is no longer than a
+    // connection's opening segment; what else is sent before the exchange is done is dropped, as a lost packet is.
+    // INVALID_PARAMETER for a service that cannot be reached (NONE, LOST).
+    [[nodiscard]] gateway::Result SendServicePacket(uint32_t serviceId, const gateway::PacketContent &content);
+
+    // Makes a lost association of the service's own idle again, so that the next packet starts a new key exchange.
+    // Nothing for a service in any other state.
+    void ConnectService(uint32_t serviceId);
+
     // Who gets the packets that arrive on the association; null for nobody.
     void SetPacketHandler(PacketHandler *handler);
 
@@ -472,6 +544,9 @@ public:
     // The account signed in on a controller port (a guest's is its sponsor's); its userId is 0 for an empty port.
     [[nodiscard]] const keys::AccountRecord &GetAccount(size_t port) const;
 
+    // The console's id at the service: the user id of its machine account, 0 before the sign-in has one.
+    [[nodiscard]] uint64_t GetMachineId() const;
+
     // What the title's certificate says about the title, as the sign-in read it.
     [[nodiscard]] const keys::TitleIdentity &GetTitleIdentity() const;
 
@@ -482,6 +557,63 @@ public:
     // How many datagrams this sign-in sent from each local port, for a log or a test.
     [[nodiscard]] uint32_t GetKerberosDatagramCount() const;
     [[nodiscard]] uint32_t GetGatewayDatagramCount() const;
+
+    // How many key exchanges the sign-in has started for services' own associations, for a log or a test.
+    [[nodiscard]] uint32_t GetServiceExchangeCount() const;
+
+    // How many error messages of the Kerberos servers this sign-in did not act on because they do not name a request's
+    // nonce, and the code of the last one, for a log: a request answered so goes on to its time-out.
+    [[nodiscard]] uint32_t GetIgnoredErrorCount() const;
+    [[nodiscard]] int32_t GetIgnoredErrorCode() const;
+
+    // What tells why the last such error was not acted on: the bytes of its text (up to eight; a nonce would be four,
+    // lowest byte first), and the nonce of the request sent last. Neither is a secret: both travel in the clear.
+    [[nodiscard]] std::span<const std::byte> GetIgnoredErrorText() const;
+    [[nodiscard]] uint32_t GetLastRequestNonce() const;
+
+    // The console's clock in this sign-in. A Kerberos server answers a request whose time is too far from its own
+    // with its time, and the console's clock is set to it (the system clock itself: no offset is kept) and the request
+    // sent again. How many such errors were acted on, how many times the clock was set, the seconds it was off by
+    // before (the console's time minus the server's, summed over the corrections), and whether a server's time was
+    // not applied because it is earlier than EARLIEST_SERVER_TIME.
+    [[nodiscard]] uint32_t GetClockSkewErrorCount() const;
+    [[nodiscard]] uint32_t GetClockCorrectionCount() const;
+    [[nodiscard]] int64_t GetClockCorrectionSeconds() const;
+    [[nodiscard]] bool WasServerTimeRefused() const;
+
+    // The machine account in this sign-in. A console holds one, the one written last, and a console used with several
+    // services needs each service's own; another service's ticket server refuses a request made with it or gives it
+    // no reply the sign-in accepts. So the sign-in keeps copies (ticket_cache.h, "Machine accounts kept by service"):
+    //   - After a machine exchange that succeeded, the account is kept for the service, which is known by the domain
+    //     of the users that sign in (a machine account's own domain for a sign-in without a user).
+    //   - Before the first exchange, when the stored account's domain is not the users' and a copy is kept for their
+    //     domain, that copy is written back into the console's store and used: WasMachineAccountRestored.
+    //   - When the machine's exchange is refused, or ends without an accepted reply although the service is there
+    //     (WasMachineAccountRecoveryTried), the copies kept without a service are tried, MACHINE_COPY_TRIALS at most
+    //     (GetMachineCopiesTried), then the service is asked for a new account, once. The service is there when a
+    //     ticket server answered a user's exchange of the chain, or sent the machine's exchange a datagram from its
+    //     own address that the sign-in cannot accept (one it does not understand, or an error it does not act on); a
+    //     sign-in of the console alone has only the second. UNACCEPTED_REPLY_LIMIT such datagrams end the machine's
+    //     exchange without waiting for its other sends. A server that sends nothing may be down: such a sign-in
+    //     times out as ever, whatever its shape.
+    //   - A record that leaves the console's store is kept as a copy without a service, never dropped.
+    [[nodiscard]] bool WasMachineAccountRestored() const;
+    [[nodiscard]] bool WasMachineAccountRecoveryTried() const;
+    // True once this sign-in stored a machine account the service newly gave the console.
+    [[nodiscard]] bool WasMachineAccountCreated() const;
+    [[nodiscard]] uint32_t GetMachineCopiesTried() const;
+
+    // The domain of the machine account the console's store held when the sign-in began its exchanges; empty for none.
+    [[nodiscard]] std::string_view GetStoredMachineDomain() const;
+
+    // How many datagrams of the ticket servers this sign-in could not use and counted as no answer (a reply that is no
+    // Kerberos message, an error message that does not read, a reply that does not open with the account's key), and
+    // the first byte of the last one, for a log: such a server did answer.
+    [[nodiscard]] uint32_t GetUnusableReplyCount() const;
+    [[nodiscard]] uint8_t GetUnusableReplyType() const;
+
+    // How many datagrams this sign-in took for error messages of the Kerberos servers and could not read.
+    [[nodiscard]] uint32_t GetUnreadableErrorCount() const;
 
     // How many key-exchange messages from the gateway this sign-in dropped because they did not check out (a response
     // to another exchange, or one whose AP-REP, HMAC or encrypted description is not as it must be), for a log or a
@@ -500,6 +632,7 @@ private:
         Milliseconds resendAt{0};
         std::array<uint32_t, REQUEST_ATTEMPTS + IMMEDIATE_RESENDS> nonces{};
         size_t nonceCount = 0;
+        uint32_t unacceptedReplies = 0;  // datagrams from the server's address that were not understood or not acted on
     };
 
     // One server's name and what it resolved to.
@@ -520,8 +653,13 @@ private:
     static constexpr uint32_t WORK_LOOK_UP_SERVICE_TICKET = 1U << 7;
     static constexpr uint32_t WORK_COMPUTE_PUBLIC_VALUE = 1U << 8;
     static constexpr uint32_t WORK_CHECK_RESPONSE = 1U << 9;
+    static constexpr uint32_t WORK_DELETE_REFUSED_TICKETS = 1U << 10;
+    static constexpr uint32_t WORK_REMEMBER_MACHINE_ACCOUNT = 1U << 11;
+    static constexpr uint32_t WORK_FIND_MACHINE_COPY = 1U << 12;
     // The work whose outcome nothing waits for: it is done whatever becomes of the sign-in.
-    static constexpr uint32_t WORK_WITHOUT_OUTCOME = WORK_DELETE_SERVICE_TICKETS | WORK_STORE_COMBINED_TICKET | WORK_STORE_SERVICE_TICKET;
+    static constexpr uint32_t WORK_WITHOUT_OUTCOME =
+        WORK_DELETE_SERVICE_TICKETS | WORK_STORE_COMBINED_TICKET | WORK_STORE_SERVICE_TICKET | WORK_DELETE_REFUSED_TICKETS |
+        WORK_REMEMBER_MACHINE_ACCOUNT;
 
     // The step that waits for slow work's outcome.
     enum class Waiting : uint8_t {
@@ -532,8 +670,10 @@ private:
         SERVICE_TICKET_LOOKUP,
         PUBLIC_VALUE,            // of the key exchange with the sign-in's gateway
         RESPONSE,                // that gateway's response, checked
-        DETECTION_PUBLIC_VALUE,  // the same two for the gateway of a NAT type decision
-        DETECTION_RESPONSE,
+        DETECTION_PUBLIC_VALUE,  // the public value for the gateway of a NAT type decision
+        OTHER_RESPONSE,          // a response to that exchange or to the exchange of a service's own association
+        SERVICE_PUBLIC_VALUE,    // the public value for a service's own association
+        MACHINE_COPY,            // a kept machine account to try in place of the one that failed
     };
 
     // The slow work that waits or runs, with what it needs beside the sign-in's own state and what it found.
@@ -546,7 +686,9 @@ private:
         size_t logonUserCount = 0;
         uint64_t systemTime = 0;                   // the console's time when the work was noted
         gateway::PrivateValue privateValue{};      // of the exchange whose public value or response is worked on
-        bool isDetection = false;                  // that exchange is a NAT type decision's
+        bool isDetection = false;                  // that exchange is a NAT type decision's, or may be for a response
+        size_t linkGroup = 0;                      // the group of the service association whose value is computed, or whose
+                                                   // exchange a response checked out for (SERVICE_GROUPS: none's)
         size_t responseBytes = 0;                  // of the response, which lies in the receive buffer
         keys::Result machineAccountResult = keys::Result::SUCCESS;
         ticket_cache::Lookup lookup = ticket_cache::Lookup::MISSING;
@@ -554,6 +696,14 @@ private:
         gateway::PublicValue publicValue{};
         gateway::Result responseResult = gateway::Result::SUCCESS;
         gateway::Association established;
+        bool machineAccountRestored = false;       // the first step wrote a kept machine account back into the store
+        bool hasMachineCopy = false;               // a kept machine account to try was found:
+        keys::AccountRecord machineCopy;           // this one
+        bool rememberedIsCopy = false;             // the account to remember is such a copy, not yet in the console's store
+        bool dropCombinedEntry = false;            // the kept tickets to delete: the combined ticket with this key,
+        ticket_cache::CombinedKey combinedEntryKey{};
+        bool dropServiceEntry = false;             // and the service ticket with this one
+        ticket_cache::ServiceKey serviceEntryKey{};
     };
 
     // What a datagram from a Kerberos server did to the exchange.
@@ -568,6 +718,7 @@ private:
     void Reset();
     void Fail(Result reason, uint32_t detail);
     void FailStep(Result reason, uint32_t detail);
+    void DropRefusedTickets();
     [[nodiscard]] bool PrepareUsers(const Request &request, Result *refusal);
     [[nodiscard]] bool PrepareServices(const Request &request);
     [[nodiscard]] uint64_t TakeTime();
@@ -598,10 +749,21 @@ private:
     [[nodiscard]] bool ResolveServer(Host *host);
     [[nodiscard]] kerberos::Result BuildRequest(uint32_t nonce, std::span<std::byte> datagram, size_t *size);
     [[nodiscard]] kerberos::ASRequestInput MakeAuthenticationInput() const;
-    [[nodiscard]] Reply HandleServerDatagram(std::span<const std::byte> datagram);
+    [[nodiscard]] Reply HandleServerDatagram(std::span<const std::byte> datagram, bool fromServer);
+    [[nodiscard]] Reply NoteUnacceptedReply(bool fromServer);
     [[nodiscard]] Reply HandleServerError(const kerberos::KDCError &error);
+    void NoteUnusableReply(std::span<const std::byte> datagram);
+    [[nodiscard]] bool CorrectClock(uint64_t serverTime);
+    void FailClockSkew();
     [[nodiscard]] Reply HandleAccountReply(const kerberos::KDCReply &reply);
     void FinishAccountSave();
+    void RestoreMachineAccount(std::string_view environmentTag);
+    [[nodiscard]] keys::Result ReplaceStoredMachineAccount(std::string_view environmentTag, const keys::AccountRecord &account);
+    void RememberMachineAccount(std::string_view environmentTag);
+    void FindMachineCopy();
+    void TurnToAnotherMachineAccount();
+    void FinishMachineCopy();
+    [[nodiscard]] std::string_view GetServiceDomain() const;
     [[nodiscard]] Reply HandleChainReply(const kerberos::KDCReply &reply);
     [[nodiscard]] Reply HandleServiceReply(const kerberos::KDCReply &reply);
     void FailExchange(bool timedOut, int32_t errorCode);
@@ -637,6 +799,22 @@ private:
     void CloseDetection(bool tellGateway);
     void DropAssociation(uint32_t reason);
 
+    // service_links.cpp
+    struct Link;
+    void OpenServiceLinks();
+    void CloseServiceLinks();
+    [[nodiscard]] bool HasActiveServiceLink() const;
+    [[nodiscard]] bool HasLinkExchange() const;
+    [[nodiscard]] size_t FindLinkGroup(uint32_t serviceId) const;
+    void UpdateServiceLinks(Milliseconds now);
+    void StartLinkExchange(size_t group, Milliseconds now);
+    void ApplyLinkResponse(size_t group, gateway::Result completed, const gateway::Association &established, Milliseconds now);
+    [[nodiscard]] bool HandleLinkDatagram(std::span<const std::byte> datagram, const gateway::DatagramHeader &header, Milliseconds now);
+    [[nodiscard]] gateway::Result SendLinkPacket(Link *link, const gateway::PacketContent &content);
+    void SendLinkMessage(Link *link, std::span<const std::byte> message);
+    void LoseLink(Link *link, bool tellGateway);
+    [[nodiscard]] gateway::UserSlots MakeUserSlots() const;
+
     Interfaces interfaces;
     PacketHandler *packetHandler = nullptr;
     DatagramHandler *datagramHandler = nullptr;
@@ -658,6 +836,26 @@ private:
     uint32_t kerberosDatagramCount = 0;
     uint32_t gatewayDatagramCount = 0;
     uint32_t droppedResponseCount = 0;
+    uint32_t ignoredErrorCount = 0;
+    int32_t ignoredErrorCode = 0;
+    std::array<std::byte, 8> ignoredErrorText{};
+    size_t ignoredErrorTextBytes = 0;
+    uint32_t unreadableErrorCount = 0;
+    uint32_t clockSkewErrorCount = 0;
+    uint32_t clockCorrectionCount = 0;
+    bool serverTimeRefused = false;
+    bool machineAccountRecoveryTried = false;
+    bool machineAccountRestored = false;
+    bool machineAccountCreated = false;
+    bool machineAccountOnly = false;
+    bool isMachineCopyOnTrial = false;  // the machine account in use is a kept copy that the console's store does not hold yet
+    std::array<keys::AccountRecord, MACHINE_COPY_TRIALS + 1> failedMachineAccounts{};  // the stored one and the copies tried
+    size_t failedMachineAccountCount = 0;
+    uint32_t machineCopiesTried = 0;
+    std::array<char, keys::DOMAIN_BYTES> storedMachineDomain{};
+    uint32_t unusableReplyCount = 0;
+    uint8_t unusableReplyType = 0;
+    int64_t clockCorrectionSeconds = 0;
 
     // The console, the title and the machine account.
     keys::ConsoleIdentity identity;
@@ -708,12 +906,22 @@ private:
     size_t serviceGroup = 0;
     ticket_cache::ServiceTicket serviceFallback;
     bool hasServiceFallback = false;
+
+    // What this sign-in learned about the kept tickets it used: the service tickets that came from the cache, a kept
+    // service ticket its gateway did not answer the key exchange for (with its key in the cache), a kept combined
+    // ticket the ticket-granting server answered with an error, and whether that server answered at all.
+    std::array<bool, SERVICE_GROUPS> serviceFromCache{};
+    bool keptServiceTicketIgnored = false;
+    ticket_cache::ServiceKey ignoredServiceKey{};
+    bool keptCombinedTicketRefused = false;
+    bool ticketServerAnswered = false;
     uint32_t bandwidthLimit = 0;
     uint32_t bandwidthLimitCount = 0;  // kept across sign-ins
 
     // The key exchange with the sign-in's gateway.
     static constexpr size_t REQUEST_TIMES = 8;
     size_t gatewayGroup = 0;
+    bool hasGatewayGroup = false;  // the sign-in holds, or is making, an association of its own: gatewayGroup's
     Endpoint gatewayEndpoint;
     gateway::PrivateValue privateValue{};
     gateway::InitiatorFields initiator;
@@ -753,6 +961,32 @@ private:
     gateway::Association detectionAssociation;
     gateway::ReplayWindow detectionWindow;
     uint32_t detectionSequenceNumber = 1;
+
+    // The associations of the services' own, one for each service ticket but the one the sign-in's association was
+    // made with. One that waits for its key exchange keeps the packet that started it.
+    static constexpr size_t QUEUED_PACKET_BYTES = 64;
+    struct Link {
+        ServiceLink state = ServiceLink::NONE;  // NONE: the ticket's services have no association of their own
+        bool needsPublicValue = false;          // CONNECTING, and the exchange's public value is still to be computed
+        Endpoint endpoint;
+        gateway::PrivateValue privateValue{};
+        gateway::InitiatorFields initiator;
+        std::array<uint64_t, REQUEST_TIMES> times{};
+        size_t timeCount = 0;
+        uint32_t sends = 0;
+        Milliseconds nextStep{0};
+        gateway::Association association;
+        gateway::ReplayWindow window;
+        uint32_t sequenceNumber = 1;
+        Milliseconds lastReceived{0};
+        Milliseconds lastSent{0};
+        Milliseconds lastPulse{0};
+        bool hasQueued = false;
+        gateway::PacketContent queued;  // its data lies in queuedData
+        std::array<std::byte, QUEUED_PACKET_BYTES> queuedData{};
+    };
+    std::array<Link, SERVICE_GROUPS> links{};
+    uint32_t serviceExchangeCount = 0;
 
     // Datagrams in and out, kept here so that a frame takes little stack.
     std::array<std::byte, gateway::MAXIMUM_PACKET_BYTES> receiveBuffer{};

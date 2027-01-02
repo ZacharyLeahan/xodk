@@ -1296,6 +1296,166 @@ void DrainEvents()
     }
 }
 
+// --- Display lists
+
+// Every state command below at values that are not GL's defaults.
+void SetListedState()
+{
+    static const GLfloat RED[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    static const GLint AMBIENT[4] = {2147483647, 0, 0, 2147483647};
+    static const GLdouble PLANE[4] = {0.0, 1.0, 0.0, 2.0};
+    static const GLfloat OBJECT_PLANE[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    static const GLfloat ATTENUATION[3] = {0.5f, 0.25f, 0.125f};
+    GLubyte stipple[128];
+    std::fill(std::begin(stipple), std::end(stipple), GLubyte{0xA5});
+    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, RED);
+    glMaterialiv(GL_FRONT, GL_AMBIENT, AMBIENT);
+    glMaterialf(GL_FRONT, GL_SHININESS, 32.0f);
+    glLightfv(GL_LIGHT1, GL_DIFFUSE, RED);
+    glLightf(GL_LIGHT1, GL_LINEAR_ATTENUATION, 0.5f);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+    glColorMaterial(GL_FRONT, GL_SPECULAR);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogfv(GL_FOG_COLOR, RED);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glStencilFunc(GL_EQUAL, 3, 0x0F);
+    glStencilOp(GL_ZERO, GL_INCR, GL_REPLACE);
+    glStencilMask(0x3F);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glBlendEquation(GL_FUNC_SUBTRACT);
+    glBlendColor(0.25f, 0.5f, 0.75f, 1.0f);
+    glLogicOp(GL_XOR);
+    glPointSize(5.0f);
+    glPointParameterfv(GL_POINT_DISTANCE_ATTENUATION, ATTENUATION);
+    glLineWidth(3.0f);
+    glLineStipple(2, 0x00FF);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glPolygonOffset(1.5f, 4.0f);
+    glPolygonStipple(stipple);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, OBJECT_PLANE);
+    glClipPlane(GL_CLIP_PLANE0, PLANE);
+}
+
+// How many of SetListedState's commands the context's state shows.
+int CountListedState()
+{
+    int found = 0;
+    auto count = [&](bool holds) {
+        found += holds ? 1 : 0;
+    };
+    auto integer = [](GLenum name) {
+        GLint value = 0;
+        glGetIntegerv(name, &value);
+        return value;
+    };
+    GLfloat values[4] = {};
+    glGetMaterialfv(GL_BACK, GL_DIFFUSE, values);
+    count(values[0] == 1.0f && values[1] == 0.0f);
+    glGetMaterialfv(GL_FRONT, GL_AMBIENT, values);
+    count(values[0] > 0.99f);
+    glGetMaterialfv(GL_FRONT, GL_SHININESS, values);
+    count(values[0] == 32.0f);
+    glGetLightfv(GL_LIGHT1, GL_DIFFUSE, values);
+    count(values[0] == 1.0f);
+    glGetLightfv(GL_LIGHT1, GL_LINEAR_ATTENUATION, values);
+    count(values[0] == 0.5f);
+    count(integer(GL_LIGHT_MODEL_TWO_SIDE) == GL_TRUE);
+    count(integer(GL_COLOR_MATERIAL_PARAMETER) == GL_SPECULAR);
+    count(integer(GL_FOG_MODE) == GL_LINEAR);
+    glGetFloatv(GL_FOG_COLOR, values);
+    count(values[0] == 1.0f);
+    count(integer(GL_ALPHA_TEST_FUNC) == GL_GREATER);
+    count(integer(GL_STENCIL_REF) == 3);
+    count(integer(GL_STENCIL_PASS_DEPTH_PASS) == GL_REPLACE);
+    count(integer(GL_STENCIL_WRITEMASK) == 0x3F);
+    count(integer(GL_BLEND_DST) == GL_ONE);
+    count(integer(GL_BLEND_EQUATION) == GL_FUNC_SUBTRACT);
+    glGetFloatv(GL_BLEND_COLOR, values);
+    count(values[1] == 0.5f);
+    count(integer(GL_LOGIC_OP_MODE) == GL_XOR);
+    glGetFloatv(GL_POINT_SIZE, values);
+    count(values[0] == 5.0f);
+    glGetFloatv(GL_POINT_DISTANCE_ATTENUATION, values);
+    count(values[2] == 0.125f);
+    glGetFloatv(GL_LINE_WIDTH, values);
+    count(values[0] == 3.0f);
+    count(integer(GL_LINE_STIPPLE_REPEAT) == 2);
+    GLint modes[2] = {};
+    glGetIntegerv(GL_POLYGON_MODE, modes);
+    count(modes[0] == GL_LINE);
+    glGetFloatv(GL_POLYGON_OFFSET_UNITS, values);
+    count(values[0] == 4.0f);
+    GLubyte stipple[128] = {};
+    glGetPolygonStipple(stipple);
+    count(stipple[0] == 0xA5 && stipple[127] == 0xA5);
+    GLint mode = 0;
+    glGetTexGeniv(GL_S, GL_TEXTURE_GEN_MODE, &mode);
+    count(mode == GL_OBJECT_LINEAR);
+    glGetTexGenfv(GL_S, GL_OBJECT_PLANE, values);
+    count(values[3] == 4.0f);
+    GLdouble plane[4] = {};
+    glGetClipPlane(GL_CLIP_PLANE0, plane);
+    count(plane[3] == 2.0);
+    return found;
+}
+
+void ReportCount(int found, int expected, const char *check)
+{
+    char text[96];
+    std::snprintf(text, sizeof(text), "%s (%d of %d)", check, found, expected);
+    Report(found == expected, text);
+}
+
+// A list keeps the state commands: compiling runs none of them, calling the list runs all. Each part takes a new context in
+// place of the one before (a window has one at a time), whose state is GL's defaults; the last one stays.
+void TestStateInDisplayLists(SDL_Window *window, SDL_GLContext *context)
+{
+    BeginGroup("state in display lists");
+    constexpr int COMMANDS = 27;
+    for (GLenum mode : {GLenum{GL_COMPILE}, GLenum{GL_COMPILE_AND_EXECUTE}}) {
+        SDL_GL_DestroyContext(*context);
+        *context = SDL_GL_CreateContext(window);
+        if (*context == nullptr) {
+            Report(false, "a new context", SDL_GetError());
+            return;
+        }
+        ReportCount(CountListedState(), 0, "the defaults differ from the list's values");
+        GLuint list = glGenLists(1);
+        glNewList(list, mode);
+        SetListedState();
+        glEndList();
+        if (mode == GL_COMPILE) {
+            ReportCount(CountListedState(), 0, "GL_COMPILE runs nothing");
+            glCallList(list);
+            ReportCount(CountListedState(), COMMANDS, "glCallList runs every command");
+        } else {
+            ReportCount(CountListedState(), COMMANDS, "GL_COMPILE_AND_EXECUTE runs every command");
+        }
+        Report(glGetError() == GL_NO_ERROR, "no GL error");
+        glDeleteLists(list, 1);
+    }
+}
+
+// An occlusion query in a list counts the draw between its two commands each time the list runs.
+void TestQueryInDisplayList()
+{
+    BeginGroup("a query in a display list");
+    GLuint query = 0;
+    glGenQueries(1, &query);
+    GLuint list = glGenLists(1);
+    glNewList(list, GL_COMPILE);
+    glBeginQuery(GL_SAMPLES_PASSED, query);
+    glEndQuery(GL_SAMPLES_PASSED);
+    glEndList();
+    Report(glIsQuery(query) == GL_FALSE, "compiling starts no query");
+    glCallList(list);
+    Report(glIsQuery(query) == GL_TRUE, "calling the list does");
+    Report(glGetError() == GL_NO_ERROR, "no GL error");
+    glDeleteLists(list, 1);
+    glDeleteQueries(1, &query);
+}
+
 }  // namespace
 
 int main()
@@ -1318,7 +1478,7 @@ int main()
         return 1;
 
     std::printf("gl_state: start\n");
-    status::Start("gl_state", 14, status::Display::OVER_GPU);
+    status::Start("gl_state", 16, status::Display::OVER_GPU);
     TestLighting();
     TestFog();
     TestTextureGeneration();
@@ -1333,6 +1493,8 @@ int main()
     TestLines();
     TestColorSum();
     TestQueries();
+    TestQueryInDisplayList();
+    TestStateInDisplayLists(window, &context);
     std::printf("gl_state: done, %d passed, %d failed, %d deviations\n", passed, failed, deviations);
     status::Finish();
 

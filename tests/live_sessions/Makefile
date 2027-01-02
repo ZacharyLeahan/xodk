@@ -5,7 +5,7 @@
 # console's clock may change. The runner works on copies of the xemu folders; on a console, use one whose accounts
 # and clock may change.
 XODK_TITLE := Live sessions test
-XODK_TITLE_ID := XO-987
+XODK_TITLE_ID := XK-987
 XODK_TITLE_VERSION := 1
 XODK_SOURCES := main.cpp
 

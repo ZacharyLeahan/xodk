@@ -39,6 +39,9 @@ constexpr int HEIGHT = 480;
 constexpr int DRAWS = 1000;
 constexpr int FRAMES = 5;
 constexpr int LONG_DRAWS = 100;
+// The index lists the chunk pattern draws in turn, and the indices of each: more than the processor's 128 KB cache.
+constexpr int CHUNKS = 256;
+constexpr int CHUNK_INDICES = 942;
 // The cells the draws spread over: 40 x 25 of 16 pixels.
 constexpr int CELL_COLUMNS = 40;
 constexpr int CELL = 16;
@@ -90,6 +93,8 @@ std::vector<uint16_t> cubeIndices;
 std::vector<Vertex> cubeTriangles;
 std::vector<Vertex> gridVertices;
 std::vector<uint16_t> gridIndices;
+// CHUNKS lists of the grid's first CHUNK_INDICES indices, one after the other.
+std::vector<uint16_t> chunkIndices;
 
 void BuildCube()
 {
@@ -149,6 +154,8 @@ void BuildGrid()
             gridIndices.insert(gridIndices.end(), quad, quad + 6);
         }
     }
+    for (int chunk = 0; chunk < CHUNKS; chunk++)
+        chunkIndices.insert(chunkIndices.end(), gridIndices.begin(), gridIndices.begin() + CHUNK_INDICES);
 }
 
 // --- GL objects
@@ -537,6 +544,78 @@ void DrawCombinerWirings(int draw)
     DrawCube();
 }
 
+// The same passes with the texture shader turned on and off before each, as a title does around its water.
+void DrawWiringsAfterTextureShader(int draw)
+{
+    glEnable(GL_TEXTURE_SHADER_NV);
+    glTexEnvi(GL_TEXTURE_SHADER_NV, GL_SHADER_OPERATION_NV, GL_TEXTURE_2D);
+    glDisable(GL_TEXTURE_SHADER_NV);
+    DrawCombinerWirings(draw);
+}
+
+// The same passes, every fourth a texture shader's draw that binds another texture while the shader is on.
+void DrawWiringsAndShaderBinds(int draw)
+{
+    if (draw % 4 != 3) {
+        DrawCombinerWirings(draw);
+        return;
+    }
+    LoadCellMatrix(draw);
+    glEnable(GL_TEXTURE_SHADER_NV);
+    glTexEnvi(GL_TEXTURE_SHADER_NV, GL_SHADER_OPERATION_NV, GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, textures[draw / 4 % 4]);
+    DrawCube();
+    glDisable(GL_TEXTURE_SHADER_NV);
+}
+
+// MANY_TEXTURES mipmapped textures, one a draw.
+constexpr int MANY_TEXTURES = 128;
+constexpr int MANY_TEXTURE_SIDE = 64;
+GLuint manyTextures[MANY_TEXTURES] = {};
+GLuint uploadedTexture = 0;
+
+void BeginManyTextures()
+{
+    BeginFixedFunction();
+    std::vector<uint32_t> texels(MANY_TEXTURE_SIDE * MANY_TEXTURE_SIDE, 0xFFC0A080u);
+    glGenTextures(1, &uploadedTexture);
+    glGenTextures(MANY_TEXTURES, manyTextures);
+    for (GLuint texture : manyTextures) {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_S3TC_DXT1_EXT, MANY_TEXTURE_SIDE, MANY_TEXTURE_SIDE, 0, GL_BGRA, GL_UNSIGNED_BYTE,
+                     texels.data());
+    }
+    glEnable(GL_TEXTURE_2D);
+}
+
+void EndManyTextures()
+{
+    glDeleteTextures(MANY_TEXTURES, manyTextures);
+    glDeleteTextures(1, &uploadedTexture);
+    glDisable(GL_TEXTURE_2D);
+    EndFixedFunction();
+}
+
+void DrawManyTextures(int draw)
+{
+    LoadCellMatrix(draw);
+    glBindTexture(GL_TEXTURE_2D, manyTextures[draw % MANY_TEXTURES]);
+    DrawCube();
+}
+
+// The same after one small texture was uploaded, as a title that streams its textures does.
+void DrawManyTexturesAfterUpload(int draw)
+{
+    if (draw == 0) {
+        const uint32_t texels[4] = {};
+        glBindTexture(GL_TEXTURE_2D, uploadedTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_BGRA, GL_UNSIGNED_BYTE, texels);
+    }
+    DrawManyTextures(draw);
+}
+
 void DrawWithCombinerConstants(int draw)
 {
     LoadCellMatrix(draw);
@@ -829,6 +908,21 @@ void DrawGridIndices(int draw)
                         gridIndices.data());
 }
 
+// A static mesh in chunks, each with its own indices: they are never in the processor's cache when drawn.
+void DrawGridChunk(int draw)
+{
+    LoadCellMatrix(draw);
+    glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridVertices.size() - 1), CHUNK_INDICES, GL_UNSIGNED_SHORT,
+                        &chunkIndices[static_cast<size_t>(draw % CHUNKS) * CHUNK_INDICES]);
+}
+
+// The same draw with one list of indices, in the cache after the first.
+void DrawGridChunkCached(int draw)
+{
+    LoadCellMatrix(draw);
+    glDrawRangeElements(GL_TRIANGLES, 0, static_cast<GLuint>(gridVertices.size() - 1), CHUNK_INDICES, GL_UNSIGNED_SHORT, chunkIndices.data());
+}
+
 void DrawGridElementBuffer(int draw)
 {
     LoadCellMatrix(draw);
@@ -948,6 +1042,10 @@ const Pattern PATTERNS[] = {
     {"program_switch", BeginProgramConstants, DrawWithProgramSwitch, EndProgram, DRAWS, 36},
     {"combiner_constants", BeginCombinerPattern, DrawWithCombinerConstants, EndCombinerPattern, DRAWS, 36},
     {"combiner_wirings", BeginCombinerPattern, DrawCombinerWirings, EndCombinerPattern, DRAWS, 36},
+    {"wirings_texture_shader", BeginCombinerPattern, DrawWiringsAfterTextureShader, EndCombinerPattern, DRAWS, 36},
+    {"wirings_shader_binds", BeginCombinerPattern, DrawWiringsAndShaderBinds, EndCombinerPattern, DRAWS, 36},
+    {"many_textures", BeginManyTextures, DrawManyTextures, EndManyTextures, MANY_TEXTURES, 36},
+    {"many_textures_upload", BeginManyTextures, DrawManyTexturesAfterUpload, EndManyTextures, MANY_TEXTURES, 36},
     {"title_mix", BeginTitleMix, DrawTitleMix, EndTitleMix, DRAWS, 36},
     {"program_fixed_alternate", BeginProgramFixedAlternate, DrawProgramFixedAlternate, EndProgramFixedAlternate, DRAWS, 36},
     {"program_fixed_stages", BeginProgramFixedAlternate, DrawProgramFixedStages, EndProgramFixedAlternate, DRAWS, 36},
@@ -956,6 +1054,8 @@ const Pattern PATTERNS[] = {
     {"buffer_arrays", BeginBufferArrays, DrawBufferArrays, EndFixedFunction, DRAWS, 36},
     {"long_indices", BeginGrid, DrawGridIndices, EndFixedFunction, LONG_DRAWS, 6144},
     {"long_element_buffer", BeginGridElementBuffer, DrawGridElementBuffer, EndFixedFunction, LONG_DRAWS, 6144},
+    {"chunk_indices", BeginGrid, DrawGridChunk, EndFixedFunction, CHUNKS, CHUNK_INDICES},
+    {"chunk_indices_cached", BeginGrid, DrawGridChunkCached, EndFixedFunction, CHUNKS, CHUNK_INDICES},
     {"model_arrays", BeginModelArrays, DrawModelArrays, EndModelArrays, LONG_DRAWS, 1089},
     {"model_arrays_locked", BeginModelArrays, DrawModelArraysLocked, EndModelArrays, LONG_DRAWS - LONG_DRAWS % 3, 1089},
     {"model_arrays_written", BeginModelWritten, DrawModelWritten, EndModelArrays, LONG_DRAWS, 1089},

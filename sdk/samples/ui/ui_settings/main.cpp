@@ -104,6 +104,7 @@ void StartTyping(Screen &screen)
     screen.name.text = screen.settings.name;
     screen.name.caret = screen.name.text.size();
     ui::OpenKeyboard(screen.keyboard, ui::KeyboardLayout::TEXT, screen.name.text.empty());
+    screen.keyboard.title = "NAME";
     screen.typing = true;
 }
 
@@ -197,8 +198,8 @@ void DrawButtons(const Screen &screen, const ui::Panel &panel)
     ui::DrawBoxButton(buttons[1], "RESET", screen.onButtons && screen.button == 1);
 }
 
-// The legend: the keyboard's while typing, else what the selected row takes.
-// The hints in a list kept between frames: it allocates nothing once grown.
+// The legend: the keyboard's while typing, else what the selected row takes. The list is kept between frames: it allocates nothing
+// once grown.
 const std::vector<ui::Hint> &FindHints(const Screen &screen)
 {
     static std::vector<ui::Hint> hints;
@@ -232,12 +233,10 @@ void Draw(Screen &screen)
         std::vector<ui::Field> fields = MakeFields(screen);
         ui::DrawForm(formArea, fields, screen.form, ROW_HEIGHT, !screen.onButtons);
     }
-    if (screen.typing) {
-        float keyboardY = formArea.y + ROW_HEIGHT + 12;
-        ui::DrawKeyboard(ui::PlaceKeyboard(screen.keyboard, ui::Rect{panel.x, keyboardY, panel.width, 0}, keyboardY, false), screen.keyboard, false);
-    } else {
-        DrawButtons(screen, panel);
-    }
+    DrawButtons(screen, panel);
+    // The keyboard over the screen, with the name being typed in its preview; its hints are the legend's.
+    if (screen.typing)
+        ui::DrawModalKeyboard(screen.keyboard, screen.name, false);
     if (screen.savedNotice || screen.leaveQuestion) {
         ui::Dialog dialog;
         dialog.kind = screen.savedNotice ? ui::DialogKind::NOTICE : ui::DialogKind::QUESTION;

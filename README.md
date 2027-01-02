@@ -1,7 +1,8 @@
 > [!IMPORTANT]
-> This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases), then follow [Getting started](#getting-started).
-
-<p align="center"><img src="docs/images/xodk_lineage.svg" alt="nxdk, nxdk-pdclib, xgu, nxdk-sdl3, nxdk-gles11, nxdk-audio, LLVM 21, picolibc, SDL 3.4, lwIP, Mbed TLS, FreeType, Modern DOS, XODK's own OpenGL, video, audio, shaders, UI, debugging, Performance Profiler and Xbox Live, and OXOS flowing into XODK" width="100%"></p>
+> <a href="https://discord.gg/8zApSbvTpZ"><img align="left" width="76" hspace="14" src="docs/images/discord_oxos_xodk.png" alt="OXOS and XODK"></a>
+>
+> - **[Join the OXOS and XODK Discord server](https://discord.gg/8zApSbvTpZ)**
+> - This repository contains the SDK's source code - Get the pre-built SDK from [XODK releases](https://github.com/kooscode/xodk/releases), then follow [Getting started](#getting-started).
 
 <h1 align="center">XODK</h1>
 <p align="center"><b>The Xbox Open Development Kit</b> &nbsp;·&nbsp; pronounced <i>“exotic”</i>: /ɪɡˈzɒtɪk/, <b>ig-ZOT-ik</b></p>
@@ -17,11 +18,11 @@
 </tr>
 <tr>
 <td align="center" valign="middle"><img src="docs/images/multi_platform.png" alt="Multi-platform support: Windows, macOS and Linux" width="430"></td>
-<td align="center" valign="middle"><a href="https://xb.live"><img src="https://xb.live/icon.png" alt="XB Live" height="130"></a><br><b><a href="https://xb.live">XB LIVE</a></b></td>
+<td align="center" valign="middle"><a href="https://xb.live"><img align="middle" src="https://xb.live/icon.png" alt="XB LIVE" width="110"></a> &nbsp; <a href="https://insignia.live"><img align="middle" src="https://insignia.live/img/logo.svg" alt="Insignia" width="80"></a> &nbsp; <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live"><img align="middle" src="docs/images/xodk_live.svg" alt="XODK Live" width="170"></a><br><b><a href="https://xb.live">XB LIVE</a> &nbsp;·&nbsp; <a href="https://insignia.live">Insignia</a> &nbsp;·&nbsp; <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a></b></td>
 </tr>
 <tr>
 <td valign="top"><sub>Develop, debug and profile original Xbox titles on Windows, macOS or Linux, and target xemu or console hardware, with remote deployment, debugging and profiling, and automated xemu set-up.</sub></td>
-<td valign="top"><sub>Xbox Live for homebrew titles: sign-in, matchmaking, friends, invitations and leaderboards (<a href="sdk/docs/live.md">guide</a>). Sign up for the Xbox Live revival service <a href="https://xb.live">XB LIVE</a>.</sub></td>
+<td valign="top"><sub>Xbox Live for homebrew titles: sign-in, matchmaking, friends, invitations, messages and leaderboards (<a href="sdk/docs/live.md">guide</a>), with a dedicated development server, <a href="sdk/docs/live.md#a-service-to-develop-against-xodk-live">XODK Live</a>, free for developers to test on. XODK Dash switches a console between it, Insignia and <a href="https://xb.live">XB LIVE</a>, and manages friends on all three.</sub></td>
 </tr>
 </table>
 
@@ -53,8 +54,10 @@
 - **Files:** saves a power cut can't break, INI, JSON and zip.
 - **Title helpers:** sound effects, on-screen text and per-pass GPU timing.
 - **Network:** sockets, TLS and HTTPS.
-- **Xbox Live:** sign-in, sessions between consoles, friends, invitations and leaderboards ([guide](sdk/docs/live.md)).
+- **Xbox Live:** sign-in, sessions between consoles, friends, invitations, messages and leaderboards; for dashboards,
+  profiles and console registration ([guide](sdk/docs/live.md)).
 - **Disc images:** `make iso` builds a disc image of the title that xemu or an ISO launcher can mount.
+- **Title icons:** `XODK_TITLE_IMAGE` puts a picture into the XBE as its title image, which dashboards show beside the title.
 - **Performance guide:** real-console timings, plus the GPU traps xemu misses ([`PERFORMANCE.md`](sdk/PERFORMANCE.md), with an
   [effects cookbook](sdk/docs/effects.md)).
 - **Built for AI agents:** steering docs ([`AGENTS.md`](sdk/AGENTS.md), [`agents/`](sdk/agents/)) for building, deploying, debugging and profiling a title unattended.
@@ -67,7 +70,8 @@ Debugging over the network or serial needs the **[OXOS](https://github.com/koosc
 - **VS Code extension:** ships with the SDK; lists consoles and xemu sessions, with Deploy, Screenshot, Virtual Controller,
   Enable Debugger and Power Off on each
 - **Attach Debugger:** retail titles built with XDK 4721 onwards over the network (earlier ones over serial)
-- **XODK Debug Dash:** the same feel as the XDK's debug dashboard; receives and launches builds
+- **XODK Debug Dash:** the same feel as the XDK's debug dashboard; receives and launches builds, switches the console between
+  Xbox Live services and manages their profiles, friends and messages ([guide](sdk/tools/xodk_dash/README.md))
 - **gdb:** plain `gdb-multiarch` over the network or serial (`make debug`), so any gdb front end works: CLion, Emacs, scripts
 - **Screenshots:** VS Code or `xodk screenshot` (OXOS 0.6.8 or later)
 - **Virtual Controller:** VS Code or `xodk pad`, any port, buttons held for chords (a console needs OXOS 0.6.10's remote pad)
@@ -251,7 +255,7 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 </tr>
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_transitions/"><img src="sdk/samples/graphics_opengl/gl_transitions/screenshot.png" alt="gl_transitions" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_transitions/">gl_transitions</a></b><br><sub>screen transitions: melt, flip, dust to dust, shatter, wipes and more</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/graphics_opengl/gl_god_rays/"><img src="sdk/samples/graphics_opengl/gl_god_rays/screenshot.png" alt="gl_god_rays" width="300" height="225"></a><br><b><a href="sdk/samples/graphics_opengl/gl_god_rays/">gl_god_rays</a></b><br><sub>god rays through a misty forest at 720p, in register combiners</sub></td>
 <td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>
@@ -297,7 +301,7 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/audio/audio_stream/"><img src="sdk/samples/audio/audio_stream/screenshot.png" alt="audio_stream" width="300" height="225"></a><br><b><a href="sdk/samples/audio/audio_stream/">audio_stream</a></b><br><sub>an ADPCM stream on an APU voice</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/audio/audio_synth/"><img src="sdk/samples/audio/audio_synth/screenshot.png" alt="audio_synth" width="300" height="225"></a><br><b><a href="sdk/samples/audio/audio_synth/">audio_synth</a></b><br><sub>a polyphonic synth on hardware voices and their envelopes</sub></td>
-<td width="33%"><img src="docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/audio/sound_effects/"><img src="sdk/samples/audio/sound_effects/screenshot.png" alt="sound_effects" width="300" height="225"></a><br><b><a href="sdk/samples/audio/sound_effects/">sound_effects</a></b><br><sub>one-shot and looping effects in Xbox ADPCM on a voice pool</sub></td>
 </tr>
 </table>
 
@@ -352,7 +356,11 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 <tr>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/live/live_sign_in/"><img src="sdk/samples/live/live_sign_in/screenshot.png" alt="live_sign_in" width="300" height="225"></a><br><b><a href="sdk/samples/live/live_sign_in/">live_sign_in</a></b><br><sub>signing a stored user in to Xbox Live</sub></td>
 <td align="left" valign="top" width="33%"><a href="sdk/samples/live/live_session/"><img src="sdk/samples/live/live_session/screenshot.png" alt="live_session" width="300" height="225"></a><br><b><a href="sdk/samples/live/live_session/">live_session</a></b><br><sub>hosting a session, and searching, joining and sockets between two consoles</sub></td>
-<td align="left" valign="top" width="33%"><a href="sdk/samples/live/live_friends/"><img src="sdk/samples/live/live_friends/screenshot.png" alt="live_friends" width="300" height="225"></a><br><b><a href="sdk/samples/live/live_friends/">live_friends</a></b><br><sub>a friends list with states, requests and invitations, and a leaderboard</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/live/live_friends/"><img src="sdk/samples/live/live_friends/screenshot.png" alt="live_friends" width="300" height="225"></a><br><b><a href="sdk/samples/live/live_friends/">live_friends</a></b><br><sub>a friends list with states, requests by gamertag and invitations, and a leaderboard</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/live/live_messages/"><img src="sdk/samples/live/live_messages/screenshot.png" alt="live_messages" width="300" height="225"></a><br><b><a href="sdk/samples/live/live_messages/">live_messages</a></b><br><sub>the inbox: text messages read, sent and answered, friend requests and invitations</sub></td>
+<td align="left" valign="top" width="33%"><a href="sdk/samples/live/live_account/"><img src="sdk/samples/live/live_account/screenshot.png" alt="live_account" width="300" height="225"></a><br><b><a href="sdk/samples/live/live_account/">live_account</a></b><br><sub>for a dashboard: a console registered, gamertags created, recovered and deleted</sub></td>
 </tr>
 </table>
 

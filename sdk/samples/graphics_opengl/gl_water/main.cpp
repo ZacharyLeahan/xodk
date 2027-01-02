@@ -348,6 +348,7 @@ bool IsQuit(const SDL_Event &event)
     return event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE;
 }
 
+// The vertex program, or 0 (with the reason on the debug output) when it does not assemble.
 GLuint LoadProgram()
 {
     GLuint program = 0;
@@ -356,8 +357,11 @@ GLuint LoadProgram()
     glProgramStringARB(GL_VERTEX_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB, static_cast<GLsizei>(std::strlen(WATER_PROGRAM)), WATER_PROGRAM);
     GLint errorPosition = -1;
     glGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &errorPosition);
-    if (errorPosition != -1)
-        std::printf("gl_water: %s\n", reinterpret_cast<const char *>(glGetString(GL_PROGRAM_ERROR_STRING_ARB)));
+    if (errorPosition != -1) {
+        std::printf("gl_water: the vertex program: %s\n", reinterpret_cast<const char *>(glGetString(GL_PROGRAM_ERROR_STRING_ARB)));
+        glDeleteProgramsARB(1, &program);
+        return 0;
+    }
     return program;
 }
 
@@ -388,6 +392,8 @@ int main()
     GLuint grid = MakeWaterGrid();
     GLuint ripples = MakeRipples();
     GLuint program = LoadProgram();
+    if (program == 0)
+        return 1;
     gl::FrameStatistics *statistics = gl::CreateFrameStatistics({.reportSeconds = 1.0f, .name = "gl_water"});
     const GLfloat sunlight[4] = {1.0f, 0.9f, 0.75f, 1.0f};
     const GLfloat ambient[4] = {0.3f, 0.32f, 0.4f, 1.0f};

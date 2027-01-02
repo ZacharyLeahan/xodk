@@ -64,6 +64,11 @@ want it their way, that is fine: do it their way.
   `sdk/AGENTS.md` and check every per-frame call against them, including how XODK implements it (a GL call may take a CPU path). Measure
   the frame rate before showing anything that moves. A transitions helper that called `glCopyTexSubImage2D` each frame (a CPU read-back
   the guide forbids) ran at 4 fps.
+- **Title IDs:** XODK's own titles (samples, tests, XODK Dash) and OXOS's use `XK-`; `hello_world` and titles
+  without an ID have `XO-`. Developers choose a prefix of their own, none of those listed at
+  https://xboxdevwiki.net/Xbe#Title_ID and neither `XK` nor `XO`; the guides' examples use `AB-`.
+  A new sample or test takes a free `XK-` number below 1000 (`git grep -h XODK_TITLE_ID`), never XK-010, a retail kiosk
+  disc's ID.
 - **C++23 for everything XODK owns**, imported code and samples included; only unchanged upstream code in `third_party/` stays C. Code that
   comes into `src/` or `sdk/samples/` is converted to C++23 and to the style guide right away, never left as it was "for now". Per the style
   guide:
@@ -105,6 +110,8 @@ conversion in CONTROL0 applying to every texture of the draw, a texture stage ru
 
 **Speed and memory findings go into [`sdk/PERFORMANCE.md`](sdk/PERFORMANCE.md)** (it ships in the SDK): every measured gain or cost
 on a console (what changed, the numbers, which title), so title developers and later agents start from what is known.
+Each point there is a numbered heading people link to (`### 5.15 ...`): a new one goes at the end of its section, and no number or
+heading changes.
 
 ## The canvas, XODK UI and the GPU's other clients
 XODK UI (`src/ui`) draws on the canvas (`src/graphics/canvas`); XODK Dash and many samples are built on both, so a change
@@ -145,8 +152,8 @@ seconds after it settles.
 - **USB:** a hub walk (`usb::PollHubs`) runs on the calling thread and blocks 350 to 500 ms for each device it sets up
   (on a 1.6: the console's hub 485 ms, a pad 344 ms, the ports reporting 0.5 s after the host starts). Start-up waits
   at least 0.7 s for them (`sdl_joystick.cpp`, `gamepad.cpp`); a pad found later stalls the frame that polls. Walking
-  the hubs on a thread of its own would end that, but the USB library and the XID driver's device list have no locks
-  yet.
+  the hubs on a thread of its own would end that: the USB host has a lock (`src/input/usb/host_lock.h`), the XID
+  driver's device list does not.
 
 ## The profiler
 The profiler has three parts, and a change to one is checked against the others:

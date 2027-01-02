@@ -578,7 +578,7 @@ private:
             Reply(426, "Connection lost");
             return;
         }
-        MarkFilesChanged();
+        MarkFilesChanged(file_system::FormatDrivePath(parts));
         Log(LogKind::SUCCESS, "%s stored %s (%lld bytes)", peer.c_str(), file_system::FormatFtpPath(parts).c_str(), static_cast<long long>(total));
         Reply(226, "Stored %lld bytes", static_cast<long long>(total));
     }
@@ -596,7 +596,7 @@ private:
             Reply(550, "%s", file_system::DescribeError(error).c_str());
             return;
         }
-        MarkFilesChanged();
+        MarkFilesChanged(file_system::FormatDrivePath(parts));
         Log(LogKind::SUCCESS, "%s deleted %s", peer.c_str(), path.c_str());
         Reply(250, "Deleted");
     }
@@ -612,7 +612,7 @@ private:
             Reply(550, "%s", file_system::DescribeError(error).c_str());
             return;
         }
-        MarkFilesChanged();
+        MarkFilesChanged(file_system::FormatDrivePath(parts));
         Log(LogKind::SUCCESS, "%s made %s", peer.c_str(), path.c_str());
         Reply(257, "\"%s\" created", path.c_str());
     }
@@ -650,7 +650,8 @@ private:
             Reply(550, "%s", file_system::DescribeError(error).c_str());
             return;
         }
-        MarkFilesChanged();
+        MarkFilesChanged(file_system::FormatDrivePath(renameFrom));
+        MarkFilesChanged(file_system::FormatDrivePath(parts));
         Log(LogKind::SUCCESS, "%s moved %s -> %s%s", peer.c_str(), from.c_str(), to.c_str(), copied ? " (copied across drives, then deleted)" : "");
         Reply(250, "Renamed");
     }
@@ -743,24 +744,18 @@ private:
 
     // SITE TITLES: the title folders and their titles as the TITLES tab lists them, one per line between "200-" and "200
     // End", fields separated by tabs:
-    //     folder<TAB>E:\XODK-DEV<TAB>deploy        a title folder ("deploy" for the deploy folder, else "other")
+    //     scan<TAB>loading<TAB>120<TAB>850               how far the list is read: "loading" while the dash still reads
+    //                                                    the folders (entries read, entries listed), "complete" when the
+    //                                                    titles below are all there are. A dash from before sends no
+    //                                                    such line, and a tool from before skips it
+    //     folder<TAB>E:\XODK-DEV<TAB>deploy<TAB>available   a title folder: "deploy" for the deploy folder, else "other";
+    //                                                    "unavailable" when it cannot be listed (no such drive or folder)
     //     title<TAB>E:\XODK-DEV<TAB>E:\XODK-DEV\demo\default.xbe<TAB>NAME   a title: its title folder, its XBE, its name
+    // An XBE directly in a title folder is a title too: its XBE's folder is then the title folder itself. The answer
+    // is the text the main thread made of its list last (titles::FormatTitlesReply): no list is read or copied here.
     void Titles()
     {
-        auto clean = [](std::string text) {
-            for (char &character : text) {
-                if (character == '\t' || character == '\r' || character == '\n')
-                    character = ' ';
-            }
-            return text;
-        };
-        const settings::DashSettings dashSettings = settings::Get();
-        std::string reply = "200-Titles\r\n";
-        for (const std::string &folder : dashSettings.titleFolders)
-            reply += " folder\t" + folder + "\t" + (dashSettings.IsDeployFolder(folder) ? "deploy" : "other") + "\r\n";
-        for (const titles::InstalledTitle &title : titles::GetPublished())
-            reply += " title\t" + title.location + "\t" + title.path + "\t" + clean(title.name) + "\r\n";
-        reply += "200 End\r\n";
+        std::string reply = titles::GetPublishedReply();
         SendAll(control, reply.data(), reply.size());
     }
 

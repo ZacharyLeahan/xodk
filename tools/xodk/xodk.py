@@ -72,7 +72,8 @@ held=1 while one is held for gdb now, peer the attached gdb's address), and in w
 discovery answer), which does not stop the console; `monitor info` only when that has no answer. --wait-for-title watches
 the same way and stops the console once, to read the frame.
 console: the launcher's FTP side for XODK's VS Code extension: `info` prints its SITE INFO facts, the dev builds in
-the deploy folder and XODK Dash's title folders with their titles (SITE TITLES) as JSON, `deploy-folder` makes one of
+the deploy folder and XODK Dash's title folders with their titles (SITE TITLES) as JSON (titlesComplete false while
+the dash still reads them; --wait-for-titles SECONDS waits for the whole list), `deploy-folder` makes one of
 the title folders the deploy folder, `launch` starts a dev build or any XBE or folder by its path (F:\\Games\\x\\default.xbe, a
 folder's default.xbe) through the launcher's FTP server, or through the debugger (`monitor launch`) when the launcher
 does not answer, `dash` starts XODK Debug Dash the same way (ending the title that runs; OXOS's FTP server when the
@@ -1105,34 +1106,67 @@ def remote_deploy_folder(arguments, facts):
     return DEFAULT_DEPLOY_FOLDER, ftp_path(DEFAULT_DEPLOY_FOLDER)
 
 
-def console_titles(ftp):
-    """XODK Dash's title folders and their titles (SITE TITLES) as [{folder, deploy, titles: [{folder, xbes: [{path,
-    name}]}]}], each title folder's titles grouped by their own folder; None when the launcher does not answer it."""
+def read_console_titles(ftp):
+    """XODK Dash's answer to SITE TITLES as (folders, scan). folders: [{folder, deploy, available, titles: [{folder,
+    xbes: [{path, name}]}], xbes: [{path, name}]}], each title folder's titles grouped by their own folder and the XBEs
+    directly in it, which have none, in its own xbes; available is false for a title folder the dash cannot list (no
+    such drive or folder; a dash that does not say is taken to list it). scan: {complete, read, entries}: whether the
+    dash has read all its title folders hold (its "scan" line: a dash reads them a piece at a time, and lists what it
+    has so far), and how many of the entries it has read; a dash from before sends no such line and lists everything
+    it has, so it counts as complete. None when the launcher does not answer SITE TITLES."""
     try:
         answer = ftp.sendcmd("SITE TITLES")
     except ftplib.Error:
         return None
     folders = []
+    scan = {"complete": True, "read": 0, "entries": 0}
     for line in answer.splitlines()[1:-1]:
         fields = line.strip().split("\t")
-        if fields[0] == "folder" and len(fields) >= 3:
-            folders.append({"folder": fields[1], "deploy": fields[2] == "deploy", "titles": []})
+        if fields[0] == "scan" and len(fields) >= 2:
+            counts = [int(field) if field.isdigit() else 0 for field in fields[2:4]] + [0, 0]
+            scan = {"complete": fields[1] != "loading", "read": counts[0], "entries": counts[1]}
+        elif fields[0] == "folder" and len(fields) >= 3:
+            folders.append({"folder": fields[1], "deploy": fields[2] == "deploy", "available": fields[3:4] != ["unavailable"], "titles": [],
+                            "xbes": []})
         elif fields[0] == "title" and len(fields) >= 4:
             location = next((each for each in folders if each["folder"].lower() == fields[1].lower()), None)
             if location is None:
                 continue
             title_folder = fields[2].rsplit("\\", 1)[0]
+            if title_folder.lower() == location["folder"].lower():
+                location["xbes"].append({"path": fields[2], "name": fields[3]})
+                continue
             title = next((each for each in location["titles"] if each["folder"] == title_folder), None)
             if title is None:
                 title = {"folder": title_folder, "xbes": []}
                 location["titles"].append(title)
             title["xbes"].append({"path": fields[2], "name": fields[3]})
-    return folders
+    return folders, scan
+
+
+def console_titles(ftp):
+    """The title folders of read_console_titles alone; None when the launcher does not answer SITE TITLES."""
+    answer = read_console_titles(ftp)
+    return None if answer is None else answer[0]
+
+
+def wait_for_console_titles(ftp, seconds, pause=0.5):
+    """read_console_titles, asked again until the dash has read all its title folders hold or seconds have passed
+    (0: asked once). The answer it ends with, complete or not; None when the launcher does not answer SITE TITLES."""
+    deadline = time.monotonic() + seconds
+    while True:
+        answer = read_console_titles(ftp)
+        if answer is None or answer[1]["complete"] or time.monotonic() >= deadline:
+            return answer
+        time.sleep(pause)
 
 
 def console_info(arguments):
     """Prints the launcher's facts (SITE INFO), the dev builds in the deploy folder and the title folders with their
-    titles (SITE TITLES; for an older dash, the deploy folder's builds) as one line of JSON."""
+    titles (SITE TITLES; for an older dash, the deploy folder's builds) as one line of JSON. titlesComplete is false
+    while the dash still reads its title folders: titleFolders then holds what it has read so far (titlesRead of
+    titlesEntries entries). --wait-for-titles SECONDS asks again until the list is complete, and says so on the error
+    output when it is not by then."""
     with open_console_ftp(arguments) as ftp:
         facts = console_facts(ftp)
         folder, remote = remote_deploy_folder(arguments, facts)
@@ -1141,11 +1175,19 @@ def console_info(arguments):
             builds = sorted(name for name, entry in ftp.mlsd(remote) if entry.get("type") == "dir" and name not in (".", ".."))
         except ftplib.Error:
             pass
-        title_folders = console_titles(ftp) if facts else None
-        if title_folders is None:
+        wait = getattr(arguments, "wait_for_titles", 0) or 0
+        answer = wait_for_console_titles(ftp, wait) if facts else None
+        scan = {"complete": True, "read": 0, "entries": 0}
+        if answer is None:
             title_folders = [{"folder": folder, "deploy": True, "titles": [
                 {"folder": f"{folder}\\{name}", "xbes": [{"path": f"{folder}\\{name}\\default.xbe", "name": name}]} for name in builds]}]
+        else:
+            title_folders, scan = answer
+        if wait and not scan["complete"]:
+            say(f"the dash was still reading its title folders after {wait:g} s ({scan['read']} of {scan['entries']} entries read): "
+                "the title list is incomplete")
         print(json.dumps({"facts": facts, "deployFolder": folder, "builds": builds, "titleFolders": title_folders,
+                          "titlesComplete": scan["complete"], "titlesRead": scan["read"], "titlesEntries": scan["entries"],
                           "greeting": ftp.getwelcome()}), flush=True)
 
 
@@ -3062,7 +3104,7 @@ PROFILE_FINDING_RULES = {
                                capture_more="bin/xodk profile capture --for draws"),
     "gpu_bound": _finding_rule("bottleneck", "medium", "docs/profiler.md#gpu-frame", "samples/perf_profiler/gpu_overdraw",
                                ["Capture a GPU frame (--for gpu) and inspect its passes and most expensive draws."],
-                               {"minSwapWaitShare": 0.25, "minGpuShare": 0.75}, confidence="inferred",
+                               {"minSwapWaitShare": 0.25, "minGpuShare": 0.75, "minWaitShare": 0.05, "minFinishWaitShare": 0.5}, confidence="inferred",
                                capture_more="bin/xodk profile capture --for gpu"),
     "push_buffer_waits": _finding_rule("bottleneck", "medium", "docs/profiler.md#draw-calls", "samples/perf_profiler/draw_calls",
                                        ["Reserve larger push buffer blocks or raise gpu::SetPushBufferSize."],
@@ -3234,7 +3276,7 @@ PROFILE_FINDING_MEANINGS = {
     'hitches': 'The longest frame is a spike well above the budget while most frames stay within it.',
     'headroom': 'The average frame is well under budget and no frame missed it.',
     'cpu_bound': 'Frames miss budget while the CPU is busy and the CPU waits little for the GPU.',
-    'gpu_bound': 'The GPU frame time or the swap wait is close to the frame time while frames miss budget.',
+    'gpu_bound': 'The GPU frame time or the swap wait is close to the frame time while frames miss budget, and the CPU waits for the GPU, or glFinish or glFinishFenceNV takes half the frame.',
     'push_buffer_waits': 'The CPU waits for room in the GPU push buffer during the frame.',
     'staging_waits': 'The CPU waits for room in the array staging ring during the frame.',
     'span_dominates': 'One named span takes a large share of the frame with its own work (self time).',
@@ -6265,19 +6307,38 @@ def profile_diagnose(capture, report, raw_draws=None, count_series=None, cycles=
             cpu_dominates = self_frame >= rule("span_dominates")["minSelfMsPerFrame"] and self_frame / average >= rule("span_dominates")["minShare"]
         push_wait_ms = wait_per_frame("push buffer room")[1] + wait_per_frame("staging room")[1]
         gpu_waits = push_wait_ms >= rule("push_buffer_waits")["minMsPerFrame"]
+        # The GPU's time runs from a frame's first command to its last, so it includes the GPU waiting for the CPU to send
+        # more. When the GPU is what is slow, the CPU waits for it somewhere: a CPU that hardly waits is itself the limit.
+        cpu_wait_ms = sum(entry["milliseconds"] for entry in waits.values()) / count if count else 0.0
+        gpu_starved = "swap" in waits and cpu_wait_ms < average * rule("gpu_bound")["minWaitShare"]
+        # A CPU that stands in glFinish or a fence's finish for most of the frame waits for the GPU, whichever span it is in.
+        finish_waits = {name: wait_per_frame(name)[1] for name in ("glFinish", "glFinishFenceNV")}
+        finish_wait_ms = sum(finish_waits.values())
+        gpu_finishes_late = average > 0 and finish_wait_ms >= average * rule("gpu_bound")["minFinishWaitShare"]
         if over_budget > 0 and average > budget * 1.02:
-            if gpu_waits or (not cpu_dominates and ((gpu_available and gpu_average >= average * rule("gpu_bound")["minGpuShare"])
-                                                   or swap_wait >= average * rule("gpu_bound")["minSwapWaitShare"])):
+            gpu_fills_frame = gpu_available and gpu_average >= average * rule("gpu_bound")["minGpuShare"]
+            swap_waits = swap_wait >= average * rule("gpu_bound")["minSwapWaitShare"]
+            if gpu_waits or gpu_finishes_late or (not cpu_dominates and not gpu_starved and (gpu_fills_frame or swap_waits)):
                 extra = {"captureMore": "bin/xodk profile capture --for gpu"} if not (report.get("capturedFrame") or {}).get("draws") else {}
-                add("gpu_bound", f"GPU-bound: {gpu_average:.1f} ms of GPU time a frame against {average:.1f} ms a frame"
-                    + (f", with {push_wait_ms:.1f} ms of GPU waits" if gpu_waits else ""),
-                    evidence=[{"metric": "gpu.averageMilliseconds", "value": round(gpu_average, 2),
-                               "threshold": round(average * rule("gpu_bound")["minGpuShare"], 2)}], **extra)
+                if gpu_finishes_late:
+                    longest_wait = max(finish_waits, key=finish_waits.get)
+                    add("gpu_bound", f"GPU-bound: the CPU waits {min(finish_wait_ms, average):.1f} ms of the {average:.1f} ms frame for the GPU to finish",
+                        evidence=[{"metric": f"waits.{longest_wait}.msPerFrame", "value": round(finish_waits[longest_wait], 2),
+                                   "threshold": round(average * rule("gpu_bound")["minFinishWaitShare"], 2)}], where=[longest_wait], **extra)
+                else:
+                    add("gpu_bound", f"GPU-bound: {gpu_average:.1f} ms of GPU time a frame against {average:.1f} ms a frame"
+                        + (f", with {push_wait_ms:.1f} ms of GPU waits" if gpu_waits else ""),
+                        evidence=[{"metric": "gpu.averageMilliseconds", "value": round(gpu_average, 2),
+                                   "threshold": round(average * rule("gpu_bound")["minGpuShare"], 2)}], **extra)
             else:
                 extra = {}
                 if report["draws"].get("count", 0) == 0 or cpu.get("samples", 0) == 0:
                     extra["captureMore"] = "bin/xodk profile capture --for draws"
-                add("cpu_bound", f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, with the CPU busy",
+                summary = f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, with the CPU busy"
+                if gpu_starved and gpu_fills_frame:
+                    summary = (f"CPU-bound: {average:.1f} ms a frame against a {budget:g} ms budget, and the CPU waits {cpu_wait_ms:.2f} ms of it for the GPU; "
+                               f"the GPU's {gpu_average:.1f} ms a frame include its waits for commands")
+                add("cpu_bound", summary,
                     evidence=[{"metric": "waits.swap.msPerFrame", "value": round(swap_wait, 2),
                                "threshold": round(average * rule("cpu_bound")["maxSwapWaitShare"], 2)}], **extra)
         for wait_name, rule_id in (("push buffer room", "push_buffer_waits"), ("staging room", "staging_waits")):
@@ -10873,6 +10934,10 @@ def xemu_start(arguments):
             except (OSError, ValueError) as error:
                 fail(f"xemu did not start: its QMP server does not answer ({error or 'timed out'}); see {run / 'xemu.log'}")
             for forward, answer in zip(forwards, answers):
+                if "unrecognized netdev id" in answer:
+                    # xemu starts without a network when it cannot bind a port its settings file forwards.
+                    fail(f"xemu has no network: another program holds a port it forwards to the console (FTP {arguments.ftp_port}, HTTP "
+                         f"{arguments.http_port}, FTP's passive ports {arguments.ftp_passive_ports}); start it again, or name other ports")
                 if answer.strip():
                     fail(f"xemu could not forward {forward}: {answer.strip()}")
     except BaseException:
@@ -12496,6 +12561,10 @@ def main():
                                                              ": picks its console's launcher when several answer"))
         if name == "dash":
             sub.add_argument("--timeout", type=float, default=40, help="seconds for the launchers to come up, together")
+        if name == "info":
+            sub.add_argument("--wait-for-titles", type=float, default=0, metavar="SECONDS",
+                             help="ask again until the dash has read all its title folders hold, for at most SECONDS (default: once; "
+                                  "titlesComplete in the JSON says whether the list is complete)")
         if name == "list":
             sub.add_argument("path", help="a folder on the console (/ for the drives)")
         if name == "deploy-folder":

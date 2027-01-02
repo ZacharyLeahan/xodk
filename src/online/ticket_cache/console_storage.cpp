@@ -34,7 +34,11 @@ Path FormatFolderPath(bool serviceEnvironment)
 Path FormatFilePath(bool serviceEnvironment, CacheKind kind)
 {
     Path path{};
-    std::snprintf(path.data(), path.size(), "%s\\LocalCache%02u.bin", FormatFolderPath(serviceEnvironment).data(), static_cast<unsigned>(kind));
+    // The machine accounts' file is XODK's own: it has a name no other client's file can get.
+    if (kind == CacheKind::MACHINE_ACCOUNTS)
+        std::snprintf(path.data(), path.size(), "%s\\XodkMachineAccounts.bin", FormatFolderPath(serviceEnvironment).data());
+    else
+        std::snprintf(path.data(), path.size(), "%s\\LocalCache%02u.bin", FormatFolderPath(serviceEnvironment).data(), static_cast<unsigned>(kind));
     return path;
 }
 

@@ -58,10 +58,11 @@ enum class CacheKind : uint8_t {
     FRIENDS_LIST = 3,     // LocalCache03.bin
     MUTED_USERS = 4,      // LocalCache04.bin
     ACCEPTED_INVITE = 8,  // LocalCache08.bin
+    MACHINE_ACCOUNTS = 9,  // XodkMachineAccounts.bin: XODK's own file, which no other client reads
 };
 
 // The kinds' numbers run from 0 to one below this.
-inline constexpr size_t CACHE_KIND_NUMBERS = 9;
+inline constexpr size_t CACHE_KIND_NUMBERS = 10;
 
 inline constexpr size_t CACHE_SECTOR_BYTES = 512;
 inline constexpr size_t CACHE_PAYLOAD_BYTES = 500;
@@ -105,10 +106,21 @@ inline constexpr size_t MAX_CACHE_FILE_BYTES = 98816;
 [[nodiscard]] Result StoreCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file,
                                      std::span<const std::byte> indexData, std::span<const std::byte> record);
 
+// The entry in this slot of the index, in use and with its record whole, as FindCacheEntry gives one. MISSING for a
+// free slot, a record cut short and a slot beyond the file's.
+[[nodiscard]] Result ReadCacheSlot(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<const std::byte> file, size_t slot,
+                                   std::span<std::byte> indexData, std::span<std::byte> record);
+
 // Frees the entry with this key, and the copy of the entry used last when it is that entry. MISSING when the index has
 // no such entry.
 [[nodiscard]] Result DeleteCacheEntry(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file,
                                       std::span<const std::byte> entryKey);
+
+// Frees every entry, and the copy of the entry used last, as DeleteCacheEntry frees one: the entries' marks are set
+// free and the index's sectors signed again; the header (its next stamp too) and the records' sectors stay as they
+// are. *changed says whether anything was in use; a file with nothing in use is left as it is. file has passed
+// CheckCacheFile.
+[[nodiscard]] Result DeleteCacheEntries(CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<std::byte> file, bool *changed);
 
 // --- Records
 
@@ -130,6 +142,9 @@ inline constexpr size_t MUTED_USERS_RECORD_BYTES = 0xFD0;
 // The accepted invite: one entry, found by the title it is for, whose index data is the whole record.
 inline constexpr size_t ACCEPTED_INVITE_INDEX_BYTES = 288;
 inline constexpr size_t ACCEPTED_INVITE_KEY_BYTES = 8;
+// The machine accounts XODK keeps: eight, each found by the service it is for, or by its own fingerprint.
+inline constexpr size_t MACHINE_ACCOUNT_SLOTS = 8;
+inline constexpr size_t MACHINE_ACCOUNT_KEY_BYTES = 24;
 
 // Whose a ticket is: the machine account's id and the signed-in users' ids in ascending order, unused slots 0.
 struct TicketOwners {
@@ -259,6 +274,80 @@ enum class Lookup : uint8_t {
 [[nodiscard]] bool StoreServiceTicket(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<const keys::AccountKey> userKeys,
                                       const ServiceTicket &ticket);
 
+// Deletes the kept ticket with this key (MakeCombinedKey, MakeServiceKey) from its file, as a look-up deletes one that
+// has expired; the other entries stay. Nothing when the file is absent or no cache, or holds no such entry.
+void DeleteTicket(CacheStorage &storage, CacheKind kind, const keys::ConsoleKey &hardDiskKey, std::span<const std::byte> entryKey);
+
+// What ClearTickets did.
+enum class ClearResult : uint8_t {
+    SUCCESS,        // no ticket is kept any more (none was, or the files that held some were written without them)
+    NOT_A_CACHE,    // a ticket file is damaged (CheckCacheFile): it was left as it is
+    OUT_OF_MEMORY,  // the heap has no room for a ticket file
+    WRITE_FAILED,   // the storage did not take a file written back
+};
+
+[[nodiscard]] const char *DescribeClearResult(ClearResult result);
+
+// Frees every kept ticket: the entries of the combined tickets' file and of the service tickets' file, whoever's and
+// whatever title's they are. Only those two files are read and written; the files of the other kinds (the sign-in
+// times, the friends and mute lists, the accepted invite) are not opened. A file that is not there (or has another
+// size, which the storage reads as not there) holds nothing to clear, and a file without entries in use is not
+// written. A damaged file is left as it is and named by the result; the other file is cleared all the same.
+[[nodiscard]] ClearResult ClearTickets(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey);
+
+// --- Machine accounts kept by service
+
+// A console holds one machine account, the one written last, and a console used with several services needs each
+// service's own. XODK keeps copies of the machine accounts that passed through the console's store in a file of its
+// own beside the tickets: one for each service a sign-in's machine exchange succeeded at, found by the domain that
+// service writes into its users' accounts, and the ones the console's store held when another took their place, found
+// by a fingerprint, until a sign-in finds the service one of them is for. A copy is the account's stored record, signed
+// and with its key encrypted under the hard-disk key as the console's own store holds it, in sectors signed as a
+// ticket's are: a copy from another console and a damaged one do not read. The file holds MACHINE_ACCOUNT_SLOTS
+// copies; a further one takes the place of the one written longest ago.
+using MachineAccountKey = std::array<std::byte, MACHINE_ACCOUNT_KEY_BYTES>;
+
+// What the copy for a service is found by: the service's domain as an account record holds it (at most 19
+// characters), without regard to the case of its letters.
+[[nodiscard]] MachineAccountKey MakeServiceAccountKey(std::string_view domain);
+
+// True for two domains that name one service: equal without regard to the case of their letters. Two empty ones too.
+[[nodiscard]] bool IsSameDomain(std::string_view first, std::string_view second);
+
+// What a copy without a service is found by: a fingerprint of the account under the hard-disk key.
+[[nodiscard]] MachineAccountKey MakeUnassignedAccountKey(const keys::AccountRecord &account, const keys::ConsoleKey &hardDiskKey);
+
+// True when the two are one account: the same id, name, domain, realm and key.
+[[nodiscard]] bool IsSameMachineAccount(const keys::AccountRecord &first, const keys::AccountRecord &second);
+
+// The copy kept under this key. False, with account all zeros, when there is none, the file is absent or no cache, or
+// the copy does not read with this console's key.
+[[nodiscard]] bool FindMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, const MachineAccountKey &entryKey,
+                                      keys::AccountRecord *account);
+
+// Keeps account under this key, making the file when there is none or it is no cache. Nothing is written when the key
+// holds this account already. False when the account breaks the stored form or the storage fails.
+[[nodiscard]] bool StoreMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, const MachineAccountKey &entryKey,
+                                       const keys::AccountRecord &account);
+
+// Drops the copy kept under this key; the others stay.
+void DeleteMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, const MachineAccountKey &entryKey);
+
+// The copies without a service, in the order of the file's slots, into accounts; returns how many.
+[[nodiscard]] size_t ListUnassignedMachineAccounts(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<keys::AccountRecord> accounts);
+
+// The copy kept for the service with this domain: the one under the service's key, which a sign-in proved, else an
+// account of that domain under any key. False, with account all zeros, when there is none that reads.
+[[nodiscard]] bool FindServiceMachineAccount(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::string_view domain,
+                                             keys::AccountRecord *account);
+
+// Removes every copy that is the service's, under its key or an account of its domain, each written over with zeros before its entry is freed; the other
+// services' stay. *removed says whether there was one. False when the file could not be read whole or written.
+[[nodiscard]] bool DeleteServiceMachineAccounts(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::string_view domain, bool *removed);
+
+// Removes every kept copy, the file with them; true when none is left. The console's own machine account stays.
+[[nodiscard]] bool ClearMachineAccounts(CacheStorage &storage);
+
 // --- When users last signed in
 
 // Notes time (a FILETIME), one reading of the clock, as the moment each of these users last started a sign-in, in the
@@ -272,5 +361,13 @@ enum class Lookup : uint8_t {
 // When each of these users last started a sign-in, into times (as many as userIds): 0 for a user without an entry,
 // and for every user when the file is absent or no cache.
 void LookUpLogonTimes(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, std::span<const uint64_t> userIds, std::span<uint64_t> times);
+
+// --- A user removed from the console
+
+// Frees what the files found by a user's id keep for userId: its sign-in time, its friends list and its mute list.
+// The other users' entries stay, and so do the tickets (ClearTickets) and the accepted invite, which are not found by
+// one user. A file that is not there, or has no entry of the user, is not written. A damaged file is left as it is
+// and named by the result; the other files are cleared all the same.
+[[nodiscard]] ClearResult DeleteUserEntries(CacheStorage &storage, const keys::ConsoleKey &hardDiskKey, uint64_t userId);
 
 }  // namespace xodk::online::ticket_cache

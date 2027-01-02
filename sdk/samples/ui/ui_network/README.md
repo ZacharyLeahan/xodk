@@ -15,6 +15,6 @@ settings and opens no connection.
 
 **Controls:** up and down move, left and right (or A) change the mode, A types into a row or connects, BACK ends the
 title. On the keyboard: A types, B deletes, X space (a dot on the IPv4 keypad), Y shift, START enter, BACK cancel, LT and RT
-move the caret.
+move the caret (not on the IPv4 keypad, which writes the dots by itself and types at the end).
 
 Written for XODK.

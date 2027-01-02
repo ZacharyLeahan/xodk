@@ -181,6 +181,7 @@ void Press(Gallery &gallery, Button button)
     } else if (gallery.tab == Tab::TEXT && button == Button::A) {
         gallery.typing = true;
         ui::OpenKeyboard(gallery.keyboard, ui::KeyboardLayout::TEXT, gallery.name.text.empty());
+        gallery.keyboard.title = "NAME";
     }
 }
 
@@ -362,8 +363,6 @@ void DrawTextTab(const Gallery &gallery, ui::Panel panel)
     ui::DrawText(panel.x, panel.y + 7, "NAME", ui::GetTheme().dimText);
     ui::DrawTextBox(ui::Rect{panel.x + 48, panel.y, 260, 22}, gallery.name, gallery.typing, "PRESS A TO TYPE");
     panel.y += 34;
-    if (gallery.typing)
-        ui::DrawKeyboard(ui::PlaceKeyboard(gallery.keyboard, ui::Rect{panel.x, panel.y, panel.width, 0}, panel.y, false), gallery.keyboard, false);
     ui::DrawToast(gallery.toast, panel.rect.x + panel.rect.w / 2, panel.bottom - 34);
 }
 
@@ -390,6 +389,8 @@ void Draw(Gallery &gallery)
             DrawTextTab(gallery, panel);
     }
     if (gallery.typing) {
+        // The keyboard over the screen, with the name being typed in its preview; its hints are the legend's.
+        ui::DrawModalKeyboard(gallery.keyboard, gallery.name, false);
         static std::vector<ui::Hint> hints;
         ui::GetKeyboardHints(gallery.keyboard, hints);
         hints.push_back({ui::PillGlyph("LT RT"), "CARET"});

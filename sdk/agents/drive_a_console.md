@@ -20,8 +20,8 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
   (XODK Dash or OXOS's own), `bin/xodk console setup --ftp HOST --no-boot-video` does the rest, then
   `bin/xodk console reboot`. `--dry-run` says what it would change, and every file it changes is kept as
   `NAME.xodk-backup`. What it sets:
-  - XODK Dash installed as `C:\OXOS\apps\xodk_dash.xbe`, first in `[dashboard]` of `C:\OXOS\oxos_settings.ini` (the
-    console boots ready for deploys);
+  - XODK Dash installed as `C:\OXOS\apps\xodk_dash.xbe` (one file), first in `[dashboard]` of
+    `C:\OXOS\oxos_settings.ini` (the console boots ready for deploys);
   - the debugger extension `oxos_gdb` turned on (`C:\OXOS\oxos_extensions.ini`, settings in
     `C:\OXOS\extensions\oxos_gdb.ini`);
   - the boot video off (about 8 s off each cold boot).
@@ -29,6 +29,7 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
   OXOS ships its debugger turned off: when `discover` or `doctor` says "debugger turned off",
   `bin/xodk console extension oxos_gdb on --reboot` turns it on through XODK Dash and restarts the console
   (`bin/xodk console extensions` lists every extension and why one failed; VS Code: Enable Debugger on the console).
+  Extensions take their memory from the running title (`../PERFORMANCE.md`, section 11).
   `bin/xodk console install-dash` updates only the dash; `discover` and `doctor` say when the console's dash is older
   than the SDK's. [`docs/debugging.md`](../docs/debugging.md) has the details.
 - **Or xemu as a console**, all from a terminal (VS Code's extension runs these same commands):
@@ -79,7 +80,7 @@ With no console, use xemu. Offer to show it: xemu in a window they can watch (`m
 | wait for the debugger | `bin/xodk wait HOST[:PORT] --timeout 60` |
 | see the screen | `bin/xodk screenshot HOST[:PORT] OUT.png`: the frame on screen as a PNG, while the title runs (about 2 s at 720p). `--wait-for-title NAME` first waits until that title runs and draws. The PNG has the TV's shape: 480-line frames are stretched to 16:9 when the console is set to widescreen (`aspect` in the printed JSON; `--aspect 4:3` for a 4:3-only title), so at 480 lines a title follows that setting (SDL's `XODK.display.widescreen`) with a 16:9 projection |
 | ask the debugger | `bin/xodk monitor HOST[:PORT] COMMAND...` (the monitor commands below) |
-| what the console holds | `bin/xodk console info`: the dash's facts, the dev builds and the title folders, as JSON |
+| what the console holds | `bin/xodk console info`: the dash's facts, the dev builds and the title folders with their titles, as JSON. The dash reads its folders in the background: while `titlesComplete` is false the list is only what it has read so far, and `--wait-for-titles SECONDS` waits for the whole one. A title folder has its `titles` (each a folder with its XBEs), the `xbes` directly in it, and `available`, false when the console has no such drive or folder |
 | list a folder | `bin/xodk console list PATH` (`/` for the drives) |
 | start something | `bin/xodk console launch NAME_OR_PATH`: a dev build by name, or any XBE or folder (`E:\Apps\X`), without waiting for gdb |
 | **back to XODK Dash** | `bin/xodk console dash`: ends whatever runs and starts the dash (through its FTP server, else through the debugger) |

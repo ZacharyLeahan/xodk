@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 XODK contributors
 
-// cache_misses: the same work over two data layouts, 8 192 values read four times a frame. Each record of the
-// scattered layout sits in a 64-byte slot (512 KB, 16 times the useful data), so every value comes from a line of its
-// own; the packed layout keeps the values and tags in two contiguous arrays (64 KB, 4 cache lines' worth of values per
-// line) that stay in the L2. Hardware counters (--counters cache: DCU_LINES_IN and L2_LINES_IN) show the difference in
+// cache_misses: the same work over two data layouts, 8 192 values read 44 times a frame. Each record of the
+// scattered layout sits in a 64-byte slot (512 KB, 8 times the useful data), so every value comes from a line of its
+// own; the packed layout keeps the values and tags in two contiguous arrays (64 KB) that
+// stay in the L2. Hardware counters (--counters cache: DCU_LINES_IN and L2_LINES_IN) show the difference in
 // cache line fills per frame, and the layout span's SCOPE_COUNTERS deltas attribute it to the work.
 // Fix: "Packed layout", two flat arrays instead of padded records.
 // See README.md for the walkthrough.
@@ -83,7 +83,7 @@ void MakeData()
     }
 }
 
-// The same work over the scattered or the packed layout: one value and its tag per iteration, four passes.
+// The same work over the scattered or the packed layout: one value and its tag per iteration, PASSES passes.
 void ComputeLayout(float time)
 {
     XODK_PROFILE_COUNTER_SCOPE("layout");

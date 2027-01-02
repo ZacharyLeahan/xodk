@@ -52,7 +52,7 @@ constexpr ExampleFile EXAMPLE_FILES[] = {
                      "pause=START\n"},
     {"server.ini", "; Where the scores are sent\n"
                    "[server]\n"
-                   "address=192.168.0.10\n"
+                   "address=192.0.2.10\n"
                    "port=8080\n"
                    "name=Living room\n"
                    "\n"
@@ -153,6 +153,7 @@ struct Editor {
     Prompt prompt = Prompt::NONE;
     ui::TextBoxState line;
     ui::KeyboardState keyboard;
+    std::string lineTitle;  // the keyboard's title while a line is typed: "LINE 12"
     ui::Toast toast;
     bool running = true;
 };
@@ -214,6 +215,8 @@ void PressEditor(Editor &editor, Button button)
         const std::string &line = lines[static_cast<size_t>(editor.selectedLine)];
         editor.line = ui::TextBoxState{line, line.size(), 0};
         ui::OpenKeyboard(editor.keyboard, ui::KeyboardLayout::TEXT);
+        editor.lineTitle = "LINE " + std::to_string(editor.selectedLine + 1);
+        editor.keyboard.title = editor.lineTitle.c_str();
         editor.prompt = Prompt::TYPING;
     } else if (button == Button::X) {
         int below = count == 0 ? 0 : editor.selectedLine + 1;
@@ -309,8 +312,8 @@ void DrawFilesScreen(Editor &editor)
         ui::Rect row = ui::ListRow(list, index);
         std::string size = FormatSize(file.contents.size());
         float sizeWidth = ui::MeasureText(size);
-        size_t room = static_cast<size_t>((row.w - sizeWidth - 48) / 8);
-        ui::DrawText(row.x + 16, row.y + 8, ui::ShortenText(ui::UpperCase(file.path), room), index == editor.selectedFile ? theme.accentPale : theme.text);
+        std::string path = ui::ShortenToWidth(ui::UpperCase(file.path), row.w - sizeWidth - 48);
+        ui::DrawText(row.x + 16, row.y + 8, path, index == editor.selectedFile ? theme.accentPale : theme.text);
         ui::DrawText(row.x + row.w - sizeWidth - 16, row.y + 8, size, theme.dimText);
     }
     ui::EndList(list);
@@ -336,7 +339,7 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
     constexpr float NUMBER_WIDTH = 5 * 8;
     const ui::Theme &theme = ui::GetTheme();
     std::string heading = ui::UpperCase(editor.document.path) + (editor.modified ? " *" : "");
-    ui::DrawPanelHeading(panel, ui::ShortenText(heading, static_cast<size_t>(panel.width / 8) - 6));
+    ui::DrawPanelHeading(panel, ui::ShortenToWidth(heading, panel.width - 48));
     std::vector<std::string> &lines = editor.document.lines;
     if (lines.empty()) {
         ui::DrawText(panel.x + 16, panel.y + 4, "EMPTY FILE", theme.dimText);
@@ -345,7 +348,7 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
     ui::Rect area{panel.x, panel.y, panel.width, panel.bottom - panel.y};
     int count = static_cast<int>(lines.size());
     ui::ListView list = ui::BeginList(area, count, ROW_HEIGHT, editor.selectedLine, editor.lineList);
-    size_t room = static_cast<size_t>((area.w - NUMBER_WIDTH - 48) / 8);
+    float room = area.w - NUMBER_WIDTH - 48;
     for (int index = 0; index < count; index++) {
         if (!ui::IsRowVisible(list, index))
             continue;
@@ -353,23 +356,9 @@ void DrawEditorScreen(Editor &editor, ui::Panel panel)
         std::string number = std::to_string(index + 1);
         ui::DrawText(row.x + 16 + NUMBER_WIDTH - 8 - ui::MeasureText(number), row.y + 4, number, theme.dimText);
         const std::string &line = lines[static_cast<size_t>(index)];
-        ui::DrawText(row.x + 16 + NUMBER_WIDTH, row.y + 4, ui::ShortenText(line, room), LineColour(line));
+        ui::DrawText(row.x + 16 + NUMBER_WIDTH, row.y + 4, ui::ShortenToWidth(line, room), LineColour(line));
     }
     ui::EndList(list);
-}
-
-// The line's text box and the keyboard over the screen, the box as tall as they need.
-void DrawLineBox(const Editor &editor)
-{
-    constexpr float BOX_WIDTH = 660;
-    constexpr float KEYBOARD_TOP = 12 + ui::HEADING_HEIGHT + 40;
-    ui::Rect keyboardArea = ui::PlaceKeyboard(editor.keyboard, ui::Rect{0, 0, BOX_WIDTH, 0}, 0);
-    float boxHeight = KEYBOARD_TOP + keyboardArea.h + 12;
-    ui::FillDown(ui::Rect{0, 0, WIDTH, HEIGHT}, ui::MakeColour(0x000000, 0.6f), ui::MakeColour(0x000000, 0.6f));
-    ui::Panel panel = ui::DrawPanel(ui::Rect{(WIDTH - BOX_WIDTH) / 2, (HINTS_Y - boxHeight) / 2, BOX_WIDTH, boxHeight});
-    ui::DrawPanelHeading(panel, "LINE " + std::to_string(editor.selectedLine + 1));
-    ui::DrawTextBox(ui::Rect{panel.x, panel.y + 4, panel.width, 22}, editor.line, true);
-    ui::DrawKeyboard(ui::PlaceKeyboard(editor.keyboard, panel.rect, panel.rect.y + KEYBOARD_TOP), editor.keyboard);
 }
 
 // The dialog shown over the panel, if any.
@@ -426,7 +415,7 @@ void Draw(Editor &editor)
     if (editor.prompt == Prompt::NONE || editor.prompt == Prompt::TYPING)
         ui::DrawHints(30, HINTS_Y, FindHints(editor));
     if (editor.prompt == Prompt::TYPING)
-        DrawLineBox(editor);
+        ui::DrawModalKeyboard(editor.keyboard, editor.line);
     DrawPrompt(editor, PANEL_AREA);
     ui::EndFrame();
 }

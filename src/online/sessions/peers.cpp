@@ -186,6 +186,8 @@ void Peers::AssignIndex(Association *association)
     indexCounter++;
     if (indexCounter == 0)
         indexCounter++;
+    // The slots behind the consoles' are those of the sign-in's associations with services.
+    static_assert(logon::FIRST_FREE_INDEX_SLOT + std::tuple_size_v<decltype(associations)> <= logon::FIRST_SERVICE_INDEX_SLOT);
     size_t slot = static_cast<size_t>(association - associations.data()) + logon::FIRST_FREE_INDEX_SLOT;
     association->localIndex = {std::byte{0}, static_cast<std::byte>(indexCounter >> 8), static_cast<std::byte>(indexCounter & 0xFF),
                                static_cast<std::byte>(slot)};

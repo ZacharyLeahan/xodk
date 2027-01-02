@@ -62,9 +62,10 @@ void FollowBackBuffer(Context &context)
     std::vector<TextureObject *> &textures = context.objects.backBufferTextures;
     if (textures.empty())
         return;
-    for (TextureObject *texture : textures)
+    for (TextureObject *texture : textures) {
         PointAtBackBuffer(*texture);
-    TextureImagesChanged();
+        TextureImagesChanged(*texture);
+    }
     // A stage that samples one of them takes the new buffer's address.
     context.MarkDirty(Dirty::TEXTURE_UNITS);
 }
@@ -97,7 +98,7 @@ bool UseBackBufferAsTexture()
         textures.push_back(&texture);
     }
     PointAtBackBuffer(texture);
-    TextureImagesChanged();
+    TextureImagesChanged(texture);
     TextureStorageChanged(*context, texture);
     MarkTexturesDirty(*context);
     return true;

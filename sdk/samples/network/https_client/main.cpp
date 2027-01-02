@@ -61,6 +61,13 @@ std::string TextOf(std::string_view html)
     return text;
 }
 
+// Keeps what was printed on screen until the console is turned off.
+[[noreturn]] void StayOnScreen()
+{
+    while (true)
+        graphics::video::WaitForVerticalBlank();
+}
+
 }  // namespace
 
 int main()
@@ -76,7 +83,7 @@ int main()
     if (loaded != tls::Result::SUCCESS) {
         debug::screen::SetTextColor(RED);
         Print("Certificate authorities: %s\n", tls::DescribeResult(loaded));
-        return 1;
+        StayOnScreen();
     }
     Print("Trusting %u certificate authorities (Mozilla's)\n", static_cast<unsigned>(count));
     Print("Fetching %s ...\n\n", PAGE);
@@ -92,6 +99,8 @@ int main()
         Print("Handshake: %u ms%s\n", static_cast<unsigned>(session.handshakeMilliseconds),
               session.datesChecked ? "" : " (the console's clock looks unset: certificate dates not checked)");
         tls::Close(connection);
+    } else {
+        Print("No connection: %s\n", tls::DescribeResult(connected));
     }
 
     auto started = std::chrono::steady_clock::now();
@@ -103,14 +112,12 @@ int main()
         Print("\nFailed: %s\n", tls::DescribeResult(fetched));
         if (!network::IsStarted())
             Print("The network did not start: is a cable in?\n");
-        while (true)
-            graphics::video::WaitForVerticalBlank();
+        StayOnScreen();
     }
     debug::screen::SetTextColor(GREEN);
     Print("HTTP %d, %u bytes in %lld ms\n\n", response.status, static_cast<unsigned>(response.body.size()), static_cast<long long>(milliseconds));
     debug::screen::SetTextColor(GREY);
     std::string text = TextOf(response.body);
     Print("%s\n", text.substr(0, SHOWN_CHARACTERS).c_str());
-    while (true)
-        graphics::video::WaitForVerticalBlank();
+    StayOnScreen();
 }

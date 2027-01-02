@@ -237,8 +237,8 @@ void TestReplyHead()
     Check("its delay flags", head.hasDelayFlags && head.delayFlags == 0x29);
     Check("where its body starts", head.headBytes, 89);
 
-    Check("header names in any case, values with spaces around",
-          ParseHead("HTTP/1.0 404 Not Found\r\ncontent-length:7\r\nx-ERR:   15  \r\n\r\n", &head) == services::HeadState::COMPLETE && head.status == 404 &&
+    Check("header names in any case, values with blanks before them",
+          ParseHead("HTTP/1.0 404 Not Found\r\ncontent-length:7\r\nx-ERR:   15\r\n\r\n", &head) == services::HeadState::COMPLETE && head.status == 404 &&
               head.contentLength == 7 && head.serviceCode == 0x15);
     Check("a head without the headers",
           ParseHead("HTTP/1.0 200 OK\r\nServer: x\r\n\r\n", &head) == services::HeadState::COMPLETE && !head.hasContentLength && !head.hasServiceCode &&
@@ -260,10 +260,120 @@ void TestReplyHead()
     Check("a content length that is no number", ParseHead("HTTP/1.0 200 OK\r\nContent-Length: 12a\r\n\r\n", &head) == services::HeadState::MALFORMED);
     Check("a negative content length", ParseHead("HTTP/1.0 200 OK\r\nContent-Length: -1\r\n\r\n", &head) == services::HeadState::MALFORMED);
 
-    Check("a service code that is no hexadecimal number is skipped",
-          ParseHead("HTTP/1.0 200 OK\r\nX-Err: 0x80150001\r\n\r\n", &head) == services::HeadState::COMPLETE && !head.hasServiceCode);
-    Check("a service code of nine digits is skipped",
-          ParseHead("HTTP/1.0 200 OK\r\nX-Err: 180150001\r\n\r\n", &head) == services::HeadState::COMPLETE && !head.hasServiceCode);
+    // The service's code, line by line: the line as sent, whether it is a code at all, whether it can be read, and its
+    // value.
+    struct CodeCase {
+        const char *line;
+        bool hasCode;
+        bool unreadable;
+        uint32_t code;
+    };
+    const CodeCase codeCases[] = {
+        {"X-Err: 80154012", true, false, 0x80154012},
+        {"x-err: 80154012", true, false, 0x80154012},
+        {"X-ERR: 80154012", true, false, 0x80154012},
+        {"X-Err: 8015400a", true, false, 0x8015400A},
+        {"X-Err: 8015400A", true, false, 0x8015400A},
+        {"X-Err:   80154012", true, false, 0x80154012},
+        {"X-Err: \t80154012", true, false, 0x80154012},
+        {"  \tX-Err: 80154012", true, false, 0x80154012},
+        {"X-Err: 0", true, false, 0},
+        {"X-Err: 00000000", true, false, 0},
+        {"X-Err: ", true, false, 0},
+        {"X-Err: 1F4", true, false, 0x000001F4},
+        {"X-Err: 0000000080154012", true, false, 0x80154012},
+        {"X-Err: FFFFFFFF80154012", true, false, 0x80154012},
+        {"X-Err: 123456789", true, false, 0x23456789},
+        {"X-Err: 00000000080154012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 0x80154012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 0X80154012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: -7FEABFEE", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: +80154012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 80154012 ", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 80154012\t", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 80154012h", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 80154012; text", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 8015 4012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: refused", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err:80154012", true, false, 0},
+        {"X-Err:\t80154012", true, false, 0},
+        {"X-Err:8015 4012", true, false, 0x00004012},
+        {"X-Err : 80154012", false, false, 0},
+        {"X-Error: 80154012", false, false, 0},
+        {"X-Err: 80154012\r\nX-Err: 1F4", true, false, 0x000001F4},
+        {"X-Err: 0x80154012\r\nX-Err: 80154012", true, false, 0x80154012},
+        {"X-Err: 80154012\r\nX-Err: 0x80154012", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        // A failure code in decimal is read as one; whatever is a failure code in hexadecimal stays hexadecimal, and
+        // nothing else changes: 0, small numbers, a decimal success value, 17 digits.
+        {"X-Err: 2148864009", true, false, 0x80151009},
+        {"X-Err: 2147483648", true, false, 0x80000000},
+        {"X-Err: 4294967295", true, false, 0xFFFFFFFF},
+        {"X-Err: 80151009", true, false, 0x80151009},
+        {"X-Err: 0", true, false, 0},
+        {"X-Err: 10", true, false, 0x10},
+        {"X-Err: 500", true, false, 0x500},
+        {"X-Err: 2147483647", true, false, 0x47483647},
+        {"X-Err: 4294967296", true, false, 0x94967296},
+        {"X-Err: 02148864009", true, false, 0x80151009},
+        {"X-Err: 21488640090000000", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+        {"X-Err: 2148864009 refused", true, true, services::CODE_REPLY_NOT_UNDERSTOOD},
+    };
+    for (const CodeCase &codeCase : codeCases) {
+        services::HeadState state = ParseHead(std::string("HTTP/1.0 200 OK\r\n") + codeCase.line + "\r\n\r\n", &head);
+        std::string got = state != services::HeadState::COMPLETE ? "no head"
+                                                                 : std::string(head.hasServiceCode ? "code " : "none ") +
+                                                                       (head.isServiceCodeUnreadable ? "unreadable " : "") + Hex(head.serviceCode);
+        std::string wanted = std::string(codeCase.hasCode ? "code " : "none ") + (codeCase.unreadable ? "unreadable " : "") + Hex(codeCase.code);
+        Check(std::string("the service code of \"") + codeCase.line + "\"", got, wanted);
+    }
+    Check("an unreadable service code is a failure code", (services::CODE_REPLY_NOT_UNDERSTOOD & 0x80000000) != 0);
+    Check("a code read from decimal says so", ParseHead("HTTP/1.0 200 OK\r\nX-Err: 2148864009\r\n\r\n", &head) == services::HeadState::COMPLETE &&
+                                                  head.isServiceCodeDecimal && !head.isServiceCodeUnreadable);
+    Check("a code read from hexadecimal does not", ParseHead("HTTP/1.0 200 OK\r\nX-Err: 80151009\r\n\r\n", &head) == services::HeadState::COMPLETE &&
+                                                       !head.isServiceCodeDecimal);
+    Check("the delay flags are not read from decimal",
+          ParseHead("HTTP/1.0 200 OK\r\nX-DelayFlags: 2148864009\r\n\r\n", &head) == services::HeadState::COMPLETE && head.delayFlags == 0x48864009);
+    Check("a failure status and a code", ParseHead("HTTP/1.0 500 x\r\nX-Err: 80154012\r\n\r\n", &head) == services::HeadState::COMPLETE &&
+                                             head.status == 500 && head.hasServiceCode && head.serviceCode == 0x80154012);
+    Check("a failure status and a code of 0", ParseHead("HTTP/1.0 500 x\r\nX-Err: 0\r\n\r\n", &head) == services::HeadState::COMPLETE &&
+                                                  head.status == 500 && head.hasServiceCode && head.serviceCode == 0);
+    Check("a failure status without a code", ParseHead("HTTP/1.0 500 x\r\n\r\n", &head) == services::HeadState::COMPLETE && head.status == 500 &&
+                                                 !head.hasServiceCode);
+
+    // The delay: a signed decimal number after any blanks, the colon directly after the name.
+    struct DelayCase {
+        const char *line;
+        bool hasDelay;
+        uint32_t delay;
+    };
+    const DelayCase delayCases[] = {
+        {"X-Delay: 5000", true, 5000},   {"X-Delay:5000", true, 5000}, {"X-Delay:\t 5000", true, 5000}, {"X-Delay: 5000ms", true, 5000},
+        {"X-Delay: 5000 ", true, 5000},  {"X-Delay: +5000", true, 5000}, {"x-delay: 5000", true, 5000},  {"X-Delay: 0x10", true, 0},
+        {"X-Delay: abc", true, 0},       {"X-Delay: ", true, 0},       {"X-Delay: -1", false, 0},        {"X-Delay: 3600001", false, 0},
+        {"X-Delay: 3600000", true, 3600000}, {"X-Delay : 5000", false, 0},
+    };
+    for (const DelayCase &delayCase : delayCases) {
+        services::HeadState state = ParseHead(std::string("HTTP/1.0 200 OK\r\n") + delayCase.line + "\r\n\r\n", &head);
+        Check(std::string("the delay of \"") + delayCase.line + "\"",
+              state == services::HeadState::COMPLETE && head.hasDelay == delayCase.hasDelay && head.delayMilliseconds == delayCase.delay);
+    }
+
+    // The delay flags: read as a service code from behind the colon, and taken only with a bit above the five.
+    struct FlagsCase {
+        const char *line;
+        bool hasFlags;
+        uint32_t flags;
+    };
+    const FlagsCase flagsCases[] = {
+        {"X-DelayFlags: 21", true, 0x21},  {"X-DelayFlags:21", true, 0x21},     {"X-DelayFlags:\t 21", true, 0x21}, {"x-delayflags: 2A", true, 0x2A},
+        {"X-DelayFlags: FFFFFFFF00000021", true, 0x21}, {"X-DelayFlags: 0x21", false, 0}, {"X-DelayFlags: 21 ", false, 0},
+        {"X-DelayFlags: ", false, 0},      {"X-DelayFlags : 21", false, 0},     {"X-DelayFlags: 00000000000000021", false, 0},
+    };
+    for (const FlagsCase &flagsCase : flagsCases) {
+        services::HeadState state = ParseHead(std::string("HTTP/1.0 200 OK\r\n") + flagsCase.line + "\r\n\r\n", &head);
+        Check(std::string("the delay flags of \"") + flagsCase.line + "\"",
+              state == services::HeadState::COMPLETE && head.hasDelayFlags == flagsCase.hasFlags && head.delayFlags == flagsCase.flags);
+    }
     Check("the longest delay", ParseHead("HTTP/1.0 200 OK\r\nX-Delay: 3600000\r\n\r\n", &head) == services::HeadState::COMPLETE && head.hasDelay &&
                                    head.delayMilliseconds == 3600000);
     Check("a longer delay is skipped", ParseHead("HTTP/1.0 200 OK\r\nX-Delay: 3600001\r\n\r\n", &head) == services::HeadState::COMPLETE && !head.hasDelay);

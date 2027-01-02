@@ -34,6 +34,10 @@ const char *DescribeResult(Result result)
         return "sector read failed";
     case Result::WRITE_FAILED:
         return "sector write failed";
+    case Result::NO_ACCOUNT:
+        return "no such account";
+    case Result::NO_FREE_SLOT:
+        return "no free account slot";
     }
     return "unknown";
 }

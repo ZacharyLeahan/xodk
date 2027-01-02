@@ -242,6 +242,7 @@ The theme also holds the screen around the widgets:
 | `font` | every widget's text: a built-in font or one loaded from a file ("Fonts" below) |
 | `flatShading` | flat widgets ("Flat widgets" below): every part a widget draws by itself in one colour, with no gradient, highlight, rim or fading rule. Off by default |
 | `onLampFill`, `litLampRing` | a lamp's colours (`DrawLamp`, `DrawStatus`). `onLampFill` is the lamp that is on, shaded or flat; alpha 0 (the default) is `accent`. Shaded, its rim and highlight are shaded from it (the rim is `accentDark` while it is unset). `litLampRing` is, with `flatShading`, the ring of a lamp that is on, waiting or failed, for a ring quieter than the text colour; alpha 0 (the default) is `text`. A waiting lamp is `warning`, a failed one `error`, and a lamp that is off keeps its ring in `metal` |
+| `buttonAFill` | the controller's A button in hints (`ui::GamepadGlyph`), those of the dialogs and the keyboard included, for a theme whose green is another. Alpha 0 (the default) is the controller's own green. A glyph takes it when it is made: set the theme first |
 | `treeRowHeight` | the height of a tree's rows (`DrawTree`), for a denser tree: the rows are that tall, or as tall as the tallest label where that is more. 0 (the default) keeps `TREE_ROW_HEIGHT` (20), or the tallest label + 4 |
 | `statusLineGap`, `statusBlockGap` | a status block's spacing (`DrawStatus`): the space under its name and under each of its lines, and the space under its last line. 0 (the default) keeps 6 under the name, 4 under a line and 6 under the block; a card of several blocks and lines of its own sets both (1 and 5) for one line step |
 | `textShadows` | the dark shadow of `DrawShadowedText` under the widgets' prominent text: a status block's name, the selected tab's label, a dialog's title, a tree's large labels, a `ui::Screen`'s lines and `PlayLaunch`'s text. Off by default: that text is plain. `ui::DrawShadowedText` itself always draws its shadow |
@@ -386,7 +387,7 @@ the built-in fonts every size is the constant below; a taller font grows the par
 | headings and sections | `ui::GetHeadingHeight()` and `ui::GetSectionHeight()`: `HEADING_HEIGHT` (22) and `SECTION_HEIGHT` (14), or the text height + 6 where that is more, in the theme's `headingFont` when set |
 | the tabs' row | `TAB_HEIGHT` (22), or the text height + 6 where that is more, unless `TabsOptions::height` is set; `ui::GetTabsPanelArea` gives the panel under it |
 | a tree's rows | `TREE_ROW_HEIGHT` (20), or the tallest label (the text height times its `labelScale`, or the height of `treeLabelFont`) + 4 where that is more |
-| the keyboard's keys | 24, or the text height + 4 where that is more; `ui::PlaceKeyboard` gives the keyboard's size |
+| the keyboard's keys | 24, or the text height + 4 where that is more; `ui::PlaceKeyboard` gives the keys' size, `ui::PlaceModalKeyboard` the modal keyboard's |
 | a form's text box | 22, or the text height + 6 where that is more |
 | a warning sign's "!" | 8 units tall in a sign 14 wide, whatever the font's height; a dialog's sign on its title's middle |
 
@@ -664,7 +665,11 @@ scrolled to the selection; a selected label too long for its row scrolls as a ma
 an `icon` (`FOLDER`, `FILE` or `NONE`), an arrow when `expandable` (pointing down when `open`), and optional `detail`
 (dim, after the label), `note` (amber, after the label) and `info` (at the right). `labelScale = 1.5f` makes the rows that
 matter most larger (in the theme's `treeLabelFont` at scale 1 where it is set, so a loaded font stays sharp);
-`highlighted` draws a folder's icon in the accent.
+`highlighted` draws a folder's icon in the accent; `dimmed` draws the icon, the label and the note dim, selected or not,
+for a row whose thing is not there (a folder on a drive that is not mounted). `picture`, a canvas texture, takes the
+icon's place: a square 2 units less than the row is tall, the label after it (a title's icon,
+[title images](system.md#title-images)). Give it a texture of about as many pixels as it covers, 32 x 32 for a row of
+20 units at 720p: one drawn at less than half its size shimmers. C++ only: the C API's node has no picture.
 
 The tree draws what it is given: the title keeps which folders are open, lists the visible nodes each frame (a closed
 folder's children left out), and opens or closes a folder on A or right and left.
@@ -705,6 +710,14 @@ selector's colours are the theme's (`selectorFill`, `selectorText`, `selectorArr
 so the title moves the focus to what is above or below it (APPLY and RESET, say). A field with `usable` false is greyed
 and passed by. `samples/ui/ui_settings` is four forms under tabs.
 
+**A form as a modal page**, for a few fields answered together (a name and a key, then a button):
+`ui::DrawFormPage(title, fields, state, line)` draws a panel centred on the dimmed screen, with a heading, the fields as
+rows and a line under them. The line says why the form cannot be sent yet (in the warning colour) or, with
+`ui::FormLine::HINT`, what the selected field takes (dim). The caller's clip and offset do not apply.
+`ui::PressForm` answers its presses, and a button that is not `usable` until the texts are valid is greyed and passed
+by. Draw a text field's keyboard (`ui::DrawModalKeyboard`) after the page. `ui::PlaceFormPage` gives its rectangles.
+XODK Dash's CREATE PROFILE and RECOVER PROFILE are such pages.
+
 ### Controls
 
 | Call | Draws |
@@ -730,7 +743,8 @@ and passed by. `samples/ui/ui_settings` is four forms under tabs.
 ### Dialogs
 
 `ui::DrawDialog(area, dialog)` dims `area` and draws a box centred in it. The title, detail, alert and (in a WAIT) body
-show in every kind; what differs:
+show in every kind; a title too long for a line takes more lines, and `ui::GetDialogTextWidth(area)` is the width a
+line has, for a title whose name is shortened to stay on one (`ui::ShortenToWidth`). What differs by kind:
 
 | `dialog.kind` | Shows |
 |---|---|
@@ -815,13 +829,28 @@ if (event.pressed && typing) {
 ...
 ui::DrawTextBox(ui::Rect{x, y, 260, 22}, name, typing, "PRESS A TO TYPE");
 if (typing)
-    ui::DrawKeyboard(ui::PlaceKeyboard(keyboard, panel.rect, y + 30), keyboard);
+    ui::DrawModalKeyboard(keyboard, name);   // after the screen it covers
 ```
 
-`ui::PlaceKeyboard(keyboard, within, y)` sizes the keyboard (620 units wide for letters, 280 for a keypad, never wider
-than `within`) and centres it. The keyboard draws its hints under its keys; a title whose legend shows them instead
-(`ui::GetKeyboardHints`) passes `false` as the last argument of both calls. XODK Dash types
-addresses this way on the IPv4 layout (`tools/xodk_dash/main.cpp`, `StartEditing`).
+`ui::DrawModalKeyboard(keyboard, box)` draws the keyboard as a modal layer: a panel centred on the screen (16 units
+inside its edges at the least, at 640 and at 854 units), the screen under it dimmed, with `keyboard.title` when set
+("DNS 1"), a preview of `box` (the caret kept in view, so the end of a long text shows; stars with
+`keyboard.password`) and the keys under it. It ignores the clip and the offset of where it is called and puts both
+back, so a keyboard opened from a tab's panel or a list is never cut; call it after the screen it covers.
+`ui::PlaceModalKeyboard` gives its rectangles. The keyboard draws its hints under its keys; a title whose legend shows
+them instead (`ui::GetKeyboardHints`) passes `false` as the last argument. XODK Dash types addresses this way on the
+IPv4 layout (`tools/xodk_dash/main.cpp`, `StartEditing`). `ui::PlaceKeyboard` and `ui::DrawKeyboard` are the keys
+alone, for a screen that lays the keyboard out in a panel of its own.
+
+**Input patterns.** `keyboard.pattern = "____-____-____"` gives the text a form: `_` is a position to type, any
+other character a separator the keyboard writes by itself when its group is full, so the next key goes into the next
+group. With `keyboard.patternShortGroups` the separator's own key ends a group early (`10.`); a separator anywhere
+else, a space and a key past the last position are ignored; deleting after a separator takes the character before it
+too; the text is typed at its end only, and the triggers do not move the caret. `ui::OpenKeyboard` sets the layout's
+own pattern, so set a title's after it: the IPv4 layout has `ui::IPV4_PATTERN` (`___.___.___.___`, short groups), the others none. The text the title gets
+back holds the separators as shown (`192.168.1.10`, `ABCD-EFGH-JKMN`); checking that it is a valid address or key
+stays the title's. The modal keyboard's preview shows the text and the rest of the pattern dim (`192.16_.___.___`).
+`ui::FormatPatternText` puts a text handed to the keyboard in the pattern's form.
 
 **SDL titles** keep SDL's own keyboard (`SDL_StartTextInput`, [`sdl3.md`](sdl3.md)): it comes with SDL's video driver
 and needs none of the widgets.

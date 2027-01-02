@@ -7,6 +7,7 @@
 
 #include <xodk/console/kernel.h>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -26,6 +27,14 @@ void Check(bool condition, const char *check, const std::string &detail)
     std::printf("kernel_header: %s %s (%s)\n", condition ? "PASS" : "FAIL", check, detail.c_str());
     (condition ? passed : failed)++;
 }
+
+// What a device driver in a title shares with the kernel: a request's stack location.
+static_assert(sizeof(IO_STACK_LOCATION) == 0x24);
+static_assert(offsetof(IO_STACK_LOCATION, Parameters.Read.Length) == 0x04);
+static_assert(offsetof(IO_STACK_LOCATION, Parameters.Read.BufferOffset) == 0x08);
+static_assert(offsetof(IO_STACK_LOCATION, Parameters.Read.CacheBuffer) == 0x08);
+static_assert(offsetof(IO_STACK_LOCATION, Parameters.Read.ByteOffset) == 0x0C);
+static_assert(offsetof(IO_STACK_LOCATION, DeviceObject) == 0x14);
 
 }  // namespace
 

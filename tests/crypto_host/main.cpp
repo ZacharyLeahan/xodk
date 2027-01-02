@@ -15,9 +15,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <new>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <vector>
+#include <xodk/crypto/base64.h>
+#include <xodk/crypto/base64.hpp>
 #include <xodk/crypto/bignum.h>
 #include <xodk/crypto/bignum.hpp>
 #include <xodk/crypto/cipher.h>
@@ -440,6 +444,85 @@ void TestCApi()
 
 }  // namespace
 
+// AES-256-GCM gives the known answers of the mode's specification (test cases 13 and 14 of "The Galois/Counter Mode
+// of Operation", McGrew and Viega), opens what it sealed and refuses what was changed; Base64 gives RFC 4648's.
+void TestSealing()
+{
+    const std::array<std::byte, cipher::AES_256_KEY_BYTES> key{};
+    const std::array<std::byte, cipher::GCM_NONCE_BYTES> nonce{};
+    std::array<std::byte, cipher::GCM_TAG_BYTES> tagAlone{};
+    Check("an empty message is sealed", cipher::SealAESGCM(key, nonce, {}, {}, tagAlone));
+    Check("its tag", hash::FormatDigestHex(tagAlone), "530f8afbc74536b9a963b4f1c4cb738b");
+    const std::array<std::byte, 16> block{};
+    std::array<std::byte, 32> sealed{};
+    Check("a block of zeros is sealed", cipher::SealAESGCM(key, nonce, {}, block, sealed));
+    Check("its ciphertext and tag", hash::FormatDigestHex(sealed), "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919");
+    std::array<std::byte, 16> opened;
+    opened.fill(std::byte{0xEE});
+    Check("it opens to the message", cipher::OpenAESGCM(key, nonce, {}, sealed, opened) && opened == block);
+    std::array<std::byte, 32> changed = sealed;
+    changed[3] ^= std::byte{1};
+    opened.fill(std::byte{0xEE});
+    Check("a changed ciphertext does not open, and gives zeros", !cipher::OpenAESGCM(key, nonce, {}, changed, opened) && opened == block);
+    changed = sealed;
+    changed[31] ^= std::byte{1};
+    Check("a changed tag does not open", !cipher::OpenAESGCM(key, nonce, {}, changed, opened));
+    std::array<std::byte, cipher::AES_256_KEY_BYTES> otherKey{};
+    otherKey[0] = std::byte{1};
+    Check("another key does not open", !cipher::OpenAESGCM(otherKey, nonce, {}, sealed, opened));
+    const std::array<std::byte, 3> label = {std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    std::array<std::byte, 32> labelled{};
+    Check("additional data changes the tag alone", cipher::SealAESGCM(key, nonce, label, block, labelled) &&
+                                                       std::equal(labelled.begin(), labelled.begin() + 16, sealed.begin()) && labelled != sealed);
+    Check("and is needed to open", cipher::OpenAESGCM(key, nonce, label, labelled, opened) && !cipher::OpenAESGCM(key, nonce, {}, labelled, opened));
+    Check("an output of another size is refused", !cipher::SealAESGCM(key, nonce, {}, block, std::span(sealed).first(31)) &&
+                                                      !cipher::OpenAESGCM(key, nonce, {}, sealed, std::span(opened).first(15)) &&
+                                                      !cipher::OpenAESGCM(key, nonce, {}, std::span(sealed).first(15), std::span(opened).first(0)));
+    std::array<unsigned char, 32> fromC{};
+    std::array<unsigned char, 16> openedFromC{};
+    Check("the C API seals and opens the same",
+          xodk_cipher_seal_aes_gcm(key.data(), nonce.data(), nullptr, 0, block.data(), block.size(), fromC.data()) &&
+              std::equal(fromC.begin(), fromC.end(), reinterpret_cast<const unsigned char *>(sealed.data())) &&
+              xodk_cipher_open_aes_gcm(key.data(), nonce.data(), nullptr, 0, fromC.data(), fromC.size(), openedFromC.data()));
+
+    struct Vector {
+        const char *bytes;
+        const char *text;
+    };
+    const Vector vectors[] = {{"", ""}, {"f", "Zg=="}, {"fo", "Zm8="}, {"foo", "Zm9v"}, {"foob", "Zm9vYg=="}, {"fooba", "Zm9vYmE="},
+                              {"foobar", "Zm9vYmFy"}};
+    for (const Vector &vector : vectors) {
+        std::string_view bytes = vector.bytes;
+        std::string text(base64::GetEncodedLength(bytes.size()), '#');
+        bool encoded = base64::Encode(std::as_bytes(std::span(bytes)), text);
+        Check(std::string("Base64 of \"") + vector.bytes + "\"", encoded ? text : "refused", vector.text);
+        std::array<std::byte, 8> decoded{};
+        size_t size = 99;
+        Check(std::string("and back from \"") + vector.text + "\"",
+              base64::Decode(vector.text, decoded, &size) && size == bytes.size() &&
+                  std::equal(decoded.begin(), decoded.begin() + size, std::as_bytes(std::span(bytes)).begin()));
+    }
+    const std::array<std::byte, 3> high = {std::byte{0xFB}, std::byte{0xFF}, std::byte{0xFE}};
+    std::string highText(4, '#');
+    Check("the last two characters of the alphabet", base64::Encode(high, highText) && highText == "+//+");
+    std::array<char, 9> exact;
+    exact.fill('#');
+    Check("the text needs no room for a terminator", base64::Encode(std::as_bytes(std::span(std::string_view("foobar"))), std::span(exact).first(8)) &&
+                                                         std::string_view(exact.data(), 8) == "Zm9vYmFy" && exact[8] == '#');
+    Check("an output that is too short is refused", !base64::Encode(std::as_bytes(std::span(std::string_view("foobar"))), std::span(exact).first(7)));
+    std::array<std::byte, 8> decoded{};
+    size_t size = 0;
+    Check("text that is not Base64 is refused", !base64::Decode("Zm9v!mFy", decoded, &size) && !base64::Decode("Zm9", decoded, &size) &&
+                                                    !base64::Decode("Zm=v", decoded, &size) && !base64::Decode("Zm9v\nYmFy", decoded, &size));
+    Check("an output that is too small is refused", !base64::Decode("Zm9vYmFy", std::span(decoded).first(5), &size));
+    std::array<char, 8> textFromC;
+    size_t sizeFromC = 0;
+    std::array<unsigned char, 6> bytesFromC{};
+    Check("the C API says the same", xodk_base64_get_encoded_length(6) == 8 && xodk_base64_encode("foobar", 6, textFromC.data(), textFromC.size()) &&
+                                         std::string_view(textFromC.data(), 8) == "Zm9vYmFy" &&
+                                         xodk_base64_decode(textFromC.data(), 8, bytesFromC.data(), bytesFromC.size(), &sizeFromC) && sizeFromC == 6);
+}
+
 int main()
 {
     TestKnownDigests();
@@ -455,6 +538,7 @@ int main()
     TestRC4();
     TestModularPower();
     TestCipherCApi();
+    TestSealing();
     TestRSA();
     std::printf("crypto_host: %d failed\n", failures);
     return failures;

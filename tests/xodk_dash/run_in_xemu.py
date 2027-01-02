@@ -6,10 +6,15 @@
 own copy of the disk): main boots an OXOS serial kernel and checks the FTP server (active mode: xemu's nat network
 forwards no passive ports), the SITE commands, the UDP 2161 discovery answers, a fixed address set in the IP ADDRESS
 tab with the pad and applied, the tabs, deleting a build on the TITLES tab, and that SITE LAUNCH starts an XODK
-sample; delete checks only deleting a build; disc checks START with the dash's own disc in the drive (it starts again
-from it), disc-empty and disc-plain with an empty drive and a disc that is not an Xbox disc (the dash as the boot
+sample; delete checks only deleting a build; live the XBOX LIVE tab (a service enabled, kept over a start of
+the dash and shown on IP ADDRESS, DNS servers typed there that are no service's, back to Default, RESET, and the
+live_service lines of xodk_dash.ini: only what the console stores is checked, no server is asked anything); disc
+checks START with the dash's own disc in the drive (it starts again from it), disc-empty and disc-plain with an empty
+drive and a disc that is not an Xbox disc (the dash as the boot
 dashboard); subfolders that a title folder's folders without XBEs are read only when
-opened, one level at a time; fallback a kernel without the extension list; debugger-on/off/broken the
+opened, one level at a time; root-xbes that an XBE directly in a title folder (a drive's top folder too) is listed and
+launched, that only a title's own folder under the deploy folder is deleted, and that a title folder on a missing drive
+or in a missing folder is listed as unavailable; fallback a kernel without the extension list; debugger-on/off/broken the
 extension list with oxos_gdb (OXOS's build files, --oxos-artifacts); no-dhcp a network without a DHCP server. The dev
 builds and OXOS's files go onto the disk before the boot. Every wait has a timeout.
 
@@ -52,7 +57,8 @@ FTP_HOST_PORT = 0
 DISCOVERY_HOST_PORT = 0
 GDB_SERIAL_PORT = 0
 OXOS_ARTIFACTS = pathlib.Path()
-SUITES = ["main", "delete", "subfolders", "disc", "disc-empty", "disc-plain", "fallback", "debugger-on", "debugger-off", "debugger-broken", "no-dhcp"]
+SUITES = ["main", "delete", "live", "subfolders", "root-xbes", "disc", "disc-empty", "disc-plain", "fallback", "debugger-on", "debugger-off", "debugger-broken",
+          "no-dhcp"]
 HD_720P = 0x00020000
 HD_480P = 0x00080000
 PAD = {"A": ("A", 1), "B": ("B", 1), "X": ("X", 1), "Y": ("Y", 1), "UP": ("HATY", -1), "DOWN": ("HATY", 1), "LEFT": ("HATX", -1),
@@ -62,6 +68,9 @@ PAD = {"A": ("A", 1), "B": ("B", 1), "X": ("X", 1), "Y": ("Y", 1), "UP": ("HATY"
 # "<" is its DEL key: the dash's keyboard has B cancel, so deleting is the key's.
 IPV4_KEYS = {"1": (0, 0), "2": (0, 1), "3": (0, 2), "4": (1, 0), "5": (1, 1), "6": (1, 2), "7": (2, 0), "8": (2, 1), "9": (2, 2),
              ".": (3, 0), "0": (3, 1), "<": (3, 2)}
+
+# The tabs in their order: a tab is this many pulls of RT from TITLES, where the dash starts.
+TABS = ["TITLES", "XBOX LIVE", "IP ADDRESS", "EXTENSIONS", "ACTIVITY LOG", "EXIT"]
 
 results = []
 
@@ -155,6 +164,13 @@ def press(pad, button, hold=0.15):
     time.sleep(hold)
     pad.set(control, 0)
     time.sleep(0.35)
+
+
+def go_to_tab(pad, name, start="TITLES"):
+    """Pulls RT or LT from the tab start to the tab name."""
+    steps = TABS.index(name) - TABS.index(start)
+    for _ in range(abs(steps)):
+        press(pad, "RT" if steps > 0 else "LT")
 
 
 def type_address(pad, text):
@@ -339,14 +355,26 @@ def site_info():
     return dict(item.split("=", 1) for item in info[4:].split(";") if "=" in item)
 
 
+def titles_answer(ftp, timeout=30):
+    """The dash's answer to SITE TITLES once it has read all its title folders hold (its "scan" line says complete; the
+    dash reads them a piece at a time), or the answer it gives at timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        answer = ftp.sendcmd("SITE TITLES")
+        if "\tloading\t" not in answer.splitlines()[1] or time.monotonic() >= deadline:
+            return answer
+        time.sleep(0.5)
+
+
 def titles_checks():
     """SITE TITLES lists the title folders (the shipped xodk_dash.ini: E:\\XODK-DEV, the deploy folder) and their titles;
     SITE DEPLOY-FOLDER refuses a folder that is not a title folder."""
     ftp = connect()
     try:
-        answer = ftp.sendcmd("SITE TITLES")
+        answer = titles_answer(ftp)
+        check("SITE TITLES says its list is complete", answer.splitlines()[1].strip().split("\t")[:2] == ["scan", "complete"], answer)
         lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
-        check("SITE TITLES names the deploy folder", ["folder", "E:\\XODK-DEV", "deploy"] in lines, answer)
+        check("SITE TITLES names the deploy folder, which is available", ["folder", "E:\\XODK-DEV", "deploy", "available"] in lines, answer)
         titles = [fields[2] for fields in lines if fields[0] == "title"]
         check("SITE TITLES lists the dev builds' XBEs", "E:\\XODK-DEV\\text_input\\default.xbe" in titles, answer)
         for folder in ("/E/not-a-title-folder", "/Q/no-such-drive"):
@@ -419,12 +447,10 @@ def debugger_checks(xemu_pid, pad, shots, mode):
     facts = site_info()
 
     def show_extensions(name):
-        press(pad, "RT")
-        press(pad, "RT")
+        go_to_tab(pad, "EXTENSIONS")
         time.sleep(1.5)
         shoot(name)
-        press(pad, "LT")
-        press(pad, "LT")
+        go_to_tab(pad, "TITLES", start="EXTENSIONS")
 
     if mode == "off":
         check("turned off: debugger=disabled, no console name", facts.get("debugger") == "disabled" and facts.get("console") == "", str(facts))
@@ -481,7 +507,7 @@ def debugger_address_checks(pad, shoot):
     """IP ADDRESS's debugger section (oxos_gdb installed): STATIC, 10.0.2.250 typed on the IPv4 keyboard, applied without starting
     the dash again; oxos_gdb.ini gets static_ip and keeps its other lines."""
     before = read_console_file("/C/OXOS/extensions/oxos_gdb.ini")
-    press(pad, "RT")
+    go_to_tab(pad, "IP ADDRESS")
     time.sleep(1)
     press(pad, "DOWN")  # the console is on DHCP: its addresses are skipped, to the debugger's mode
     press(pad, "RIGHT")
@@ -502,7 +528,7 @@ def debugger_address_checks(pad, shoot):
     expected = before.replace("wait_for_gdb = no\r\n", "wait_for_gdb = no\r\nstatic_ip = 10.0.2.250\r\n") if before else None
     check("the debugger's static address goes into oxos_gdb.ini, other lines kept", after is not None and after == expected, repr(after))
     check("saving only the debugger's address leaves the console's network running", site_info().get("ip") == "10.0.2.15")
-    press(pad, "LT")
+    go_to_tab(pad, "TITLES", start="IP ADDRESS")
     time.sleep(1)
 
 
@@ -511,8 +537,7 @@ def switch_extension_checks(pad, shoot):
     then APPLY under the list and A to the restart question enable it in oxos_extensions.ini (every other line kept) and
     the dash starts again with the debugger loaded."""
     before = read_console_file("/C/OXOS/oxos_extensions.ini")
-    press(pad, "RT")
-    press(pad, "RT")
+    go_to_tab(pad, "EXTENSIONS")
     time.sleep(1)
     press(pad, "DOWN")
     press(pad, "DOWN")
@@ -623,6 +648,122 @@ def delete_checks(pad, serial, shoot, dash_xbe):
     check("its own folder is not deleted", build_exists("xodk_dash"))
 
 
+# The live suite's settings for the dash started from E:\\XODK-DEV\\xodk_dash: the default file's services, one more (a
+# made-up one with one DNS server) and a line that is not a service.
+LIVE_SETTINGS = ("title_folder1 = E:\\XODK-DEV\r\ndeploy_folder = title_folder1\r\n"
+                 "live_service1 = \"XB LIVE\",152.42.145.249,1.1.1.1,xb.live\r\nlive_service2 = \"Insignia\",46.101.64.175,1.1.1.1\r\n"
+                 "live_service3 = \"XODK Live\",3.150.193.238,1.1.1.1\r\nlive_service5 = \"Test Service\",192.0.2.10\r\n"
+                 "live_service6 = Broken,192.0.2\r\n")
+
+
+def live_checks(pad, serial, shoot):
+    """The XBOX LIVE tab, one pull of RT from TITLES. Only what the console stores is checked (the dash's log of what it
+    saved and read back, and the service it finds for the stored servers at its next start); nothing asks those servers
+    anything. The dash boots from its disc (the shipped xodk_dash.ini: Default, XB LIVE, Insignia, XODK Live) on a disk
+    without network settings, then starts again from E:\\XODK-DEV\\xodk_dash with LIVE_SETTINGS."""
+    saved = "ftp: network settings saved: "
+    check("without network settings the service is Default", serial.wait_for("ftp: Xbox Live service: Default", 20))
+    go_to_tab(pad, "XBOX LIVE")
+    time.sleep(1)
+    shoot("51_live_default.png")
+    # The tab opens with the focus on the services and the highlight on the active one, Default. Down to XB LIVE (the
+    # second row), A asks whether to enable it, B answers no: nothing is saved.
+    mark = len(serial.text())
+    press(pad, "DOWN")
+    press(pad, "A")
+    time.sleep(0.5)
+    shoot("52_live_enable_question.png")
+    press(pad, "B")
+    time.sleep(3)
+    check("NO to the enable question: nothing is saved", saved not in serial.text()[mark:], serial.text()[mark:][-300:])
+    # XB LIVE again: A, and A for yes. The dash logs the servers it reads back from the settings and starts the
+    # network again.
+    press(pad, "A")
+    time.sleep(0.5)
+    press(pad, "A")
+    check("XB LIVE, enabled: 152.42.145.249 and 1.1.1.1 are stored as the DNS servers",
+          serial.wait_for(saved + "DNS 152.42.145.249 (XB LIVE), 1.1.1.1", 20, after=mark), serial.text()[mark:][-300:])
+    check("the stored servers are XB LIVE's", serial.wait_for("ftp: Xbox Live service: XB LIVE", 10, after=mark))
+    check("the network starts again, still on DHCP", serial.wait_for("ftp: ftp://10.0.2.15/", 60, after=mark) and site_info().get("ip") == "10.0.2.15")
+    time.sleep(1)
+    shoot("53_live_xb_live.png")
+    # The dash started again reads the stored servers, and its own xodk_dash.ini.
+    mark = len(serial.text())
+    ftp = connect()
+    ftp.sendcmd("SITE LAUNCH /E/XODK-DEV/xodk_dash")
+    ftp.close()
+    restarted = serial.wait_for("ftp: ftp://", 120, after=mark)
+    check("the dash starts again from its dev folder", restarted)
+    if not restarted:
+        return
+    time.sleep(4)
+    started = serial.text()[mark:]
+    check("after a start the stored servers are still XB LIVE's", "ftp: Xbox Live service: XB LIVE" in started, started[-600:])
+    check("a live_service line that is not a service is ignored and logged",
+          "live_service6 is ignored: its first DNS server is not an IPv4 address" in started, started[-600:])
+    # IP ADDRESS, two pulls from TITLES, shows the same servers: on DHCP with DNS servers set by hand its rows are the
+    # mode, DNS 1, DNS 2 and the buttons. DNS 2 typed over as 192.0.2.53 and applied: DNS 1 is still XB LIVE's, named
+    # as the tab names it beside the value (the log's line names it by the tab's own lookup), and the two servers
+    # together are no service's.
+    mark = len(serial.text())
+    go_to_tab(pad, "IP ADDRESS")
+    time.sleep(1)
+    shoot("54_address_with_live_dns.png")
+    press(pad, "DOWN")
+    press(pad, "DOWN")
+    press(pad, "A")
+    type_address(pad, "<" * len("1.1.1.1") + "192.0.2.53")
+    press(pad, "START")
+    press(pad, "DOWN")
+    press(pad, "A")
+    check("IP ADDRESS has the service's servers and names DNS 1's service: DNS 2 typed there is stored beside it",
+          serial.wait_for(saved + "DHCP, DNS 152.42.145.249 (XB LIVE), 192.0.2.53", 20, after=mark), serial.text()[mark:][-300:])
+    check("servers that are no service's are custom", serial.wait_for("ftp: Xbox Live service: none (custom DNS servers)", 10, after=mark))
+    check("the network starts again after IP ADDRESS's APPLY", serial.wait_for("ftp: ftp://10.0.2.15/", 60, after=mark))
+    # DNS 1 typed over as 192.0.2.54, no service's first server: no name beside it. After the APPLY the buttons' row
+    # is selected: DNS 1 is two rows up.
+    mark = len(serial.text())
+    press(pad, "UP")
+    press(pad, "UP")
+    press(pad, "A")
+    type_address(pad, "<" * len("152.42.145.249") + "192.0.2.54")
+    press(pad, "START")
+    press(pad, "DOWN")
+    press(pad, "DOWN")
+    press(pad, "A")
+    check("a DNS 1 that is no service's has no name", serial.wait_for(saved + "DHCP, DNS 192.0.2.54, 192.0.2.53", 20, after=mark),
+          serial.text()[mark:][-300:])
+    check("the network starts again after the second APPLY", serial.wait_for("ftp: ftp://10.0.2.15/", 60, after=mark))
+    time.sleep(1)
+    shoot("54_address_custom_dns.png")
+    go_to_tab(pad, "XBOX LIVE", start="IP ADDRESS")
+    time.sleep(1)
+    shoot("55_live_custom.png")
+    # With custom servers saved no service is active and the highlight is on the first row. The added service (the
+    # fifth row, after Default and the three of the default file): A, and A for yes; then back to Default.
+    mark = len(serial.text())
+    for _ in range(4):
+        press(pad, "DOWN")
+    press(pad, "A")
+    time.sleep(0.5)
+    press(pad, "A")
+    check("a service of xodk_dash.ini with one DNS server is listed and stored",
+          serial.wait_for(saved + "DNS 192.0.2.10 (Test Service), 0.0.0.0", 20, after=mark)
+          and serial.wait_for("ftp: Xbox Live service: Test Service", 10, after=mark), serial.text()[mark:][-300:])
+    check("the network starts again with it", serial.wait_for("ftp: ftp://10.0.2.15/", 60, after=mark))
+    mark = len(serial.text())
+    for _ in range(4):
+        press(pad, "UP")
+    press(pad, "A")
+    time.sleep(0.5)
+    press(pad, "A")
+    check("Default, enabled: the DNS servers are the network's own again", serial.wait_for(saved + "DNS from the network", 20, after=mark)
+          and serial.wait_for("ftp: Xbox Live service: Default", 10, after=mark), serial.text()[mark:][-300:])
+    check("FTP answers after the last network restart", serial.wait_for("ftp: ftp://10.0.2.15/", 60, after=mark) and site_info().get("ip") == "10.0.2.15")
+    time.sleep(1)
+    shoot("56_live_default_again.png")
+
+
 # The subfolders suite's title folder: Library holds Puzzle and Racing, which hold titles' folders.
 SUBFOLDER_TITLES = ["E:\\Library\\Puzzle\\Blocks\\default.xbe", "E:\\Library\\Racing\\Kart\\default.xbe"]
 SUBFOLDER_SETTINGS = "title_folder1 = E:\\XODK-DEV\r\ntitle_folder2 = E:\\Library\r\ntitle_folder3 = E:\\\r\ndeploy_folder = title_folder1\r\n"
@@ -632,7 +773,7 @@ def listed_titles():
     """The XBEs SITE TITLES lists, and its title folders."""
     ftp = connect()
     try:
-        answer = ftp.sendcmd("SITE TITLES")
+        answer = titles_answer(ftp)
     finally:
         ftp.quit()
     lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
@@ -691,6 +832,148 @@ def subfolder_checks(pad, serial, shoot):
     check("A on a title in a subfolder asks before its launch", "starting " not in serial.text()[mark:] and site_info().get("dash") == "xodk_dash")
 
 
+# The root-xbes suite's title folders: E:\\Builds (the deploy folder) with an XBE of its own beside a title's folder and
+# a folder without an XBE, E:\\Library with the same, a drive and a folder that are not there, and C:'s top folder,
+# last, so its last rows are the tree's last.
+ROOT_XBE_SETTINGS = ("title_folder1 = E:\\Builds\r\ntitle_folder2 = E:\\Library\r\ntitle_folder3 = K:\\\r\ntitle_folder4 = E:\\Missing\r\n"
+                     "title_folder5 = C:\\\r\ndeploy_folder = title_folder1\r\n")
+ROOT_XBE_TITLES = ["E:\\Builds\\kart\\default.xbe", "E:\\Builds\\loose.xbe", "E:\\Library\\Blocks\\default.xbe", "E:\\Library\\solo.xbe",
+                   "C:\\rootapp.xbe"]
+ROOT_XBE_OTHER_FILES = ["E:\\Builds\\notes.txt", "E:\\Builds\\kart\\data\\level.bin", "E:\\Builds\\assets\\readme.txt"]
+
+
+def file_exists(drive_path):
+    """Whether the file at a drive path (E:\\Builds\\loose.xbe) is on the disk, over FTP."""
+    ftp = connect()
+    try:
+        ftp.size("/" + drive_path.replace(":", "").replace("\\", "/"))
+        return True
+    except ftplib.error_perm:
+        return False
+    finally:
+        ftp.quit()
+
+
+def listed_folders():
+    """SITE TITLES' title folders, each with whether it is available."""
+    ftp = connect()
+    try:
+        answer = titles_answer(ftp)
+    finally:
+        ftp.quit()
+    lines = [line.strip().split("\t") for line in answer.splitlines()[1:-1]]
+    return {fields[1]: fields[3] for fields in lines if fields[0] == "folder" and len(fields) >= 4}
+
+
+def root_xbe_checks(pad, serial, shoot, sample_line):
+    """XBEs directly in a title folder are titles beside its titles' folders; B deletes a title's own folder under the
+    deploy folder and nothing else; a title folder that cannot be listed is unavailable until it is made; an XBE in a
+    drive's top folder starts. The dash runs from E:\\XODK-DEV\\xodk_dash, beside the xodk_dash.ini that names the folders."""
+    mark = len(serial.text())
+    ftp = connect()
+    ftp.sendcmd("SITE LAUNCH /E/XODK-DEV/xodk_dash")
+    ftp.close()
+    restarted = serial.wait_for("ftp: ftp://", 120, after=mark)
+    check("the dash starts from its dev folder with the root XBEs' settings", restarted)
+    if not restarted:
+        return
+    time.sleep(4)
+    titles, _ = listed_titles()
+    check("SITE TITLES lists the XBEs directly in the title folders and the titles in folders",
+          all(title in titles for title in ROOT_XBE_TITLES) and "C:\\xboxdash.xbe" in titles, str(titles))
+    folders = listed_folders()
+    check("a title folder on a drive that is not there, and one that is missing, are unavailable; the others available",
+          folders == {"E:\\Builds": "available", "E:\\Library": "available", "K:": "unavailable", "E:\\Missing": "unavailable", "C:": "available"},
+          str(folders))
+    shoot("41_root_xbes.png")
+
+    def files_kept(files):
+        return [path for path in files if not file_exists(path)]
+
+    # The tree: E:\Builds open (assets, kart, LOOSE.XBE), E:\Library, K:\, E:\Missing, C:\. B on LOOSE.XBE asks nothing:
+    # the A after it asks about a launch (B: none), where a delete question would have deleted.
+    mark = len(serial.text())
+    press(pad, "UP")
+    for _ in range(3):
+        press(pad, "DOWN")
+    press(pad, "B")
+    time.sleep(1)
+    shoot("42_root_xbe_no_delete.png")
+    press(pad, "A")
+    time.sleep(1)
+    press(pad, "B")
+    time.sleep(2)
+    gone = files_kept(ROOT_XBE_TITLES + ROOT_XBE_OTHER_FILES)
+    check("B on an XBE directly in the deploy folder deletes nothing", not gone and "ftp: deleted" not in serial.text()[mark:], str(gone))
+    # kart, a title's folder in the deploy folder: B asks, A deletes the folder and only it.
+    press(pad, "UP")
+    press(pad, "B")
+    time.sleep(1)
+    shoot("43_folder_delete_question.png")
+    press(pad, "A")
+    deleted = serial.wait_for("ftp: deleted E:\\Builds\\kart", 20, after=mark)
+    check("B, A on a title's folder in the deploy folder: the dash logs the delete", deleted)
+    kart = ["E:\\Builds\\kart\\default.xbe", "E:\\Builds\\kart\\data\\level.bin"]
+    kept = [path for path in ROOT_XBE_TITLES + ROOT_XBE_OTHER_FILES if path not in kart]
+    gone = files_kept(kept)
+    check("the title's folder is gone", not any(file_exists(path) for path in kart))
+    check("the deploy folder's own XBE, its other files and its other folders stay", not gone, str(gone))
+    time.sleep(2)
+    # The deleted folder's title folder is selected: E:\Builds, assets, LOOSE.XBE, E:\Library. Open E:\Library (Blocks,
+    # SOLO.XBE): B on Blocks asks nothing (the A after it opens the folder), and nothing on SOLO.XBE.
+    mark = len(serial.text())
+    for _ in range(3):
+        press(pad, "DOWN")
+    press(pad, "RIGHT")
+    press(pad, "DOWN")
+    press(pad, "B")
+    press(pad, "A")
+    time.sleep(1)
+    shoot("44_other_folder_no_delete.png")
+    press(pad, "DOWN")  # Blocks' default.xbe
+    press(pad, "DOWN")  # SOLO.XBE
+    press(pad, "B")
+    press(pad, "A")
+    time.sleep(1)
+    press(pad, "B")
+    time.sleep(2)
+    gone = files_kept(kept)
+    check("B deletes nothing in a title folder that is not the deploy folder: a title's folder and an XBE stay",
+          not gone and "ftp: deleted" not in serial.text()[mark:], str(gone))
+    # K:\ and E:\Missing do not open. E:\Missing made over FTP is listed at the next reading.
+    press(pad, "DOWN")
+    press(pad, "A")
+    press(pad, "RIGHT")
+    press(pad, "DOWN")
+    press(pad, "A")
+    time.sleep(1)
+    shoot("45_unavailable.png")
+    ftp = connect()
+    ftp.mkd("/E/Missing")
+    ftp.storbinary("STOR /E/Missing/late.xbe", io.BytesIO(b"an XBE that came later\r\n" * 16))
+    ftp.quit()
+    time.sleep(5)
+    titles, _ = listed_titles()
+    folders = listed_folders()
+    check("a missing title folder made later is available, with its XBE, when the list is read again",
+          folders.get("E:\\Missing") == "available" and folders.get("K:") == "unavailable" and "E:\\Missing\\late.xbe" in titles, f"{folders} {titles}")
+    # C:\, the last title folder: opened, its last rows are its own XBEs, ROOTAPP.XBE and XBOXDASH.XBE. A, A starts the first.
+    mark = len(serial.text())
+    press(pad, "DOWN")
+    press(pad, "RIGHT")
+    for _ in range(25):
+        press(pad, "DOWN")
+    press(pad, "UP")
+    time.sleep(1)
+    shoot("46_drive_root_xbe.png")
+    press(pad, "A")
+    time.sleep(1)
+    press(pad, "A")
+    check("A, A on an XBE in a drive's top folder: the dash starts C:\\rootapp.xbe", serial.wait_for("ftp: starting C:\\rootapp.xbe", 30, after=mark),
+          serial.text()[mark:][-300:])
+    check("the XBE in the drive's top folder runs", serial.wait_for(sample_line, 90, after=mark))
+
+
 def big_upload():
     """A large upload with ALLO, sent at about 5 MB/s so it is still on screen for a while; returns when it is done."""
     ftp = connect()
@@ -723,11 +1006,22 @@ def disk_files(suite, arguments, work):
         return [f"{arguments.launch_xbe}=E:\\XODK-DEV\\text_input\\default.xbe", f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe"]
     if suite == "delete":
         return [f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe"]
+    if suite == "live":
+        settings = work / "xodk_dash.ini"
+        settings.write_text(LIVE_SETTINGS, newline="")
+        return [f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe", f"{settings}=E:\\XODK-DEV\\xodk_dash\\xodk_dash.ini"]
     if suite == "subfolders":
         settings = work / "xodk_dash.ini"
         settings.write_text(SUBFOLDER_SETTINGS, newline="")
         return [f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe", f"{settings}=E:\\XODK-DEV\\xodk_dash\\xodk_dash.ini"] + \
             [f"{arguments.launch_xbe}={title}" for title in SUBFOLDER_TITLES]
+    if suite == "root-xbes":
+        settings = work / "xodk_dash.ini"
+        settings.write_text(ROOT_XBE_SETTINGS, newline="")
+        other = work / "other.txt"
+        other.write_text("not a title\r\n")
+        return [f"{arguments.dash_xbe}=E:\\XODK-DEV\\xodk_dash\\default.xbe", f"{settings}=E:\\XODK-DEV\\xodk_dash\\xodk_dash.ini"] + \
+            [f"{arguments.launch_xbe}={title}" for title in ROOT_XBE_TITLES] + [f"{other}={path}" for path in ROOT_XBE_OTHER_FILES]
     if suite in ("disc-empty", "disc-plain"):
         settings = work / "oxos_settings.ini"
         settings.write_text(BOOT_DASHBOARD_SETTINGS, newline="")
@@ -802,7 +1096,10 @@ def main_checks(xemu_pid, pad, serial, shoot, arguments):
     check("a 96 MB upload with ALLO", not upload.is_alive())
     time.sleep(4)  # the lists are read again after the files stop changing
     shoot("03_titles.png")
-    # IP ADDRESS: STATIC, an address edited and cancelled, then the current addresses applied.
+    # XBOX LIVE, then IP ADDRESS: STATIC, an address edited and cancelled, then the current addresses applied.
+    press(pad, "RT")
+    time.sleep(1)
+    shoot("04_live.png")
     press(pad, "RT")
     time.sleep(1)
     shoot("04_address_info.png")
@@ -914,14 +1211,17 @@ def run_suite(suite, arguments):
                 shoot("01_titles.png")
                 if suite == "fallback":
                     fallback_checks()
-                    for _ in range(2):
-                        press(pad, "RT")
+                    go_to_tab(pad, "EXTENSIONS")
                     time.sleep(1)
                     shoot("08_extensions.png")
                 elif suite == "delete":
                     delete_checks(pad, serial, shoot, arguments.dash_xbe)
+                elif suite == "live":
+                    live_checks(pad, serial, shoot)
                 elif suite == "subfolders":
                     subfolder_checks(pad, serial, shoot)
+                elif suite == "root-xbes":
+                    root_xbe_checks(pad, serial, shoot, arguments.sample_line)
                 elif suite.startswith("disc"):
                     disc_checks(pad, serial, shoot, suite)
                 else:
@@ -990,12 +1290,13 @@ def main():
     parser.add_argument("--sample-line", default="text_input:", help="what the sample prints when it starts")
     parser.add_argument("--suite", action="append", choices=SUITES + ["all"],
                         help="what to check, each in a boot of its own (repeatable; default main): main (FTP, discovery, the address editor, "
-                        "the tabs, delete, SITE LAUNCH), delete (only deleting a build), "
+                        "the tabs, delete, SITE LAUNCH), delete (only deleting a build), live (the XBOX LIVE tab), subfolders (folders read as they open), "
+                        "root-xbes (XBEs directly in a title folder, what B deletes, unavailable title folders), "
                         "disc, disc-empty, disc-plain (START with the disc's title, no disc, a disc that is not an Xbox disc), "
                         "fallback (a kernel without the extension list), "
                         "debugger-on/off/broken (the extension list with oxos_gdb), no-dhcp; all: every one, --jobs at once")
     parser.add_argument("--jobs", type=int, default=4, help="xemus at once for several suites")
-    parser.add_argument("--bios", help="an OXOS serial build (its serial log is read), for main, delete and no-dhcp")
+    parser.add_argument("--bios", help="an OXOS serial build (its serial log is read), for main, delete, live and no-dhcp")
     parser.add_argument("--bios-without-list", help="an OXOS serial build from before the extension list, for fallback")
     parser.add_argument("--oxos-artifacts", help="OXOS's build files for the debugger suites: bios.bin, oxos_gdb.xos, oxos_extensions.ini")
     parser.add_argument("--hdd", default=str(OXOS / "third_party/xemu_dashboard/xemu_dashboard.qcow2"))

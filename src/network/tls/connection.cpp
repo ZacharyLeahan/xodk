@@ -7,11 +7,13 @@
 
 #include <xodk/network/tls.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <ctime>
 #include <fcntl.h>
@@ -151,8 +153,10 @@ Result AddCertificateAuthorities(CertificateAuthorities &authorities, std::span<
     size_t before = CountCertificates(chain);
     const auto *bytes = reinterpret_cast<const unsigned char *>(data.data());
     int parsed = 0;
-    // PEM text must end in a zero, which Mbed TLS counts in its length; a copy gets one when the caller's has none.
-    bool pem = data.size() > 10 && std::memcmp(bytes, "-----BEGIN", 10) == 0;
+    // PEM text must end in a zero, which Mbed TLS counts in its length; a copy gets one when the caller's has none. A
+    // bundle may open with comments (Mozilla's list as curl publishes it does): the marker counts wherever it is.
+    constexpr std::string_view PEM_MARKER = "-----BEGIN";
+    bool pem = std::search(bytes, bytes + data.size(), PEM_MARKER.begin(), PEM_MARKER.end()) != bytes + data.size();
     if (pem && bytes[data.size() - 1] != 0) {
         auto *text = new (std::nothrow) unsigned char[data.size() + 1];
         if (text == nullptr)

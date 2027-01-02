@@ -1,5 +1,5 @@
 XODK_TITLE := Canvas fallback font test
-XODK_TITLE_ID := XO-973
+XODK_TITLE_ID := XK-973
 XODK_SOURCES := main.cpp
 # A Latin font (the ui_fonts sample's) and, where the PC has one, a font with Japanese, Korean and Chinese glyphs as
 # D:\fonts\fallback.ttf: it is copied from the PC and never committed (FALLBACK_FONT names another). Without it the

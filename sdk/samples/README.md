@@ -71,7 +71,7 @@ Eight titles, each with one performance defect and a run-time switch that fixes 
 </tr>
 <tr>
 <td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_transitions/"><img src="graphics_opengl/gl_transitions/screenshot.png" alt="gl_transitions" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_transitions/">gl_transitions</a></b><br><sub>screen transitions: melt, flip, dust to dust, shatter, wipes and more</sub></td>
-<td width="33%"><img src="../docs/images/spacer.png" alt="" width="300" height="1"></td>
+<td align="left" valign="top" width="33%"><a href="graphics_opengl/gl_god_rays/"><img src="graphics_opengl/gl_god_rays/screenshot.png" alt="gl_god_rays" width="300" height="225"></a><br><b><a href="graphics_opengl/gl_god_rays/">gl_god_rays</a></b><br><sub>god rays through a misty forest at 720p, in register combiners</sub></td>
 <td width="33%"><img src="../docs/images/spacer.png" alt="" width="300" height="1"></td>
 </tr>
 </table>

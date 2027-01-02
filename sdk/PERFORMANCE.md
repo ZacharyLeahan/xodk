@@ -839,6 +839,19 @@ stalls it. Make targets during a loading screen or a dark moment and reuse them.
 
 1080i is 1920 x 1080 of fill: plan its effects apart (16-bit, fewer layers), or offer 720p and 480p.
 
+### 7.14 A scene of foliage at 720p
+
+`gl_god_rays` (62 trees in view of its path, a reflection, god rays) went from 25 to 60 fps at 720p on a 1.6. The first six
+changes together took it to 54, the last one to 60:
+
+- grids indexed in bands 7 columns wide, so the vertex cache still holds the row before;
+- tubes that share their vertices between faces;
+- triangles the camera's path never shows left out of its draw;
+- one card a spray of leaves in the two small pictures (the rays' source and the reflection);
+- those two pictures drawn on alternate frames, each read through the camera that drew it;
+- DXT1 and DXT5 textures, and slightly thinner crowns;
+- a 16-bit window in place of a 32-bit one.
+
 ## 8. The CPU
 
 ### 8.1 Pentium III: MMX and SSE, no SSE2

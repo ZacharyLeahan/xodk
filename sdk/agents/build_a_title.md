@@ -269,6 +269,7 @@ Each sample in [`samples/`](../samples/README.md) is a complete title with a REA
 | per-pixel lighting, water, glow (short, one effect each; the effects cookbook links them) | `gl_per_pixel_lighting`, `gl_water`, `gl_glow` |
 | bump mapping, reflections, shadows | `gl_bump`, `gl_envmap`, `gl_shadow`, `gl_stencil` |
 | HUD text and frame statistics | `gl_particles` |
+| god rays, a 720p scene with haze, water and foliage | `gl_god_rays` |
 | post effects, GPU timing | `gl_post_effects`, `gl_frame_pacing`, `gl_fill_rate_lab` |
 | culling with occlusion queries | `gl_occlusion_queries` |
 | skinned characters, particles | `gl_skinning`, `gl_particles` |

@@ -56,8 +56,10 @@ int __libcpp_mutex_lock(__libcpp_mutex_t *mutex)
     if (__atomic_compare_exchange_n(&self->held, &free, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
         return 0;
     LockQueue(&self->queue);
-    if (self->held == 0) {
-        self->held = 1;
+    // A fast acquisition need not take the queue lock. Retry atomically
+    // before queuing, even on a uniprocessor with preemptive scheduling.
+    free = 0;
+    if (__atomic_compare_exchange_n(&self->held, &free, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
         UnlockQueue(&self->queue);
         return 0;
     }

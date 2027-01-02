@@ -517,17 +517,22 @@ void SubmitTransmitBuffers(const TransmitBuffer *buffers, size_t count)
         [[maybe_unused]] auto start = reinterpret_cast<uintptr_t>(buffers[index].address);
         assert((start >> 12) == ((start + buffers[index].length - 1) >> 12));
     }
-    // The descriptors are reserved (ReserveTransmitBuffers), so the ring cannot overrun.
-    size_t first = transmitTail;
-    while (!transmitTail.compare_exchange_weak(first, (first + count) % transmitRingSize)) {
-        // first now holds the current tail; try again from it.
+    uint32_t addresses[MAX_BUFFERS_PER_PACKET];
+    for (size_t index = 0; index < count; index++) {
+        MmLockUnlockBufferPages(buffers[index].address, buffers[index].length, FALSE);
+        addresses[index] = MmGetPhysicalAddress(buffers[index].address);
     }
+
+    // On this single CPU keep the tail claim and publication together. Another sender must not publish
+    // past an unfinished packet, and the completion DPC would mistake a clear VALID bit for finished DMA.
+    const KIRQL previous = KeRaiseIrqlToDpcLevel();
+    const size_t first = transmitTail;
+    transmitTail = (first + count) % transmitRingSize;
     for (size_t index = 0; index < count; index++) {
         size_t slot = (first + index) % transmitRingSize;
         const TransmitBuffer &buffer = buffers[index];
         transmitRecords[slot] = TransmitRecord{buffer.address, buffer.length, buffer.callback, buffer.context};
-        MmLockUnlockBufferPages(buffer.address, buffer.length, FALSE);
-        transmitRing[slot].physicalAddress = MmGetPhysicalAddress(buffer.address);
+        transmitRing[slot].physicalAddress = addresses[index];
         transmitRing[slot].length = static_cast<uint16_t>(buffer.length - 1);
         transmitRing[slot].flags = index != 0 ? TRANSMIT_VALID : 0;
     }
@@ -535,6 +540,7 @@ void SubmitTransmitBuffers(const TransmitBuffer *buffers, size_t count)
     transmitPending += count;
     transmitRing[first].flags |= TRANSMIT_VALID;
     Register(REGISTER_TRANSFER_CONTROL) = TRANSFER_KICK;
+    KfLowerIrql(previous);
 }
 
 void ReleaseReceiveBuffer(void *buffer)

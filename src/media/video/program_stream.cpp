@@ -180,15 +180,49 @@ OpenResult ProgramStream::Open(const char *path)
     file = std::fopen(path, "rb");
     if (file == nullptr)
         return OpenResult::CANNOT_OPEN;
-    // The file must start with a pack header, of either systems layer.
-    std::array<uint8_t, 5> start{};
-    const bool packHeader = std::fread(start.data(), 1, start.size(), file) == start.size() && start[0] == 0 && start[1] == 0 && start[2] == 1
-                            && start[3] == PACK_START_CODE
-                            && ((start[4] & MPEG1_PACK_MASK) == MPEG1_PACK_BITS || (start[4] & MPEG2_PACK_MASK) == MPEG2_PACK_BITS);
-    if (!packHeader || fseeko(file, 0, SEEK_END) != 0)
+    if (fseeko(file, 0, SEEK_END) != 0)
         return OpenResult::NOT_A_PROGRAM_STREAM;
     fileSize = ftello(file);
     if (fileSize < 0 || fseeko(file, 0, SEEK_SET) != 0)
+        return OpenResult::NOT_A_PROGRAM_STREAM;
+    return OpenInput();
+}
+
+OpenResult ProgramStream::OpenReader(const Reader &source)
+{
+    if (source.readAt == nullptr || source.size < 0 || static_cast<int64_t>(static_cast<off_t>(source.size)) != source.size)
+        return OpenResult::CANNOT_OPEN;
+    reader = source;
+    fileSize = static_cast<off_t>(source.size);
+    return OpenInput();
+}
+
+// Ordinary files are already positioned by MoveFileTo. A reader can split even the first pack header.
+size_t ProgramStream::ReadAt(off_t offset, void *destination, size_t bytes)
+{
+    if (file != nullptr)
+        return std::fread(destination, 1, bytes, file);
+    if (offset < 0 || offset >= fileSize)
+        return 0;
+    size_t wanted = static_cast<size_t>(std::min<int64_t>(fileSize - offset, bytes));
+    size_t total = 0;
+    while (total < wanted) {
+        size_t got = reader.readAt(reader.context, offset + static_cast<off_t>(total), static_cast<uint8_t *>(destination) + total, wanted - total);
+        if (got == 0 || got > wanted - total)
+            break;
+        total += got;
+    }
+    return total;
+}
+
+OpenResult ProgramStream::OpenInput()
+{
+    // The file must start with a pack header, of either systems layer.
+    std::array<uint8_t, 5> start{};
+    const bool packHeader = ReadAt(0, start.data(), start.size()) == start.size() && start[0] == 0 && start[1] == 0 && start[2] == 1
+                            && start[3] == PACK_START_CODE
+                            && ((start[4] & MPEG1_PACK_MASK) == MPEG1_PACK_BITS || (start[4] & MPEG2_PACK_MASK) == MPEG2_PACK_BITS);
+    if (!packHeader || !MoveFileTo(0))
         return OpenResult::NOT_A_PROGRAM_STREAM;
     buffer.resize(LARGEST_PACKET + READ_BYTES);
 
@@ -287,7 +321,7 @@ size_t ProgramStream::FillBuffer(size_t count)
     bufferStart = 0;
     while (bufferEnd < count && !fileEnded) {
         const size_t room = std::min(READ_BYTES, buffer.size() - bufferEnd);
-        const size_t read = std::fread(buffer.data() + bufferEnd, 1, room, file);
+        const size_t read = ReadAt(bufferPosition + static_cast<off_t>(bufferEnd), buffer.data() + bufferEnd, room);
         bufferEnd += read;
         if (read < room)
             fileEnded = true;
@@ -374,11 +408,7 @@ bool ProgramStream::ReadPacket(Packet *packet)
 
 double ProgramStream::FindLastVideoTime(long offset)
 {
-    // fseeko and ftello take 64-bit offsets, so files over 2 GB find their end (long is 32 bits).
-    if (fseeko(file, 0, SEEK_END) != 0)
-        return -1.0;
-    const off_t size = ftello(file);
-    if (size < 0 || !MoveFileTo(std::max<off_t>(0, size - offset)))
+    if (!MoveFileTo(std::max<off_t>(0, fileSize - offset)))
         return -1.0;
     // From the first pack header on, so that packets are read from their starts.
     for (;;) {
@@ -515,6 +545,8 @@ bool ProgramStream::MoveFileTo(off_t offset)
     bufferEnd = 0;
     bufferPosition = offset;
     fileEnded = false;
+    if (file == nullptr)
+        return offset >= 0 && offset <= fileSize;
     return fseeko(file, offset, SEEK_SET) == 0;
 }
 

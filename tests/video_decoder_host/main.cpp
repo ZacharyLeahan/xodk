@@ -1137,6 +1137,75 @@ std::vector<uint8_t> DecodeAfterEarlierSeek(const std::string &path, double seco
     return bytes;
 }
 
+// Each read is shorter than the pack header or splits a packet. Compare both queues through a seek and EOF.
+struct FragmentedInput {
+    std::vector<uint8_t> data;
+    size_t fragment;
+    bool outside = false;
+};
+
+size_t ReadFragment(void *context, int64_t offset, void *destination, size_t bytes)
+{
+    auto &input = *static_cast<FragmentedInput *>(context);
+    if (offset < 0 || static_cast<uint64_t>(offset) > input.data.size() || bytes > input.data.size() - static_cast<size_t>(offset)) {
+        input.outside = true;
+        return 0;
+    }
+    size_t count = std::min(bytes, input.fragment);
+    std::memcpy(destination, input.data.data() + offset, count);
+    return count;
+}
+
+bool CompareStreams(video::ProgramStream &file, video::ProgramStream &reader, double time, size_t size)
+{
+    double a = 0.0;
+    double b = 0.0;
+    if (!file.SeekToTime(time, &a) || !reader.SeekToTime(time, &b) || a != b)
+        return false;
+    size_t left = 0;
+    size_t right = 0;
+    const uint8_t *first = file.PeekVideo(size, &left);
+    const uint8_t *second = reader.PeekVideo(size, &right);
+    if (left == 0 || left != right || std::memcmp(first, second, left) != 0)
+        return false;
+    for (size_t i = 0; i + 3 < left; ++i) {
+        if (first[i] == 0 && first[i + 1] == 0 && first[i + 2] == 1 && first[i + 3] == 0 && file.TakePictureTime(i) != reader.TakePictureTime(i))
+            return false;
+    }
+    file.ConsumeVideo(left);
+    reader.ConsumeVideo(right);
+    first = file.PeekAudio(size, &left);
+    second = reader.PeekAudio(size, &right);
+    if (left == 0 || left != right || std::memcmp(first, second, left) != 0)
+        return false;
+    file.ConsumeAudio(left);
+    reader.ConsumeAudio(right);
+    return file.HasAudioEnded() && reader.HasAudioEnded();
+}
+
+void TestReader(const std::string &path)
+{
+    std::ifstream source(path, std::ios::binary);
+    FragmentedInput input{{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()}, 1};
+    const int64_t size = static_cast<int64_t>(input.data.size());
+    video::ProgramStream missing;
+    video::ProgramStream truncated;
+    Report(missing.OpenReader({nullptr, size, nullptr}) == video::OpenResult::CANNOT_OPEN &&
+           truncated.OpenReader({&input, 4, ReadFragment}) == video::OpenResult::NOT_A_PROGRAM_STREAM, "invalid readers", "null and short pack");
+    for (size_t fragment : {1, 3, 997, 65536}) {
+        input.fragment = fragment;
+        video::ProgramStream file;
+        video::ProgramStream reader;
+        bool opened = file.Open(path.c_str()) == video::OpenResult::SUCCESS && reader.OpenReader({&input, size, ReadFragment}) == video::OpenResult::SUCCESS;
+        file.SetAudioKept(true);
+        reader.SetAudioKept(true);
+        bool same = opened && file.GetDurationSeconds() == reader.GetDurationSeconds() && reader.GetDurationSeconds() > 0.0;
+        for (double time : {0.0, 2.0, 0.5, 0.0})
+            same = same && CompareStreams(file, reader, time, input.data.size());
+        Report(same && !input.outside, "fragmented reader", "%zu bytes per read", fragment);
+    }
+}
+
 // Seeks the clip at path to each of times (in their order, so later ones may go back), and checks the pictures there.
 void TestSeeking(const std::string &path, std::initializer_list<double> times)
 {
@@ -1288,6 +1357,8 @@ int main(int argumentCount, char **arguments)
     std::sort(clips.begin(), clips.end());
     for (const std::string &clip : clips) {
         const std::string name = std::filesystem::path(clip).filename().string();
+        if (name == "progressive_848x480_mp2.mpg")
+            TestReader(clip);
         if (name == "sync_320x240_5min.mpg")
             TestSeeking(clip, {120.0, 30.5, 299.0, 0.0, 250.0, 400.0, 1.0});
         else if (name == "mpeg2_sync_720x480_1min.mpg")

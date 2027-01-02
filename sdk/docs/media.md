@@ -12,6 +12,14 @@
 
 An unplayable file: `Open` returns `MPEG2_NOT_SUPPORTED` and the debug output names the reason.
 
+## Opening a seekable source
+
+Use `OpenReader({context, size, readAt}, &clip)` for a known-length source such as an entry in a title archive.
+The callback receives the context, absolute byte offset, destination and maximum byte count. Return bytes copied.
+The player retries positive short reads. Zero ends input, including on error. A reader must support backwards
+reads, including during open when the player checks the end for timestamps. Keep the context and data alive
+until `Close`. The title retains ownership. The C equivalent is `xodk_media_open_video_reader`.
+
 ## Two ways to use it
 
 - **Full screen with sound, in one call**, timed to the sound.

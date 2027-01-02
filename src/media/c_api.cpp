@@ -89,6 +89,12 @@ extern "C" xodk_media_open_result xodk_media_open_video(const char *path, xodk_m
     return static_cast<xodk_media_open_result>(video::Open(path, reinterpret_cast<video::Video **>(opened)));
 }
 
+extern "C" xodk_media_open_result xodk_media_open_video_reader(xodk_media_video_reader reader, xodk_media_video **opened)
+{
+    video::Reader source{reader.context, reader.size, reader.read_at};
+    return static_cast<xodk_media_open_result>(video::OpenReader(source, reinterpret_cast<video::Video **>(opened)));
+}
+
 extern "C" void xodk_media_close_video(xodk_media_video *opened)
 {
     video::Close(reinterpret_cast<video::Video *>(opened));

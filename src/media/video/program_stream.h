@@ -37,6 +37,7 @@ public:
     // sound's format. MPEG2_NOT_SUPPORTED says the file uses what the player does not decode (GetUnsupportedReason
     // says what).
     [[nodiscard]] OpenResult Open(const char *path);
+    [[nodiscard]] OpenResult OpenReader(const Reader &source);
 
     // The video stream's bytes not taken yet: at least wanted of them unless the stream ends first (fewer are then
     // available), reading packets as needed; valid until the next call. available says how many there are.
@@ -154,6 +155,10 @@ private:
     // Reads the first packets for the time stamps, the streams and the formats.
     [[nodiscard]] OpenResult Probe();
 
+    [[nodiscard]] OpenResult OpenInput();
+    [[nodiscard]] size_t ReadAt(off_t offset, void *destination, size_t bytes);
+
+    Reader reader{};
     std::FILE *file = nullptr;
     off_t fileSize = 0;
     std::vector<uint8_t> buffer;

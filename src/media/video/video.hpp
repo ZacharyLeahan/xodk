@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace xodk::media::video {
@@ -89,6 +90,18 @@ struct Video;
 // The file is read in pieces while it plays, so its size does not matter. On success video points to the new video,
 // which Close frees; otherwise it is left null.
 [[nodiscard]] OpenResult Open(const char *path, Video **video);
+
+// A seekable program stream of size bytes. Read at an absolute byte offset into destination and return at most
+// bytes. Short positive reads are allowed. Zero ends input (including on error). The callback must not throw.
+struct Reader {
+    void *context;
+    int64_t size;
+    size_t (*readAt)(void *context, int64_t offset, void *destination, size_t bytes);
+};
+
+// Like Open, with the title supplying the bytes. The player copies reader. Keep its context and data valid and
+// unchanged until Close. The callback runs synchronously during opening, decoding and seeking.
+[[nodiscard]] OpenResult OpenReader(const Reader &reader, Video **video);
 
 // Frees what Open allocated and closes the file. Null does nothing.
 void Close(Video *video);

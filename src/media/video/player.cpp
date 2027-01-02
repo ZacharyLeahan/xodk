@@ -144,14 +144,16 @@ const char *DescribePlayResult(PlayResult result)
 
 // --- Opening and closing
 
-OpenResult Open(const char *path, Video **video)
+namespace {
+
+OpenResult OpenSource(const char *path, const Reader *reader, Video **video)
 {
     if (video == nullptr)
         return OpenResult::CANNOT_OPEN;
     *video = nullptr;
     try {
         auto opened = std::make_unique<Video>();
-        OpenResult result = opened->stream.Open(path);
+        OpenResult result = reader != nullptr ? opened->stream.OpenReader(*reader) : opened->stream.Open(path);
         if (result == OpenResult::MPEG2_NOT_SUPPORTED)
             debug::output::Print("video: %s: not played: %s\n", path, opened->stream.GetUnsupportedReason());
         if (result != OpenResult::SUCCESS)
@@ -175,6 +177,18 @@ OpenResult Open(const char *path, Video **video)
     } catch (const std::bad_alloc &) {
         return OpenResult::OUT_OF_MEMORY;
     }
+}
+
+}  // namespace
+
+OpenResult Open(const char *path, Video **video)
+{
+    return OpenSource(path, nullptr, video);
+}
+
+OpenResult OpenReader(const Reader &reader, Video **video)
+{
+    return OpenSource("reader", &reader, video);
 }
 
 void Close(Video *video)

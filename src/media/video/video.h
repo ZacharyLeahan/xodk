@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef __cplusplus
@@ -151,6 +152,15 @@ const char *xodk_media_describe_video_codec(uint8_t codec);
 const char *xodk_media_describe_sound_result(xodk_media_sound_result result);
 
 xodk_media_open_result xodk_media_open_video(const char *path, xodk_media_video **video);
+// Read at an absolute byte offset, returning at most bytes. Short reads are allowed. Zero ends input.
+// The player copies the reader. Its context and data must remain valid until xodk_media_close_video.
+typedef struct xodk_media_video_reader {
+    void *context;
+    int64_t size;
+    size_t (*read_at)(void *context, int64_t offset, void *destination, size_t bytes);
+} xodk_media_video_reader;
+
+xodk_media_open_result xodk_media_open_video_reader(xodk_media_video_reader reader, xodk_media_video **video);
 void xodk_media_close_video(xodk_media_video *video);
 xodk_media_information xodk_media_get_information(const xodk_media_video *video);
 
